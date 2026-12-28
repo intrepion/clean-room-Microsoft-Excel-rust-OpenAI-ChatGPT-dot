@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/cellweave-core", "crates/cellweave-wasm", "crates/cellweave-workbook", "crates/cellweave-mobile"]
+members = ["crates/cellweave-core", "crates/cellweave-wasm", "crates/cellweave-workbook", "crates/cellweave-mobile", "crates/cellweave-desktop"]
 
 [workspace.package]
 edition = "2024"
