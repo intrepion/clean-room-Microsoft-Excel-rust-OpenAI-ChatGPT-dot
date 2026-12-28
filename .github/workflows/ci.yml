@@ -1,0 +1,84 @@
+name: CI and Pages
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  rust:
+    name: Rust · ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+      - run: rustup show
+      - run: cargo fmt --all --check
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - run: cargo test --locked --workspace
+      - run: cargo build --locked --release --workspace
+  quality:
+    name: Coverage, mutation, audit and benchmark
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+      - run: rustup toolchain install nightly-2026-12-16 --profile minimal --component llvm-tools-preview
+      - run: python3 scripts/coverage.py
+      - run: python3 scripts/mutation-smoke.py
+      - run: cargo install cargo-audit --locked --version 0.23.0
+      - run: cargo audit
+      - run: cargo build --locked --release -p cellweave-core --example calc_bench
+      - run: |
+          for i in 1 2 3; do target/release/examples/calc_bench; done
+          /usr/bin/time -v target/release/examples/calc_bench
+          cargo tree --locked --workspace
+  web:
+    name: Web and offline
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '26.15.1'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci
+      - run: npm audit --audit-level=moderate
+      - run: npx playwright install --with-deps chromium
+      - run: npm run build && npm test
+      - run: npm run build && npm test
+        env:
+          CELLWEAVE_BASE: /clean-room-Microsoft-Excel-rust-OpenAI-ChatGPT-dot/
+      - run: wc -c dist/generated/cellweave.wasm
+      - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        with:
+          path: web/dist
+  deploy:
+    name: Deploy verified Pages build
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    needs: [rust, quality, web]
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy
+        id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

@@ -1,0 +1,23 @@
+{
+  "name": "cellweave-web",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "astro dev",
+    "build": "cargo build --manifest-path ../Cargo.toml --release --locked --target wasm32-unknown-unknown -p cellweave-wasm && node prepare-wasm.mjs && astro build && node build-sw.mjs",
+    "preview": "astro preview",
+    "test": "playwright test"
+  },
+  "dependencies": {
+    "astro": "7.5.3"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.66.1"
+  },
+  "overrides": {
+    "css-select": "7.0.0",
+    "css-what": "8.1.0",
+    "domutils": "4.1.2"
+  }
+}
