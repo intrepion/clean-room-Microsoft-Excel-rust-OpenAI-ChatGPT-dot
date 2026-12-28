@@ -40,5 +40,9 @@ ARCH="$arch" "$work/squashfs-root/AppRun" --runtime-file "$work/runtime" "$app" 
 # FUSE is unavailable on hosted CI. Execute the exact package using extract-and-run.
 APPIMAGE_EXTRACT_AND_RUN=1 "$work/Cellweave-linux-$label.AppImage" --smoke-test
 file "$app/usr/bin/cellweave" | tee "$out/linux-$label-architecture.txt"
+case "$arch" in
+  aarch64) grep -E 'ARM aarch64' "$out/linux-$label-architecture.txt" ;;
+  x86_64) grep -E 'x86-64' "$out/linux-$label-architecture.txt" ;;
+esac
 (cd "$work"; sha256sum "Cellweave-linux-$label.AppImage")
 echo "AppImage smoke verified; binary retained only in $work pending runtime licensing review."

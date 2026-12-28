@@ -68,6 +68,7 @@ jobs:
           ios/build.sh archive
           app=target/Cellweave.xcarchive/Products/Applications/Cellweave.app
           test -d "$app"
+          test "$(lipo -archs "$app/Cellweave")" = arm64
           mkdir -p "$app/Notices"
           cp LICENSE "$app/Notices/"
           python3 scripts/third-party.py "$app/Notices/third-party" --package cellweave-mobile --target aarch64-apple-ios
@@ -111,8 +112,13 @@ jobs:
           for path in Path('target/packages').iterdir():
               with zipfile.ZipFile(path) as archive:
                   names = archive.namelist()
-                  for abi in ('arm64-v8a', 'x86_64'):
-                      assert any('/lib/' + abi + '/' in '/' + name and name.endswith('.so') for name in names), (path, abi)
+                  for abi, machine in (('arm64-v8a', 183), ('x86_64', 62)):
+                      libs = [name for name in names if '/lib/' + abi + '/' in '/' + name and name.endswith('.so')]
+                      assert libs, (path, abi)
+                      for name in libs:
+                          with archive.open(name) as binary:
+                              header = binary.read(20)
+                          assert header[:6] == b"\x7fELF\x02\x01" and int.from_bytes(header[18:20], 'little') == machine, (path,name)
           PY
           (cd target/packages; for file in Cellweave-android-*; do sha256sum "$file" > "$file.sha256"; done)
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
