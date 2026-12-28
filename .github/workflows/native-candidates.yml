@@ -176,7 +176,7 @@ jobs:
           "$emulator" -accel-check
           df -h "$HOME" "$ANDROID_HOME"
           log="$RUNNER_TEMP/cellweave-emulator.log"
-          "$emulator" -avd cellweave-ci -port 5554 -no-window -no-audio -no-boot-anim -gpu swiftshader -feature -Vulkan -memory 2048 -no-snapshot -wipe-data > "$log" 2>&1 &
+          "$emulator" -avd cellweave-ci -port 5554 -no-window -no-audio -no-boot-anim -gpu swiftshader -feature -Vulkan -memory 3072 -no-metrics -no-snapshot -wipe-data > "$log" 2>&1 &
           pid=$!
           cleanup() {
             status=$?
@@ -191,7 +191,22 @@ jobs:
             sleep 2
           done
           test "$ready" = 1
-          adb -s emulator-5554 shell input keyevent 82
+          # sys.boot_completed can become visible while system_server is still
+          # initializing/restarting; a working input service is required.
+          unlocked=0
+          for i in $(seq 1 60); do
+            kill -0 "$pid" || { echo "Emulator stopped during service startup"; exit 1; }
+            if adb -s emulator-5554 shell service check input | grep -Fq 'found' &&
+               adb -s emulator-5554 shell service check window | grep -Fq 'found' &&
+               adb -s emulator-5554 shell pm path android | grep -Fq 'package:' &&
+               adb -s emulator-5554 shell input keyevent 82; then
+              unlocked=1
+              break
+            fi
+            sleep 3
+          done
+          test "$unlocked" = 1
+          sleep 5
           python3 android/tests/emulator-smoke.py --serial emulator-5554 --apk android/app/build/outputs/apk/debug/app-debug.apk
   integrity:
     name: Verify candidate artifact set
