@@ -87,7 +87,7 @@ jobs:
       - run: npm run build && npm test
         env:
           CELLWEAVE_BASE: /clean-room-Microsoft-Excel-rust-OpenAI-ChatGPT-dot/
-      - run: wc -c dist/generated/cellweave.wasm
+      - run: wc -c dist/generated/cellweave-*.wasm
       - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         with:

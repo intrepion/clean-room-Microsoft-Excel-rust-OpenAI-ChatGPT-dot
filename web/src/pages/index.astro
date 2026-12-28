@@ -32,6 +32,7 @@ const base = import.meta.env.BASE_URL;
 </main>
 <footer>Original clean-room spreadsheet project · Multiple worksheets · <a href="https://github.com/intrepion/clean-room-Microsoft-Excel-rust-OpenAI-ChatGPT-dot">Source</a></footer>
 <script>
+import {enginePath} from "../generated/engine";
 type Engine={
   memory:WebAssembly.Memory;cw_input:(n:number)=>number;cw_set:(r:number,c:number)=>number;cw_get:(r:number,c:number,raw:number)=>number;cw_output_len:()=>number;cw_clear:()=>void;cw_csv_import:()=>number;cw_csv_export:()=>number;cw_snapshot:()=>number;
   cw_sheet_count:()=>number;cw_sheet_id:(i:number)=>number;cw_sheet_active:()=>number;cw_sheet_name:(id:number)=>number;cw_sheet_select:(id:number)=>number;cw_sheet_add:()=>number;cw_sheet_rename:()=>number;cw_sheet_delete:()=>number;cw_sheet_move:(i:number)=>number;
@@ -160,16 +161,37 @@ function wire(){
   });
   window.addEventListener('beforeunload',e=>{if(dirty){e.preventDefault();e.returnValue='';}});
 }
+// A previous service worker can control the first navigation after deployment.
+// Confirm the controlling worker has the current immutable engine, rather than
+// advertising offline readiness from an older worker registration.
+async function enableOffline(base:string){
+  const sw=navigator.serviceWorker;
+  try{const registration=await sw.register(base.replace(/\/?$/,'/')+'sw.js');void registration.update().catch(()=>{});}catch{}
+  const deadline=Date.now()+20000;
+  while(Date.now()<deadline){
+    const worker=sw.controller;
+    if(worker){
+      const ready=await new Promise<boolean>(resolve=>{
+        const channel=new MessageChannel();
+        const timer=setTimeout(()=>{channel.port1.close();resolve(false);},250);
+        channel.port1.onmessage=e=>{clearTimeout(timer);channel.port1.close();resolve(e.data===true);};
+        worker.postMessage({type:'cellweave-offline-ready',enginePath},[channel.port2]);
+      });
+      if(ready&&sw.controller===worker){byId('runtime').textContent='Offline ready';return;}
+    }
+    await new Promise(resolve=>setTimeout(resolve,100));
+  }
+}
 async function start(){
   try{
-    const base=document.body.dataset.base!;const url=base.replace(/\/?$/,'/')+'generated/cellweave.wasm';
+    const base=document.body.dataset.base!;const url=base.replace(/\/?$/,'/')+enginePath;
     const response=await fetch(url);if(!response.ok)throw Error('Calculation engine download failed.');
     const runtime=await WebAssembly.instantiate(await response.arrayBuffer());engine=runtime.instance.exports as unknown as Engine;
     let saved=false;try{const data=localStorage.getItem(storage)??localStorage.getItem(legacyStorage);if(data){restore(data);saved=true;}}catch(e){report('Local workbook not restored: '+String(e));}
     wire();render();select(0,0);for(const el of document.querySelectorAll<HTMLInputElement|HTMLButtonElement>('button[disabled],input[disabled]'))el.disabled=false;updateSheetTools();
     byId('runtime').textContent='Local engine ready';
     if(saved)report('Restored local workbook.');
-    if('serviceWorker' in navigator){navigator.serviceWorker.register(base.replace(/\/?$/,'/')+'sw.js').then(async()=>{await navigator.serviceWorker.ready;byId('runtime').textContent='Offline ready';}).catch(()=>{});}
+    if('serviceWorker' in navigator)void enableOffline(base);
   }catch(e){byId('runtime').textContent='Could not start: '+String(e);}
 }
 void start();
