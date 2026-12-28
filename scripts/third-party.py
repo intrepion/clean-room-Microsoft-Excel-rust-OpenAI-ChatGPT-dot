@@ -1,23 +1,30 @@
 """Collect the resolved dependency manifest and distributed license texts."""
+import argparse
 import json
 import pathlib
 import re
 import shutil
 import subprocess
-import sys
 
 root = pathlib.Path(__file__).resolve().parent.parent
-out = pathlib.Path(sys.argv[1]).resolve()
+parser = argparse.ArgumentParser()
+parser.add_argument("output", type=pathlib.Path)
+parser.add_argument("--package", choices=["cellweave-desktop", "cellweave-mobile"], default="cellweave-desktop")
+parser.add_argument("--target")
+args = parser.parse_args()
+out = args.output.resolve()
 out.mkdir(parents=True, exist_ok=True)
 host = next(line.split(": ", 1)[1] for line in subprocess.check_output(
     ["rustc", "-vV"], text=True, cwd=root).splitlines() if line.startswith("host: "))
 command = ["cargo", "metadata", "--locked", "--format-version=1",
-           "--filter-platform", host, "--features", "cellweave-desktop/native"]
+           "--filter-platform", args.target or host]
+if args.package == "cellweave-desktop":
+    command.extend(["--features", "cellweave-desktop/native"])
 metadata = json.loads(subprocess.check_output(command, cwd=root, text=True))
 packages = {p["id"]: p for p in metadata["packages"]}
 nodes = {n["id"]: n for n in metadata["resolve"]["nodes"]}
-desktop = next(p["id"] for p in packages.values() if p["name"] == "cellweave-desktop" and p["source"] is None)
-pending, visited, report = [desktop], set(), []
+entry = next(p["id"] for p in packages.values() if p["name"] == args.package and p["source"] is None)
+pending, visited, report = [entry], set(), []
 while pending:
     ident = pending.pop()
     if ident in visited:
