@@ -78,3 +78,63 @@ jobs:
           path: target/packages/Cellweave-ios-unsigned.*
           if-no-files-found: error
           retention-days: 14
+  android:
+    name: Android candidate · ARM64 and x64
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+      - name: Select Java 25 and Android SDK
+        run: |
+          test -d "$JAVA_HOME_25_X64"
+          echo "JAVA_HOME=$JAVA_HOME_25_X64" >> "$GITHUB_ENV"
+          echo "$JAVA_HOME_25_X64/bin" >> "$GITHUB_PATH"
+          sdkmanager 'platforms;android-37.0' 'build-tools;37.0.0' 'ndk;30.0.16248370'
+          rustup target add aarch64-linux-android x86_64-linux-android
+      - name: Build test and unsigned release artifacts
+        run: |
+          bash android/build.sh debug
+          bash android/build.sh release
+      - name: Verify and collect Android candidate artifacts
+        run: |
+          mkdir -p target/packages
+          cp android/app/build/outputs/apk/debug/app-debug.apk target/packages/Cellweave-android-debug.apk
+          cp android/app/build/outputs/apk/release/app-release-unsigned.apk target/packages/Cellweave-android-release-unsigned.apk
+          cp android/app/build/outputs/bundle/release/app-release.aab target/packages/Cellweave-android-release-unsigned.aab
+          "${ANDROID_HOME}/build-tools/37.0.0/apksigner" verify --verbose target/packages/Cellweave-android-debug.apk
+          python3 - <<'PY'
+          import zipfile
+          from pathlib import Path
+          for path in Path('target/packages').iterdir():
+              with zipfile.ZipFile(path) as archive:
+                  names = archive.namelist()
+                  for abi in ('arm64-v8a', 'x86_64'):
+                      assert any('/lib/' + abi + '/' in '/' + name and name.endswith('.so') for name in names), (path, abi)
+          PY
+          (cd target/packages; for file in Cellweave-android-*; do sha256sum "$file" > "$file.sha256"; done)
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cellweave-android
+          path: target/packages/Cellweave-android-*
+          if-no-files-found: error
+          retention-days: 14
+  integrity:
+    name: Verify candidate artifact set
+    needs: [desktop, android]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: cellweave-*
+          path: target/verified-candidates
+      - run: python3 scripts/verify-candidates.py target/verified-candidates --commit "$(git rev-parse HEAD)" | tee target/candidate-manifest.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: candidate-manifest
+          path: target/candidate-manifest.json
+          if-no-files-found: error
+          retention-days: 14
