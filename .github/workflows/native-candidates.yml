@@ -150,14 +150,15 @@ jobs:
           # The runner image does not supply libpulse.so.0.
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libpulse0 libasound2t64 libnss3 libx11-xcb1 libxcb-cursor0 libxkbcommon0 libgl1 libgl1-mesa-dri libegl1 libvulkan1 libgbm1 libxdamage1 libxfixes3 libxrandr2 libxi6
-          sdkmanager 'emulator' 'system-images;android-37.0;google_apis;x86_64'
+          # Test on Android 16 for backward compatibility; retain the Android 17 build/target SDK.
+          sdkmanager 'emulator' 'system-images;android-36;google_apis;x86_64'
           # The SDK tools and emulator may otherwise resolve different homes.
           unset ANDROID_SDK_HOME
           export ANDROID_USER_HOME="$RUNNER_TEMP/cellweave-android"
           export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
           export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
           mkdir -p "$ANDROID_AVD_HOME"
-          echo no | avdmanager create avd -n cellweave-ci -k 'system-images;android-37.0;google_apis;x86_64' --device pixel_6 --path "$ANDROID_AVD_HOME/cellweave-ci.avd" --force
+          echo no | avdmanager create avd -n cellweave-ci -k 'system-images;android-36;google_apis;x86_64' --device pixel_6 --path "$ANDROID_AVD_HOME/cellweave-ci.avd" --force
           emulator="$ANDROID_HOME/emulator/emulator"
           avdmanager list avd
           ls -la "$ANDROID_AVD_HOME"
@@ -165,7 +166,7 @@ jobs:
           # If the manager wrote its pointer elsewhere, point the emulator
           # at the actual generated AVD (never create or fake AVD contents).
           if [ ! -f "$ANDROID_AVD_HOME/cellweave-ci.ini" ]; then
-            printf 'avd.ini.encoding=UTF-8\npath=%s\npath.rel=avd/cellweave-ci.avd\ntarget=android-37.0\n' "$ANDROID_AVD_HOME/cellweave-ci.avd" > "$ANDROID_AVD_HOME/cellweave-ci.ini"
+            printf 'avd.ini.encoding=UTF-8\npath=%s\npath.rel=avd/cellweave-ci.avd\ntarget=android-36\n' "$ANDROID_AVD_HOME/cellweave-ci.avd" > "$ANDROID_AVD_HOME/cellweave-ci.ini"
           fi
           "$emulator" -list-avds | tee "$RUNNER_TEMP/cellweave-avds.txt"
           grep -Fx cellweave-ci "$RUNNER_TEMP/cellweave-avds.txt"
@@ -196,8 +197,8 @@ jobs:
           unlocked=0
           for i in $(seq 1 60); do
             kill -0 "$pid" || { echo "Emulator stopped during service startup"; exit 1; }
-            if adb -s emulator-5554 shell service check input | grep -Fq 'found' &&
-               adb -s emulator-5554 shell service check window | grep -Fq 'found' &&
+            if adb -s emulator-5554 shell service check input | grep -Eq ': found[[:space:]]*$' &&
+               adb -s emulator-5554 shell service check window | grep -Eq ': found[[:space:]]*$' &&
                adb -s emulator-5554 shell pm path android | grep -Fq 'package:' &&
                adb -s emulator-5554 shell input keyevent 82; then
               unlocked=1
@@ -206,6 +207,8 @@ jobs:
             sleep 3
           done
           test "$unlocked" = 1
+          adb -s emulator-5554 shell getprop ro.build.version.sdk
+          adb -s emulator-5554 shell df -h /data
           sleep 5
           python3 android/tests/emulator-smoke.py --serial emulator-5554 --apk android/app/build/outputs/apk/debug/app-debug.apk
   integrity:

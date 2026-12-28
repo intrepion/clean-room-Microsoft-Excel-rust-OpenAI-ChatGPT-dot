@@ -43,7 +43,9 @@ pull-request jobs.
 - macOS CI verifies the ad-hoc app signature, mounts the DMG and executes
   the bundled smoke. Ad-hoc signing is not notarization.
 - iOS build and simulator UI test use the Apple SDK; Android validates
-  the native ABI build and package. A physical phone or real GPU must be
+  the native ABI build and package plus an Android 16 emulator UI smoke
+  (backward compatibility; the build and target SDK remain Android 17).
+  A physical phone or real GPU must be
   identified separately before claiming physical-device or full rendering
   coverage.
 - The existing Rust tests, per-component coverage, mutation, audit, web

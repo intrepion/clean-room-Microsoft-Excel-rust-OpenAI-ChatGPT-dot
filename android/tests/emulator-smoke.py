@@ -20,6 +20,7 @@ ADB = ["adb", "-s", args.serial]
 def adb(*parts):
     result = subprocess.run([*ADB, *parts], capture_output=True, text=True, timeout=45)
     if result.returncode:
+        print(f"ADB command {parts[0]} failed: {result.stdout.strip()} {result.stderr.strip()}", flush=True)
         raise subprocess.CalledProcessError(result.returncode, parts, output=result.stdout, stderr=result.stderr)
     return result.stdout
 
@@ -28,7 +29,9 @@ def shell(*parts):
 
 assert shell("getprop", "ro.kernel.qemu").strip() == "1", "Refusing a non-emulator"
 assert f"package:{PACKAGE}" not in shell("pm", "list", "packages", PACKAGE).splitlines(), "Requires a fresh emulator without this package"
-print(adb("install", str(args.apk.resolve())), flush=True)
+installed = adb("install", "--no-streaming", str(args.apk.resolve()))
+print(installed, flush=True)
+assert installed.strip().splitlines()[-1] == "Success", "APK installation did not report success"
 print(shell("am", "start", "-W", "-n", PACKAGE + "/.MainActivity"), flush=True)
 dump_path = "/data/local/tmp/cellweave-ui-smoke.xml"
 
