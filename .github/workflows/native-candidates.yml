@@ -35,11 +35,13 @@ jobs:
       - if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libxkbcommon-dev libwayland-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev libudev-dev
+          sudo apt-get install -y libxkbcommon-dev libwayland-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev libudev-dev mesa-vulkan-drivers libgl1-mesa-dri
       - run: cargo clippy --locked -p cellweave-desktop --features native --all-targets -- -D warnings
       - run: cargo test --locked -p cellweave-desktop --features native
       - if: runner.os == 'Linux'
         run: packaging/linux/build.sh
+        env:
+          CELLWEAVE_RENDER_SMOKE: ${{ matrix.platform == 'linux-x64' && '1' || '0' }}
       - if: runner.os == 'Windows'
         shell: pwsh
         run: packaging/windows/build.ps1
