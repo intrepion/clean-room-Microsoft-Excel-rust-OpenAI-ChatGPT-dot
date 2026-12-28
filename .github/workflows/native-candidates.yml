@@ -151,8 +151,19 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libpulse0 libasound2t64 libnss3 libx11-xcb1 libxcb-cursor0 libxkbcommon0 libgl1 libgl1-mesa-dri libegl1 libvulkan1 libgbm1 libxdamage1 libxfixes3 libxrandr2 libxi6
           sdkmanager 'emulator' 'system-images;android-37.0;google_apis;x86_64'
-          echo no | avdmanager create avd -n cellweave-ci -k 'system-images;android-37.0;google_apis;x86_64' --device pixel_6 --force
+          # The SDK tools and emulator may otherwise resolve different homes.
+          unset ANDROID_SDK_HOME
+          export ANDROID_USER_HOME="$RUNNER_TEMP/cellweave-android"
+          export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo no | avdmanager create avd -n cellweave-ci -k 'system-images;android-37.0;google_apis;x86_64' --device pixel_6 --path "$ANDROID_AVD_HOME/cellweave-ci.avd" --force
           emulator="$ANDROID_HOME/emulator/emulator"
+          test -f "$ANDROID_AVD_HOME/cellweave-ci.avd/config.ini"
+          avdmanager list avd
+          ls -la "$ANDROID_AVD_HOME"
+          "$emulator" -list-avds | tee "$RUNNER_TEMP/cellweave-avds.txt"
+          grep -Fx cellweave-ci "$RUNNER_TEMP/cellweave-avds.txt"
           qemu="$ANDROID_HOME/emulator/qemu/linux-x86_64/qemu-system-x86_64"
           LD_LIBRARY_PATH="$ANDROID_HOME/emulator/lib64:$ANDROID_HOME/emulator/lib64/qt/lib:${LD_LIBRARY_PATH:-}" ldd "$qemu" | tee "$RUNNER_TEMP/cellweave-emulator-ldd.log"
           if grep -F 'not found' "$RUNNER_TEMP/cellweave-emulator-ldd.log"; then exit 1; fi
