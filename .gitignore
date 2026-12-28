@@ -5,3 +5,4 @@
 /web/public/generated/
 /web/test-results/
 /web/playwright-report/
+/web/src/generated/

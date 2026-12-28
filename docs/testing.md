@@ -50,3 +50,14 @@ reopen. The offscreen GPU smoke changes a cell on another worksheet and checks
 the rendered formula-result pixels. The mutation gate also checks stale-cache
 and wrong-worksheet faults. Legacy mobile clients still use the v1 single-sheet
 codec; v2 is intentionally rejected there.
+
+### Installed PWA upgrade
+
+The WASM filename includes its content hash. An older active worker that
+caches the previous stable filename must not supply the old ABI for a
+network-fresh shell. The new shell confirms its controlling worker has
+cached the exact engine before reporting offline readiness. The regression
+test warms an old-worker stable-path cache, opens the new shell on the same
+origin, verifies migration and a v2 save/reload offline without clearing
+site data. We also reproduced and verified the fix using the actual v0.1
+deployed Pages artifact in a local origin mirror.
