@@ -11,3 +11,15 @@ python3 scripts/mutation-smoke.py
 ```
 
 Mutation smoke checks three known semantic faults. Visual screenshot baselines, broader property/mutation suites and performance regression comparisons will grow with features; no gate is weakened silently. CI runs formatting, lint, workspace tests across Linux, Windows and macOS, security audits, browser/offline tests, coverage and mutation smoke. Main deployments require successful jobs.
+
+### Native interchange checks
+
+The portable codec and C bridge run independently of platform UI. The v1
+fixture uses the original browser envelope, a formula dependency and a
+far-away Unicode cell. Browser tests cover both local save and opened file.
+The bridge covers invalid imports without document replacement, invalid
+UTF-8 and addresses, CSV, formula recalculation, and export/reopen.
+Codec coverage is initially guarded at 87.9% lines and 85.7% branches:
+the serializer's internal failure branch and redundant maximum output
+guard are defensive over bounded, valid data. The shared engine and WASM
+thresholds are unchanged. Mobile bridge is guarded at 100% line and branch.

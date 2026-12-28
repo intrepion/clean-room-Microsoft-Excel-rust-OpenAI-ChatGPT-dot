@@ -1,4 +1,18 @@
 {
-  "cellweave-core": {"lines": 95.9, "branches": 91.3},
-  "cellweave-wasm": {"lines": 100, "branches": 100}
+  "cellweave-core": {
+    "lines": 95.9,
+    "branches": 91.3
+  },
+  "cellweave-wasm": {
+    "lines": 100,
+    "branches": 100
+  },
+  "cellweave-workbook": {
+    "lines": 87.9,
+    "branches": 85.7
+  },
+  "cellweave-mobile": {
+    "lines": 100,
+    "branches": 100
+  }
 }

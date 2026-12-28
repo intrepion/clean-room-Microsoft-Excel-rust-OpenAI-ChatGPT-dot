@@ -32,3 +32,30 @@ test('narrow viewport contains the scrollable worksheet',async({page})=>{
  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
  await expect(page.getByRole('grid')).toBeVisible();await edit(page,0,0,'42');await expect(cell(page,0,0)).toHaveText('42');
 });
+test('portable v1 fixture opens in browser, keeps formulas and saves offline',async({page,context})=>{
+ const {readFile}=await import('node:fs/promises');
+ const fixture=await readFile(new URL('../../fixtures/v1-workbook.json',import.meta.url),'utf8');
+ await page.addInitScript(value=>{if(!localStorage.getItem('cellweave.workbook.v1'))localStorage.setItem('cellweave.workbook.v1',value)},fixture);
+ await ready(page);
+ await expect(cell(page,0,2)).toHaveText('12');
+ await cell(page,0,2).click();await expect(page.getByLabel('Cell input or formula')).toHaveValue('=B1*2');
+ await edit(page,0,1,'7');await expect(cell(page,0,2)).toHaveText('14');
+ await page.getByRole('button',{name:'Save locally'}).click();
+ await expect(page.locator('#runtime')).toHaveText('Offline ready',{timeout:20000});
+ await page.evaluate(async()=>{await navigator.serviceWorker.ready;if(!navigator.serviceWorker.controller)await new Promise(r=>navigator.serviceWorker.addEventListener('controllerchange',r,{once:true}));});
+ await context.setOffline(true);await page.reload();await expect(cell(page,0,2)).toHaveText('14');
+ await cell(page,0,2).click();await expect(page.getByLabel('Cell input or formula')).toHaveValue('=B1*2');
+ await page.getByLabel('Go to cell').fill('XFD1048576');await page.getByRole('button',{name:'Go',exact:true}).click();await expect(page.getByLabel('Cell input or formula')).toHaveValue('遠いcell'); // HTML input strips line breaks; cell still preserves raw value
+ await expect(cell(page,1048575,16383)).toHaveText('遠い cell');
+});
+test('portable v1 file import preserves formulas and invalid import preserves document',async({page})=>{
+ const {readFile}=await import('node:fs/promises');
+ const fixture=await readFile(new URL('../../fixtures/v1-workbook.json',import.meta.url));
+ await ready(page);
+ await page.locator('#import').setInputFiles({name:'v1.cellweave.json',mimeType:'application/json',buffer:fixture});
+ await expect(cell(page,0,2)).toHaveText('12');
+ await edit(page,0,1,'8');await expect(cell(page,0,2)).toHaveText('16');
+ page.on('dialog',d=>d.accept());
+ await page.locator('#import').setInputFiles({name:'bad.json',mimeType:'application/json',buffer:Buffer.from('{"version":2,"cells":[]}')});
+ await expect(page.locator('#result')).toContainText('Unsupported workbook');await expect(cell(page,0,2)).toHaveText('16');
+});
