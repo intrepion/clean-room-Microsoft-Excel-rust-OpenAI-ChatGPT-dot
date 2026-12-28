@@ -1,0 +1,4 @@
+module CellweaveRust [system] {
+  header "../../crates/cellweave-mobile/include/cellweave.h"
+  export *
+}
