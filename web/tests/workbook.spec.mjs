@@ -59,3 +59,25 @@ test('portable v1 file import preserves formulas and invalid import preserves do
  await page.locator('#import').setInputFiles({name:'bad.json',mimeType:'application/json',buffer:Buffer.from('{"version":2,"cells":[]}')});
  await expect(page.locator('#result')).toContainText('Unsupported workbook');await expect(cell(page,0,2)).toHaveText('16');
 });
+test('installable app manifest and icons are scoped and cached offline',async({page,context})=>{
+ await ready(page);
+ await expect(page.locator('#runtime')).toHaveText('Offline ready',{timeout:20000});
+ await page.evaluate(async()=>{await navigator.serviceWorker.ready;if(!navigator.serviceWorker.controller)await new Promise(r=>navigator.serviceWorker.addEventListener('controllerchange',r,{once:true}));});
+ await context.setOffline(true);
+ const manifest=await page.evaluate(async()=>{
+   const url=document.querySelector('link[rel=manifest]').href;
+   const res=await fetch(url);if(!res.ok)throw Error('manifest missing');
+   const manifest=await res.json();
+   const icons=await Promise.all(manifest.icons.map(async icon=>{
+     const response=await fetch(new URL(icon.src,url));
+     if(!response.ok)throw Error('icon missing');
+     const img=await createImageBitmap(await response.blob());
+     const size=[img.width,img.height];img.close();return size;
+   }));
+   return {scope:new URL(manifest.scope,url).pathname,start:new URL(manifest.start_url,url).pathname,display:manifest.display,icons};
+ });
+ expect(manifest.scope).toBe(new URL(page.url()).pathname);
+ expect(manifest.start).toBe(manifest.scope);
+ expect(manifest.display).toBe('standalone');
+ expect(manifest.icons).toEqual([[192,192],[512,512]]);
+});
