@@ -19,7 +19,9 @@ fixture uses the original browser envelope, a formula dependency and a
 far-away Unicode cell. Browser tests cover both local save and opened file.
 The bridge covers invalid imports without document replacement, invalid
 UTF-8 and addresses, CSV, formula recalculation, and export/reopen.
-Codec coverage is initially guarded at 87.9% lines and 85.7% branches:
+Codec coverage is initially guarded at 92.3% lines and 85.7% branches:
 the serializer's internal failure branch and redundant maximum output
 guard are defensive over bounded, valid data. The shared engine and WASM
 thresholds are unchanged. Mobile bridge is guarded at 100% line and branch.
+
+The desktop portable editor model is guarded at 98.2% line and 100% measured branch coverage (459/467 lines, 76/76 branches). GPU/window glue is opt-in and tested through the real executable smoke and offscreen rendering check, not misrepresented in the portable coverage denominator. The bundled font parser is used only with the immutable shipped OFL font; Cargo Audit reports an unmaintained advisory for its ttf-parser dependency but no vulnerability. Track upstream replacement rather than accepting arbitrary font uploads.
