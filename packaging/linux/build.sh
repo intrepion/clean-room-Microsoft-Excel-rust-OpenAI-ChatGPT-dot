@@ -23,6 +23,10 @@ tar -czf "$out/Cellweave-linux-$label.tar.gz" -C "$work" Cellweave.AppDir
 mkdir -p "$work/portable-check"
 tar -xzf "$out/Cellweave-linux-$label.tar.gz" -C "$work/portable-check"
 "$work/portable-check/Cellweave.AppDir/AppRun" --smoke-test
+if [ "${CELLWEAVE_RENDER_SMOKE:-0}" = 1 ]; then
+  mkdir -m 700 "$work/xdg-runtime"
+  XDG_RUNTIME_DIR="$work/xdg-runtime" WGPU_BACKEND=vulkan "$work/portable-check/Cellweave.AppDir/AppRun" --render-smoke-test
+fi
 (cd "$out"; sha256sum "Cellweave-linux-$label.tar.gz" > "Cellweave-linux-$label.tar.gz.sha256")
 # AppImage runtime includes statically linked LGPL libfuse. Build and test
 # only in disposable/local workspaces until the redistribution review.
