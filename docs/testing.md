@@ -25,3 +25,15 @@ guard are defensive over bounded, valid data. The shared engine and WASM
 thresholds are unchanged. Mobile bridge is guarded at 100% line and branch.
 
 The desktop portable editor model is guarded at 98.2% line and 100% measured branch coverage (459/467 lines, 76/76 branches). GPU/window glue is opt-in and tested through the real executable smoke and offscreen rendering check, not misrepresented in the portable coverage denominator. The bundled font parser is used only with the immutable shipped OFL font; Cargo Audit reports an unmaintained advisory for its ttf-parser dependency but no vulnerability. Track upstream replacement rather than accepting arbitrary font uploads.
+
+### Exact-tree Mac CI evidence
+
+The ordinary Rust matrix still executes all five commands on macOS for every
+pull request and manual dispatch. A main-branch push may reuse that successful
+same-repository PR run only when GitHub identifies the merged PR, its endpoint
+tree exactly matches the pushed tree, the tracked CI workflow succeeded, and
+the Mac job explicitly proved its checkout and passed each required command.
+Any ineligible or unavailable evidence runs the full matrix. The verification
+job is required by Pages and includes regression tests for rejected evidence.
+The separate architecture-specific native candidate workflow is unchanged;
+this does not reuse packaging, iOS, or Android jobs or alter release gates.
