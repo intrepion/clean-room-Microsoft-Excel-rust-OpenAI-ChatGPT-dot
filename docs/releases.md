@@ -56,3 +56,19 @@ inventory, verify real installable builds and required signatures, and
 publish only the reviewed artifacts. Authenticode, Apple notarization,
 Android signing and store submissions require the relevant identities and
 approval; no signing credentials are created or committed in this project.
+
+### Android signing and upgrades
+
+The development APK is signed with a disposable QA identity and uses the
+production package name; it is for isolated CI testing only, not public
+distribution. Installing it on a real device can prevent an in-place update
+to a production-signed version. If a separate QA build is distributed, use a
+distinct package ID and app label, and transfer workbooks via export/import.
+
+For the first public Android release, prefer a single stable app-signing
+identity across direct APK and Google Play distribution (with a separate Play
+upload identity). See [Google's app signing guide](https://developer.android.com/studio/publish/app-signing).
+Before publication, verify an in-place version upgrade preserves an offline
+workbook, raw formulas and recalculation; check the app ID, signing certificate
+and monotonically increasing version code on both channels. Do not put signing
+keys in the source repository, PR artifacts or development workflows.
