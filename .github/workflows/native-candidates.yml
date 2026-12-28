@@ -159,9 +159,14 @@ jobs:
           mkdir -p "$ANDROID_AVD_HOME"
           echo no | avdmanager create avd -n cellweave-ci -k 'system-images;android-37.0;google_apis;x86_64' --device pixel_6 --path "$ANDROID_AVD_HOME/cellweave-ci.avd" --force
           emulator="$ANDROID_HOME/emulator/emulator"
-          test -f "$ANDROID_AVD_HOME/cellweave-ci.avd/config.ini"
           avdmanager list avd
           ls -la "$ANDROID_AVD_HOME"
+          test -f "$ANDROID_AVD_HOME/cellweave-ci.avd/config.ini"
+          # If the manager wrote its pointer elsewhere, point the emulator
+          # at the actual generated AVD (never create or fake AVD contents).
+          if [ ! -f "$ANDROID_AVD_HOME/cellweave-ci.ini" ]; then
+            printf 'avd.ini.encoding=UTF-8\npath=%s\npath.rel=avd/cellweave-ci.avd\ntarget=android-37.0\n' "$ANDROID_AVD_HOME/cellweave-ci.avd" > "$ANDROID_AVD_HOME/cellweave-ci.ini"
+          fi
           "$emulator" -list-avds | tee "$RUNNER_TEMP/cellweave-avds.txt"
           grep -Fx cellweave-ci "$RUNNER_TEMP/cellweave-avds.txt"
           qemu="$ANDROID_HOME/emulator/qemu/linux-x86_64/qemu-system-x86_64"
