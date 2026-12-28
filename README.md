@@ -11,7 +11,9 @@ An original, clean-room spreadsheet application inspired by the general capabili
 - Local save, portable formula-preserving workbook download, CSV import and values-only export, example spreadsheet.
 - Original UI, no spreadsheet UI framework and no third-party calculation library.
 
-The first milestone is a **single-sheet** editor, not Excel compatibility. It does not yet support XLSX, cross-sheet references, styles, comparisons, IF, charts, pivot tables, macros, undo history, collaboration, or native GUI clients.
+The first milestone is a **single-sheet** editor, not Excel compatibility. It does not yet support XLSX, cross-sheet references, styles, comparisons, IF, charts, pivot tables, macros, undo history, or collaboration. Native clients are being developed as independent hosts of this same single-sheet model.
+
+[Native release and signing plan](docs/releases.md) · [GitHub Releases](https://github.com/intrepion/clean-room-Microsoft-Excel-rust-OpenAI-ChatGPT-dot/releases)
 
 ## Development
 
@@ -36,7 +38,7 @@ Open the HTTP URL printed by Astro. For the browser suite, install Chromium via
 - Shared dependency-free Rust engine and C-compatible WASM bridge initially.
 - Astro web host, browser-local save and service-worker asset cache.
 - Next: workbook model with multiple sheets, stable IDs, expanded typed formulas and incremental recalculation; editing/selection/undo, formatting, import and export for public OOXML specifications; charts, tables, pivots, filtering, printing.
-- Native desktop (winit and raw wgpu), iOS (Swift/Metal), Android (Kotlin), optional Axum/ConnectRPC/SQLite sync will use the same engine as staged milestones. No native client or server is claimed today.
+- Native desktop (winit and raw wgpu), iOS (Swift native controls), Android (Kotlin native controls) use the shared engine. Optional Axum/ConnectRPC/SQLite sync remains a later milestone.
 - [Architecture decision](docs/adr/0001-shared-engine.md), [glossary](docs/glossary.md), [benchmarks](docs/benchmarks.md), [testing](docs/testing.md).
 
 Licensed under MIT. Spreadsheet interchange formats will be implemented from public documentation and original tests; the application's native project format is versioned and independent.
