@@ -72,5 +72,5 @@ androidComponents.onVariants { variant ->
 
 dependencies {
     // Matches the stable AGP 9.5.3 built-in compiler's runtime dependency.
-    implementation("org.jetbrains.kotlin:kotlin-stdlib:2.2.10")
+    implementation("org.jetbrains.kotlin:kotlin-stdlib:2.5.0")
 }
