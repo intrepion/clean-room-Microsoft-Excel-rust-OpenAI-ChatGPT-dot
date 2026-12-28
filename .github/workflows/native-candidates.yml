@@ -1,0 +1,53 @@
+name: Native release candidates
+on:
+  pull_request:
+    paths:
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'crates/**'
+      - 'fixtures/**'
+      - 'ios/**'
+      - 'android/**'
+      - 'packaging/**'
+      - 'scripts/third-party.py'
+      - '.github/workflows/native-candidates.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  desktop:
+    name: Desktop candidate · ${{ matrix.platform }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {platform: windows-x64, runner: windows-2025-vs2026}
+          - {platform: windows-arm64, runner: windows-11-vs2026-arm}
+          - {platform: macos-x64, runner: macos-26-intel}
+          - {platform: macos-arm64, runner: macos-26}
+          - {platform: linux-x64, runner: ubuntu-24.04}
+          - {platform: linux-arm64, runner: ubuntu-24.04-arm}
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxkbcommon-dev libwayland-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev libudev-dev
+      - run: cargo clippy --locked -p cellweave-desktop --features native --all-targets -- -D warnings
+      - run: cargo test --locked -p cellweave-desktop --features native
+      - if: runner.os == 'Linux'
+        run: packaging/linux/build.sh
+      - if: runner.os == 'Windows'
+        shell: pwsh
+        run: packaging/windows/build.ps1
+      - if: runner.os == 'macOS'
+        run: packaging/macos/build.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cellweave-${{ matrix.platform }}
+          path: target/packages/*
+          if-no-files-found: error
+          retention-days: 14

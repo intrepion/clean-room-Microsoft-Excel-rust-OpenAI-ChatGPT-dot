@@ -53,6 +53,10 @@ pub fn decode(json: &str) -> Result<Sheet, WorkbookError> {
     let mut sheet = Sheet::default();
     let mut seen = BTreeSet::new();
     for (key, value) in source.cells {
+        let letters = key.bytes().take_while(u8::is_ascii_alphabetic).count();
+        if !(1..=3).contains(&letters) || !(1..=7).contains(&(key.len() - letters)) {
+            return Err(WorkbookError::Address);
+        }
         let address = Address::parse(&key).ok_or(WorkbookError::Address)?;
         if !seen.insert(address) {
             return Err(WorkbookError::Duplicate);
@@ -82,7 +86,7 @@ mod tests {
     use super::*;
     #[test]
     fn shipped_web_fixture_preserves_inputs() {
-        let mut sheet = decode(r#"{"version":1,"title":"Workbook","cells":[["B1","6"],["C1","=B1*2"],["XFD1048576","遠い\ncell"]]}"#).unwrap();
+        let mut sheet = decode(include_str!("../../../fixtures/v1-workbook.json")).unwrap();
         let a = Address::parse("C1").unwrap();
         assert_eq!(sheet.input(a), "=B1*2");
         assert_eq!(sheet.value(a).to_string(), "12");
@@ -98,6 +102,14 @@ mod tests {
     fn malformed_documents() {
         for (json, expected) in [
             ("{}", WorkbookError::Format),
+            (
+                r#"{"version":1,"cells":[["A00000001","x"]]}"#,
+                WorkbookError::Address,
+            ),
+            (
+                r#"{"version":1,"cells":[["AAAA1","x"]]}"#,
+                WorkbookError::Address,
+            ),
             (r#"{"version":2,"cells":[]}"#, WorkbookError::Version),
             (
                 r#"{"version":1,"cells":[["A0","x"]]}"#,

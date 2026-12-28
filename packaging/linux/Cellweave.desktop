@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Cellweave
+Comment=Offline spreadsheet editor
+Exec=cellweave
+Icon=cellweave
+Categories=Office;Spreadsheet;
+Terminal=false
