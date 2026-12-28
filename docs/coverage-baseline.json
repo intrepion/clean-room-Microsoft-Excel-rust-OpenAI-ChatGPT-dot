@@ -8,11 +8,15 @@
     "branches": 100
   },
   "cellweave-workbook": {
-    "lines": 87.9,
+    "lines": 92.3,
     "branches": 85.7
   },
   "cellweave-mobile": {
     "lines": 100,
+    "branches": 100
+  },
+  "cellweave-desktop": {
+    "lines": 98.2,
     "branches": 100
   }
 }
