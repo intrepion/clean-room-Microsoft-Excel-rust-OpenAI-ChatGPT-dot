@@ -32,6 +32,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+      - if: matrix.platform == 'windows-arm64'
+        shell: pwsh
+        run: |
+          rustup toolchain install 1.100.1-aarch64-pc-windows-msvc --profile minimal --component clippy,rustfmt
+          if ($LASTEXITCODE -ne 0) { throw 'Native ARM64 toolchain unavailable' }
+          "RUSTUP_TOOLCHAIN=1.100.1-aarch64-pc-windows-msvc" >> $env:GITHUB_ENV
       - if: runner.os == 'Linux'
         run: |
           sudo apt-get update
