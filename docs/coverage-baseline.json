@@ -1,0 +1,4 @@
+{
+  "cellweave-core": {"lines": 95.9, "branches": 91.3},
+  "cellweave-wasm": {"lines": 100, "branches": 100}
+}
