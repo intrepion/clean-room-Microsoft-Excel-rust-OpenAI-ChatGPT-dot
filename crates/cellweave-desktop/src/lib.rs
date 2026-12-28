@@ -1,8 +1,8 @@
 //! Native editor model. Calculations and interchange remain in the shared crates.
-use cellweave_core::{Address, COLS, ROWS, Sheet, Value};
-use cellweave_workbook::{MAX_WORKBOOK_BYTES, decode, encode};
+use cellweave_core::{Address, COLS, ROWS, Sheet, SheetId, Value, Workbook};
+use cellweave_workbook::{MAX_WORKBOOK_BYTES, decode_workbook, encode_workbook};
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::BTreeMap,
     fs::{self, File, OpenOptions},
     io::{Read, Write},
     path::{Path, PathBuf},
@@ -10,13 +10,12 @@ use std::{
 };
 
 pub const LEFT: f32 = 60.;
-pub const TOP: f32 = 146.;
+pub const TOP: f32 = 184.;
 pub const CELL_W: f32 = 120.;
 pub const CELL_H: f32 = 30.;
 pub const HEADER_H: f32 = 28.;
 pub const STATUS_H: f32 = 34.;
 pub const MAX_TEXT: usize = 16_384;
-const HISTORY_LIMIT: usize = 128;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Position {
@@ -200,17 +199,17 @@ pub enum Modal {
         field: TextField,
         confirmed: bool,
     },
+    SheetName {
+        rename: bool,
+        field: TextField,
+    },
+    ConfirmDeleteSheet,
     ConfirmNew,
     ConfirmQuit,
 }
-#[derive(Clone)]
-struct Change {
-    addr: Position,
-    before: String,
-    after: String,
-}
 pub struct Editor {
-    pub sheet: Sheet,
+    pub book: Workbook,
+    pub active: SheetId,
     pub selected: Position,
     pub origin: Position,
     pub editing: Option<TextField>,
@@ -218,15 +217,14 @@ pub struct Editor {
     pub status: String,
     pub path: Option<PathBuf>,
     pub dirty: bool,
-    undo: VecDeque<Change>,
-    redo: Vec<Change>,
     /// Calculated visible values are memoized until the next sheet edit.
     calculated: BTreeMap<Address, Value>,
 }
 impl Default for Editor {
     fn default() -> Self {
         Self {
-            sheet: Sheet::default(),
+            book: Workbook::default(),
+            active: 1,
             selected: Position::default(),
             origin: Position::default(),
             editing: None,
@@ -234,8 +232,6 @@ impl Default for Editor {
             status: "Ready · Enter or double-click to edit".into(),
             path: None,
             dirty: false,
-            undo: VecDeque::new(),
-            redo: Vec::new(),
             calculated: BTreeMap::new(),
         }
     }
@@ -243,6 +239,7 @@ impl Default for Editor {
 impl Editor {
     pub fn example() -> Self {
         let mut e = Self::default();
+        let mut sheet = Sheet::default();
         for (cell, text) in [
             ("A1", "Project"),
             ("B1", "Hours"),
@@ -264,10 +261,11 @@ impl Editor {
             ("B6", "=SUM(B2:B4)"),
             ("D6", "=SUM(D2:D4)"),
         ] {
-            e.sheet
+            sheet
                 .set(Address::parse(cell).unwrap(), text)
                 .expect("example cell");
         }
+        e.book = Workbook::from_sheet(sheet);
         e.status = "Sample workbook · Make it yours, or create a blank workbook".into();
         e
     }
@@ -300,7 +298,7 @@ impl Editor {
         self.ensure_visible(g);
     }
     pub fn raw(&self) -> &str {
-        self.sheet.input(self.selected.address())
+        self.book.input(self.active, self.selected.address())
     }
     pub fn cached_value(&mut self, p: Position) -> &Value {
         let a = p.address();
@@ -309,7 +307,7 @@ impl Editor {
         }
         self.calculated
             .entry(a)
-            .or_insert_with(|| self.sheet.value(a))
+            .or_insert_with(|| self.book.value(self.active, a))
     }
     pub fn start_edit(&mut self, replace: bool) {
         self.editing = Some(TextField::new(
@@ -340,22 +338,12 @@ impl Editor {
         }
     }
     pub fn set_cell(&mut self, pos: Position, text: &str) -> Result<(), String> {
-        let old = self.sheet.input(pos.address()).to_owned();
-        if old == text {
+        if self.book.input(self.active, pos.address()) == text {
             return Ok(());
         }
-        self.sheet
-            .set(pos.address(), text)
+        self.book
+            .set(self.active, pos.address(), text)
             .map_err(|e| e.to_string())?;
-        self.undo.push_back(Change {
-            addr: pos,
-            before: old,
-            after: text.into(),
-        });
-        if self.undo.len() > HISTORY_LIMIT {
-            self.undo.pop_front();
-        }
-        self.redo.clear();
         self.changed();
         self.status = format!("Updated {}", pos.address());
         Ok(())
@@ -364,40 +352,118 @@ impl Editor {
         self.dirty = true;
         self.calculated.clear();
     }
-    pub fn undo(&mut self, g: Grid) {
-        if let Some(change) = self.undo.pop_back() {
-            match self.sheet.set(change.addr.address(), &change.before) {
-                Ok(()) => {
-                    self.select(change.addr, g);
-                    self.changed();
-                    self.redo.push(change);
-                    self.status = "Undid last edit".into();
-                }
-                Err(e) => {
-                    self.undo.push_back(change);
-                    self.status = e.to_string();
-                }
-            }
-        } else {
-            self.status = "Nothing to undo".into();
+    pub fn sheet(&self) -> &Sheet {
+        self.book.sheet(self.active).expect("active worksheet")
+    }
+    pub fn sheet_name(&self) -> &str {
+        self.book
+            .sheets()
+            .find(|(id, _, _)| *id == self.active)
+            .expect("active worksheet")
+            .1
+    }
+    pub fn sheet_index(&self) -> usize {
+        self.book
+            .sheets()
+            .position(|(id, _, _)| id == self.active)
+            .expect("active worksheet")
+    }
+    pub fn select_sheet(&mut self, id: SheetId) -> bool {
+        if self.book.sheet(id).is_none() {
+            return false;
+        }
+        self.active = id;
+        self.selected = Position::default();
+        self.origin = Position::default();
+        self.calculated.clear();
+        true
+    }
+    pub fn step_sheet(&mut self, offset: isize) {
+        let index = self.sheet_index().saturating_add_signed(offset);
+        let id = self.book.sheets().nth(index).map(|(id, _, _)| id);
+        if let Some(id) = id {
+            self.select_sheet(id);
         }
     }
-    pub fn redo(&mut self, g: Grid) {
-        if let Some(change) = self.redo.pop() {
-            match self.sheet.set(change.addr.address(), &change.after) {
-                Ok(()) => {
-                    self.select(change.addr, g);
-                    self.changed();
-                    self.undo.push_back(change);
-                    self.status = "Redid edit".into();
-                }
-                Err(e) => {
-                    self.redo.push(change);
-                    self.status = e.to_string();
-                }
+    pub fn move_sheet(&mut self, offset: isize) {
+        let index = self.sheet_index().saturating_add_signed(offset);
+        match self.book.move_sheet(self.active, index) {
+            Ok(()) => {
+                self.changed();
+                self.status = "Moved worksheet".into();
             }
+            Err(e) => self.status = e.to_string(),
+        }
+    }
+    pub fn request_sheet_name(&mut self, rename: bool) {
+        let initial = if rename {
+            self.sheet_name().to_owned()
         } else {
-            self.status = "Nothing to redo".into();
+            (1..=cellweave_core::MAX_SHEETS + 1)
+                .map(|number| format!("Sheet{number}"))
+                .find(|name| {
+                    !self
+                        .book
+                        .sheets()
+                        .any(|(_, n, _)| n.eq_ignore_ascii_case(name))
+                })
+                .unwrap_or_else(|| "Sheet".into())
+        };
+        self.modal = Some(Modal::SheetName {
+            rename,
+            field: TextField::new(&initial, 128, true),
+        });
+    }
+    pub fn request_delete_sheet(&mut self) {
+        if self.book.sheets().count() == 1 {
+            self.status = "Cannot delete the last worksheet".into();
+        } else {
+            self.modal = Some(Modal::ConfirmDeleteSheet);
+        }
+    }
+    fn refresh_active(&mut self) {
+        if self.book.sheet(self.active).is_none() {
+            self.select_sheet(self.book.first_sheet());
+        }
+    }
+    pub fn undo(&mut self, g: Grid) {
+        self.history(false, g);
+    }
+    pub fn redo(&mut self, g: Grid) {
+        self.history(true, g);
+    }
+    fn history(&mut self, redo: bool, g: Grid) {
+        let target = self.book.history_cell(redo);
+        let result = if redo {
+            self.book.redo()
+        } else {
+            self.book.undo()
+        };
+        if result.is_ok() {
+            self.refresh_active();
+            if let Some((id, addr)) = target {
+                if id != self.active {
+                    self.select_sheet(id);
+                }
+                self.select(
+                    Position::parse(&addr.to_string()).expect("bounded history address"),
+                    g,
+                );
+            }
+            self.changed();
+            self.status = if redo {
+                "Redid edit"
+            } else {
+                "Undid last edit"
+            }
+            .into();
+        } else {
+            self.status = if redo {
+                "Nothing to redo"
+            } else {
+                "Nothing to undo"
+            }
+            .into();
         }
     }
     pub fn open_address(&mut self) {
@@ -444,7 +510,9 @@ impl Editor {
     }
     pub fn field(&mut self) -> Option<&mut TextField> {
         match self.modal.as_mut() {
-            Some(Modal::Address(field) | Modal::File { field, .. }) => Some(field),
+            Some(
+                Modal::Address(field) | Modal::File { field, .. } | Modal::SheetName { field, .. },
+            ) => Some(field),
             Some(_) => None,
             None => self.editing.as_mut(),
         }
@@ -457,6 +525,39 @@ impl Editor {
         match modal {
             Modal::ConfirmQuit => return true,
             Modal::ConfirmNew => self.new_document(),
+            Modal::ConfirmDeleteSheet => match self.book.delete_sheet(self.active) {
+                Ok(()) => {
+                    self.refresh_active();
+                    self.changed();
+                    self.status = "Deleted worksheet".into();
+                }
+                Err(e) => self.status = e.to_string(),
+            },
+            Modal::SheetName { rename, field } => {
+                let result = if rename {
+                    self.book
+                        .rename_sheet(self.active, &field.text)
+                        .map(|()| self.active)
+                } else {
+                    self.book.add_sheet(&field.text)
+                };
+                match result {
+                    Ok(id) => {
+                        self.select_sheet(id);
+                        self.changed();
+                        self.status = if rename {
+                            "Renamed worksheet"
+                        } else {
+                            "Added worksheet"
+                        }
+                        .into();
+                    }
+                    Err(e) => {
+                        self.status = e.to_string();
+                        self.modal = Some(Modal::SheetName { rename, field });
+                    }
+                }
+            }
             Modal::Address(field) => match Position::parse(&field.text) {
                 Some(p) => {
                     self.select(p, g);
@@ -520,22 +621,27 @@ impl Editor {
     }
     pub fn load_path(&mut self, path: &Path, action: FileAction) -> Result<(), String> {
         let text = read_bounded(path)?;
-        let next = match action {
-            FileAction::Open => decode(&text).map_err(|e| e.to_string())?,
+        match action {
+            FileAction::Open => {
+                let next = decode_workbook(&text).map_err(|e| e.to_string())?;
+                self.active = next.first_sheet();
+                self.book = next;
+                self.path = Some(path.to_owned());
+                self.dirty = false;
+            }
             FileAction::ImportCsv => {
-                Sheet::from_csv(&text).map_err(|e| format!("CSV import: {e:?}"))?
+                let next = Sheet::from_csv(&text).map_err(|e| format!("CSV import: {e:?}"))?;
+                self.book
+                    .replace_sheet(self.active, next)
+                    .map_err(|e| e.to_string())?;
+                self.dirty = true;
             }
             _ => return Err("Not an import action".into()),
-        };
-        self.sheet = next;
+        }
         self.selected = Position::default();
         self.origin = Position::default();
         self.editing = None;
-        self.undo.clear();
-        self.redo.clear();
         self.calculated.clear();
-        self.path = (action == FileAction::Open).then(|| path.to_owned());
-        self.dirty = action == FileAction::ImportCsv;
         Ok(())
     }
     pub fn save_path(
@@ -545,10 +651,10 @@ impl Editor {
         replace: bool,
     ) -> Result<(), String> {
         let text = match action {
-            FileAction::Save => encode(&self.sheet).map_err(|e| e.to_string())?,
+            FileAction::Save => encode_workbook(&self.book).map_err(|e| e.to_string())?,
             FileAction::ExportCsv => self
-                .sheet
-                .to_csv()
+                .book
+                .to_csv(self.active)
                 .map_err(|e| format!("CSV export: {e:?}"))?,
             _ => return Err("Not an export action".into()),
         };

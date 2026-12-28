@@ -74,3 +74,10 @@ Before publication, verify an in-place version upgrade preserves an offline
 workbook, raw formulas and recalculation; check the app ID, signing certificate
 and monotonically increasing version code on both channels. Do not put signing
 keys in the source repository, PR artifacts or development workflows.
+
+## v0.2.0 preview scope
+
+Public distribution for the second milestone is Linux ARM64/x64 portable
+archives and the browser PWA. The new web and desktop apps open v1 and save
+multi-sheet v2 JSON. Mobile candidates still have single-sheet UI and reject v2.
+No unsigned Windows, macOS, iOS or Android packages are published.

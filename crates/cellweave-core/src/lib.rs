@@ -1,6 +1,11 @@
 //! Sparse, deterministic worksheet calculation. No host APIs or dependencies.
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+mod workbook;
+use workbook::BookData;
+pub use workbook::{
+    MAX_BOOK_CELLS, MAX_BOOK_INPUT, MAX_SHEETS, SheetId, Workbook, WorkbookEditError,
+};
 
 pub const ROWS: u32 = 1_048_576;
 pub const COLS: u32 = 16_384;
@@ -151,13 +156,15 @@ impl Sheet {
     }
     pub fn value(&self, address: Address) -> Value {
         let mut ctx = Evaluation {
-            sheet: self,
+            source: Source::Sheet(self),
+            visited: None,
             active: BTreeSet::new(),
             cache: BTreeMap::new(),
             work: MAX_WORK,
             depth: 0,
         };
-        ctx.cell(address).unwrap_or_else(Value::Error)
+        ctx.cell(CellRef { sheet: 0, address })
+            .unwrap_or_else(Value::Error)
     }
     pub fn cells(&self) -> impl Iterator<Item = (Address, &str)> {
         self.cells
@@ -165,10 +172,37 @@ impl Sheet {
             .map(|(address, input)| (*address, input.as_str()))
     }
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct CellRef {
+    sheet: SheetId,
+    address: Address,
+}
+#[derive(Clone, Copy)]
+enum Source<'s> {
+    Sheet(&'s Sheet),
+    Book(&'s BookData),
+}
+impl<'s> Source<'s> {
+    fn input(self, cell: CellRef) -> &'s str {
+        match self {
+            Self::Sheet(sheet) => sheet.input(cell.address),
+            Self::Book(book) => book
+                .sheet(cell.sheet)
+                .map_or("", |sheet| sheet.input(cell.address)),
+        }
+    }
+    fn resolve(self, name: &str) -> Option<SheetId> {
+        match self {
+            Self::Sheet(_) => None,
+            Self::Book(book) => book.find(name),
+        }
+    }
+}
 struct Evaluation<'s> {
-    sheet: &'s Sheet,
-    active: BTreeSet<Address>,
-    cache: BTreeMap<Address, Value>,
+    source: Source<'s>,
+    visited: Option<BTreeSet<CellRef>>,
+    active: BTreeSet<CellRef>,
+    cache: BTreeMap<CellRef, Value>,
     work: usize,
     depth: usize,
 }
@@ -177,8 +211,11 @@ impl Evaluation<'_> {
         self.work = self.work.checked_sub(n).ok_or(CellError::Limit)?;
         Ok(())
     }
-    fn cell(&mut self, a: Address) -> Result<Value, CellError> {
+    fn cell(&mut self, a: CellRef) -> Result<Value, CellError> {
         self.charge(1)?;
+        if let Some(visited) = &mut self.visited {
+            visited.insert(a);
+        }
         if let Some(v) = self.cache.get(&a) {
             return Ok(v.clone());
         }
@@ -188,10 +225,11 @@ impl Evaluation<'_> {
         if !self.active.insert(a) {
             return Err(CellError::Cycle);
         }
-        let input = self.sheet.input(a);
+        let input = self.source.input(a);
         let result = if let Some(formula) = input.strip_prefix('=') {
             let mut p = Parser {
                 remainder: formula,
+                sheet: a.sheet,
                 ctx: self,
             };
             match p.expr() {
@@ -222,6 +260,7 @@ impl Evaluation<'_> {
 }
 struct Parser<'a, 's, 'e> {
     remainder: &'a str,
+    sheet: SheetId,
     ctx: &'e mut Evaluation<'s>,
 }
 impl Parser<'_, '_, '_> {
@@ -277,7 +316,7 @@ impl Parser<'_, '_, '_> {
         let count = self
             .remainder
             .bytes()
-            .take_while(u8::is_ascii_alphanumeric)
+            .take_while(|b| b.is_ascii_alphanumeric() || *b == b'_')
             .count();
         let (name, rest) = self.remainder.split_at(count);
         self.remainder = rest;
@@ -299,20 +338,26 @@ impl Parser<'_, '_, '_> {
             };
         }
         self.remainder = self.remainder.trim_start();
-        if self
-            .remainder
-            .as_bytes()
-            .first()
-            .is_some_and(u8::is_ascii_alphabetic)
+        if self.remainder.starts_with("#REF!") {
+            return Err(CellError::Ref);
+        }
+        if self.remainder.starts_with('\'')
+            || self
+                .remainder
+                .as_bytes()
+                .first()
+                .is_some_and(|b| b.is_ascii_alphabetic() || *b == b'_')
         {
-            let name = self.ident().to_owned();
-            if self.take('(') {
-                return self.aggregate(&name);
+            let original = self.remainder;
+            if !self.remainder.starts_with('\'') {
+                let name = self.ident().to_owned();
+                if self.take('(') {
+                    return self.aggregate(&name);
+                }
             }
-            return self
-                .ctx
-                .cell(Address::parse(&name).ok_or(CellError::Ref)?)?
-                .number();
+            self.remainder = original;
+            let reference = self.reference(self.sheet)?.ok_or(CellError::Ref)?;
+            return self.ctx.cell(reference)?.number();
         }
         let count = self
             .remainder
@@ -326,6 +371,44 @@ impl Parser<'_, '_, '_> {
         self.remainder = rest;
         finite(num.parse().map_err(|_| CellError::Parse)?)
     }
+    // A qualified reference can use a bare identifier or a quoted sheet name.
+    // Two consecutive apostrophes encode a literal apostrophe in a quoted name.
+    fn reference(&mut self, default: SheetId) -> Result<Option<CellRef>, CellError> {
+        self.remainder = self.remainder.trim_start();
+        let (name, quoted) = if let Some(rest) = self.remainder.strip_prefix('\'') {
+            let mut name = String::new();
+            let mut chars = rest.char_indices().peekable();
+            let end = loop {
+                let (i, ch) = chars.next().ok_or(CellError::Parse)?;
+                if ch == '\'' {
+                    if chars.peek().is_some_and(|(_, next)| *next == '\'') {
+                        chars.next();
+                        name.push('\'');
+                    } else {
+                        break i + 1;
+                    }
+                } else {
+                    name.push(ch);
+                }
+            };
+            self.remainder = &rest[end..];
+            (name, true)
+        } else {
+            (self.ident().to_owned(), false)
+        };
+        if self.take('!') {
+            let sheet = self.ctx.source.resolve(&name).ok_or(CellError::Ref)?;
+            let address = Address::parse(self.ident()).ok_or(CellError::Ref)?;
+            return Ok(Some(CellRef { sheet, address }));
+        }
+        if quoted {
+            return Err(CellError::Parse);
+        }
+        Ok(Address::parse(&name).map(|address| CellRef {
+            sheet: default,
+            address,
+        }))
+    }
     fn aggregate(&mut self, name: &str) -> Result<f64, CellError> {
         let name = name.to_ascii_uppercase();
         if !matches!(name.as_str(), "SUM" | "AVERAGE" | "MIN" | "MAX" | "COUNT") {
@@ -335,20 +418,29 @@ impl Parser<'_, '_, '_> {
         if !self.take(')') {
             loop {
                 let original = self.remainder;
-                let token = self.ident().to_owned();
-                if let Some(start) = Address::parse(&token) {
+                if let Some(start) = self.reference(self.sheet)? {
                     if self.take(':') {
-                        let end = Address::parse(self.ident()).ok_or(CellError::Ref)?;
-                        let rows = start.row.abs_diff(end.row) + 1;
-                        let cols = start.col.abs_diff(end.col) + 1;
+                        let end = self.reference(start.sheet)?.ok_or(CellError::Ref)?;
+                        if start.sheet != end.sheet {
+                            return Err(CellError::Ref);
+                        }
+                        let rows = start.address.row.abs_diff(end.address.row) + 1;
+                        let cols = start.address.col.abs_diff(end.address.col) + 1;
                         let area = u64::from(rows) * u64::from(cols);
                         if area > MAX_WORK as u64 {
                             return Err(CellError::Limit);
                         }
                         self.ctx.charge(area as usize)?;
-                        for row in start.row.min(end.row)..=start.row.max(end.row) {
-                            for col in start.col.min(end.col)..=start.col.max(end.col) {
-                                let value = self.ctx.cell(Address { row, col })?;
+                        for row in start.address.row.min(end.address.row)
+                            ..=start.address.row.max(end.address.row)
+                        {
+                            for col in start.address.col.min(end.address.col)
+                                ..=start.address.col.max(end.address.col)
+                            {
+                                let value = self.ctx.cell(CellRef {
+                                    sheet: start.sheet,
+                                    address: Address { row, col },
+                                })?;
                                 add_aggregate(&mut aggregate, value)?;
                             }
                         }
@@ -496,6 +588,9 @@ impl Sheet {
     }
     /// Values-only CSV; the project save format is the lossless formula-preserving format.
     pub fn to_csv(&self) -> Result<String, CsvError> {
+        self.to_csv_from(Source::Sheet(self), 0)
+    }
+    fn to_csv_from(&self, source: Source<'_>, sheet: SheetId) -> Result<String, CsvError> {
         let Some(last_row) = self.cells.keys().map(|a| a.row).max() else {
             return Ok(String::new());
         };
@@ -505,7 +600,8 @@ impl Sheet {
         }
         let mut output = String::new();
         let mut ctx = Evaluation {
-            sheet: self,
+            source,
+            visited: None,
             active: BTreeSet::new(),
             cache: BTreeMap::new(),
             work: 2_000_000,
@@ -516,7 +612,12 @@ impl Sheet {
                 if col > 0 {
                     output.push(',');
                 }
-                let value = ctx.cell(Address { row, col }).unwrap_or_else(Value::Error);
+                let value = ctx
+                    .cell(CellRef {
+                        sheet,
+                        address: Address { row, col },
+                    })
+                    .unwrap_or_else(Value::Error);
                 let mut text = value.to_string();
                 if matches!(&value, Value::Text(_))
                     && text

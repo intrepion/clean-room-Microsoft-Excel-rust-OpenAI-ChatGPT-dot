@@ -162,7 +162,7 @@ impl App {
                 self.editor.editing.is_some()
                     || matches!(
                         self.editor.modal,
-                        Some(Modal::Address(_) | Modal::File { .. })
+                        Some(Modal::Address(_) | Modal::File { .. } | Modal::SheetName { .. })
                     ),
             );
             gpu.window.request_redraw();
@@ -193,6 +193,26 @@ impl App {
                 _ => {}
             }
             return;
+        }
+        if (142.0..176.0).contains(&y) {
+            for (index, (_, left, width)) in render::sheet_toolbar().into_iter().enumerate() {
+                if x >= left && x < left + width {
+                    if !self.accept_edit() {
+                        return;
+                    }
+                    match index {
+                        0 => self.editor.step_sheet(-1),
+                        1 => self.editor.step_sheet(1),
+                        2 => self.editor.request_sheet_name(false),
+                        3 => self.editor.request_sheet_name(true),
+                        4 => self.editor.request_delete_sheet(),
+                        5 => self.editor.move_sheet(-1),
+                        6 => self.editor.move_sheet(1),
+                        _ => {}
+                    }
+                    return;
+                }
+            }
         }
         if (54.0..84.0).contains(&y) {
             for (i, (_, left, w)) in render::toolbar().into_iter().enumerate() {
@@ -327,10 +347,12 @@ impl App {
                     "q" if self.editor.request_quit() => events.exit(),
                     _ => {}
                 },
+                Key::Named(NamedKey::PageUp) => self.editor.step_sheet(-1),
+                Key::Named(NamedKey::PageDown) => self.editor.step_sheet(1),
                 Key::Named(NamedKey::Home) => self.editor.select(Position::default(), g),
                 Key::Named(NamedKey::End) => {
                     let mut max = Position::default();
-                    for (a, _) in self.editor.sheet.cells() {
+                    for (a, _) in self.editor.sheet().cells() {
                         if let Some(p) = Position::parse(&a.to_string()) {
                             max.row = max.row.max(p.row);
                             max.col = max.col.max(p.col);
@@ -536,22 +558,59 @@ fn smoke() -> Result<(), String> {
     let expected = std::fs::read(&workbook).map_err(|e| e.to_string())?;
     let mut other = Editor::default();
     other.load_path(&workbook, FileAction::Open)?;
-    if other.sheet.input(b.address()) != "=A1*3" || other.cached_value(b).to_string() != "27" {
+    if other.sheet().input(b.address()) != "=A1*3" || other.cached_value(b).to_string() != "27" {
         return Err("Workbook roundtrip failed".into());
     }
     let invalid = dir.0.join("bad.json");
     std::fs::write(&invalid, "{bad").map_err(|e| e.to_string())?;
     if other.load_path(&invalid, FileAction::Open).is_ok()
-        || other.sheet.input(b.address()) != "=A1*3"
+        || other.sheet().input(b.address()) != "=A1*3"
     {
         return Err("Import was not transactional".into());
     }
     other.load_path(&csv, FileAction::ImportCsv)?;
-    if other.sheet.input(b.address()) != "27" {
+    if other.sheet().input(b.address()) != "27" {
         return Err("CSV values roundtrip failed".into());
     }
+    let original = e.active;
+    let data = e
+        .book
+        .add_sheet("Quarter data")
+        .map_err(|e| e.to_string())?;
+    e.select_sheet(data);
+    e.set_cell(a, "9")?;
+    e.select_sheet(original);
+    e.set_cell(b, "='Quarter data'!A1*3")?;
+    if e.cached_value(b).to_string() != "27" {
+        return Err("Cross-sheet formula failed".into());
+    }
+    e.select_sheet(data);
+    e.set_cell(a, "11")?;
+    e.select_sheet(original);
+    if e.cached_value(b).to_string() != "33" {
+        return Err("Cross-sheet recalculation failed".into());
+    }
+    e.undo(g);
+    e.select_sheet(original);
+    if e.cached_value(b).to_string() != "27" {
+        return Err("Cross-sheet undo failed".into());
+    }
+    e.redo(g);
+    e.select_sheet(original);
+    if e.cached_value(b).to_string() != "33" {
+        return Err("Cross-sheet redo failed".into());
+    }
+    let multi = dir.0.join("multi.json");
+    e.save_path(&multi, FileAction::Save, false)?;
+    other.load_path(&multi, FileAction::Open)?;
+    if other.book.sheets().count() != 2
+        || other.cached_value(b).to_string() != "33"
+        || other.sheet().input(b.address()) != "='Quarter data'!A1*3"
+    {
+        return Err("Multi-sheet workbook roundtrip failed".into());
+    }
     println!(
-        "CELLWEAVE SMOKE PASS digest={:016x} formula=27 cells=2",
+        "CELLWEAVE SMOKE PASS digest={:016x} formula=27 cells=2 multi_sheet=33",
         digest(&expected)
     );
     Ok(())
@@ -687,11 +746,19 @@ fn render_smoke() -> Result<(), String> {
         }
         Ok((hash, dark, formula_hash))
     }
+    let root = editor.active;
+    let data = editor.book.add_sheet("Data").map_err(|e| e.to_string())?;
+    editor.select_sheet(data);
+    editor.set_cell(Position { row: 1, col: 1 }, "12")?;
+    editor.select_sheet(root);
+    editor.set_cell(Position { row: 1, col: 3 }, "=Data!B2*C2")?;
     let first = read(&mut renderer, &texture, &output, g, &mut editor)?;
     if first != read(&mut renderer, &texture, &output, g, &mut editor)? {
         return Err("Identical redraw changed pixels".into());
     }
+    editor.select_sheet(data);
     editor.set_cell(Position { row: 1, col: 1 }, "88")?;
+    editor.select_sheet(root);
     let second = read(&mut renderer, &texture, &output, g, &mut editor)?;
     if first.1 < 10_000 || second.1 < 10_000 || first.0 == second.0 || first.2 == second.2 {
         return Err("Native pixel verification failed".into());

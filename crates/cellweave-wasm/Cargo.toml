@@ -1,6 +1,6 @@
 [package]
 name = "cellweave-wasm"
-version = "0.1.0"
+version = "0.2.0"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -10,3 +10,4 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 cellweave-core = { path = "../cellweave-core" }
+cellweave-workbook = { path = "../cellweave-workbook" }

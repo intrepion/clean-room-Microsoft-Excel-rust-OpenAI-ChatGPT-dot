@@ -26,3 +26,13 @@ Known limits: version 1 workbook is one sparse sheet; no charts, formatting, ext
 Font: Liberation Sans Regular, unchanged, digitized data © 2010 Google Corporation, copyright © 2012 Red Hat, Inc. Licensed under the SIL Open Font License 1.1, see [included license](assets/Liberation-Sans-OFL.txt). Source: https://github.com/liberation-fonts/liberation-fonts. SHA-256 `ef452d55117c6b4b8b0a51f842c1ab16362518225f6c806b0e91f18ed0e331f5`. Redistributable native packages must include this license text.
 
 Portable editor model coverage on Omarchy is 459/467 lines (98.29%) and 76/76 measured branch outcomes (100%). The GPU/event code is excluded from this headless instrumented report and checked through native Clippy and offscreen readback. Audit passed with a transitive unmaintained ttf-parser 0.25.1 warning (RUSTSEC-2026-0192); no external fonts are parsed, just the embedded verified Liberation font. No advisory is suppressed.
+
+### Worksheets
+
+The worksheet toolbar below the formula field offers previous/next, Add,
+Rename, Delete and Move left/right. Ctrl+Page Up/Down switches sheets; Ctrl+Z/Y
+undoes/redoes edits across worksheets. Use `=Data!A1` or
+`=SUM('Sales data'!A1:A10)`; names containing apostrophes double them.
+Workbook JSON opens v1 and saves v2 with all worksheets and formulas. CSV
+import replaces only the active worksheet (undoable), export contains its
+calculated values. Older single-sheet clients cannot open v2 files.

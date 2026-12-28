@@ -12,3 +12,26 @@ cargo tree --locked --workspace
 ```
 
 Initial local ARM64 Omarchy release sample: 2.46–2.54 ms calculation wall time for this small fixture (three runs; setup ~0.30–0.34 ms), zero external Rust dependencies. These are measurements of the initial calculation path, not competing-spreadsheet claims or GUI latency. CI records repeatable workload, size and dependency count; avoid hard timing thresholds on shared runners. Future native work will add frame-time and GPU/CPU/memory budgets plus same-host regressions. Browser rendering and physical mobile performance have not yet been characterized.
+
+## Incremental workbook recalculation (second milestone)
+
+```sh
+cargo build --locked --release -p cellweave-core --example recalc_bench
+for i in 1 2 3; do target/release/examples/recalc_bench; done
+```
+
+The deterministic workload builds 2,048 independent formulas on a results sheet,
+each referencing a distinct input on another worksheet. It warms the cache, then
+performs 64 input edits and reads all results after each edit. An independent cold
+workbook with the same cell inputs provides the expected sum each time, with
+construction excluded from cold timing. The incremental timing includes the edit
+and invalidation; the cold timing includes calculation only. Both paths assert
+identical values and digest `273d84c39ced23ef`. The deterministic regression gate
+requires exactly 64 incremental root recalculations versus 131,072 cold roots.
+
+Omarchy ARM64, uninstrumented 0.2.0 release build, three runs: incremental
+5.71–5.79 ms; cold 82.60–82.92 ms (about 14× faster for this deliberately
+independent workload). Formula dependency-chain shape and cache capacity affect
+results; these numbers are not general Excel or UI performance claims. CI logs
+the same deterministic workload and checks its counts and equality, not a
+hosted-runner wall-clock threshold.

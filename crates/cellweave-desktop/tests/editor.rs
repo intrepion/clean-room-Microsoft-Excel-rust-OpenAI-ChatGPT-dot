@@ -166,11 +166,11 @@ fn portable_workbook_csv_and_transactional_failure() {
     assert!(e.dirty);
     let mut other = Editor::default();
     other.load_path(&workbook, FileAction::Open).unwrap();
-    assert_eq!(other.sheet.input(cell("B1").address()), "=A1*2");
+    assert_eq!(other.sheet().input(cell("B1").address()), "=A1*2");
     assert_eq!(other.cached_value(cell("B1")).to_string(), "12");
     fs::write(&broken, "{bad").unwrap();
     assert!(other.load_path(&broken, FileAction::Open).is_err());
-    assert_eq!(other.sheet.input(cell("B1").address()), "=A1*2");
+    assert_eq!(other.sheet().input(cell("B1").address()), "=A1*2");
     fs::write(&broken, [255]).unwrap();
     assert!(other.load_path(&broken, FileAction::Open).is_err());
     fs::write(&broken, "\"\"\",bad").unwrap();
@@ -181,8 +181,8 @@ fn portable_workbook_csv_and_transactional_failure() {
     assert_eq!(other.cached_value(cell("B1")).to_string(), "16");
     other.load_path(&csv, FileAction::ImportCsv).unwrap();
     assert!(other.dirty);
-    assert!(other.path.is_none());
-    assert_eq!(other.sheet.input(cell("B1").address()), "12");
+    assert_eq!(other.path, Some(workbook.clone()));
+    assert_eq!(other.sheet().input(cell("B1").address()), "12");
     assert!(other.save_path(&p.0, FileAction::ExportCsv, true).is_err());
 }
 
@@ -231,7 +231,7 @@ fn modal_confirmations_protect_unsaved_work_and_existing_files() {
     assert_eq!(e.raw(), "old");
     assert!(!e.dirty);
     e.request_new();
-    assert!(e.sheet.is_empty());
+    assert!(e.sheet().is_empty());
     assert!(e.request_quit());
 }
 
@@ -251,7 +251,7 @@ fn boundary_cache_history_and_noop_paths() {
     for _ in 0..128 {
         e.undo(g);
     }
-    assert_eq!(e.sheet.input(cell("A1").address()), "1");
+    assert_eq!(e.sheet().input(cell("A1").address()), "1");
     e.undo(g);
     assert_eq!(e.status, "Nothing to undo");
     for _ in 0..128 {
@@ -277,7 +277,7 @@ fn boundary_cache_history_and_noop_paths() {
     e.request_new();
     assert!(matches!(e.modal, Some(Modal::ConfirmNew)));
     assert!(!e.submit_modal(g));
-    assert!(e.sheet.is_empty());
+    assert!(e.sheet().is_empty());
     let g = Grid::new(650., 410.);
     assert!(
         g.hit(Position::default(), g.width + 1., TOP + HEADER_H + 2.)
@@ -395,4 +395,79 @@ fn invalid_file_paths_limits_and_modals_preserve_original_sheet() {
     e.set_cell(cell("XFD1048576"), "far").unwrap();
     assert!(e.save_path(&file, FileAction::ExportCsv, true).is_err());
     assert_eq!(e.raw(), "new");
+}
+
+#[test]
+fn multi_sheet_workbook_history_and_reopen() {
+    let mut e = Editor::default();
+    let grid = Grid::new(900., 600.);
+    let root = e.active;
+    e.request_sheet_name(false);
+    e.field().unwrap().insert("Sales data");
+    e.submit_modal(grid);
+    let data = e.active;
+    assert_ne!(root, data);
+    assert_eq!(e.sheet_name(), "Sales data");
+    e.set_cell(cell("A1"), "6").unwrap();
+    e.step_sheet(-1);
+    assert_eq!(e.active, root);
+    e.set_cell(cell("B1"), "='Sales data'!A1*4").unwrap();
+    assert_eq!(e.cached_value(cell("B1")).to_string(), "24");
+    e.step_sheet(1);
+    e.set_cell(cell("A1"), "7").unwrap();
+    e.step_sheet(-1);
+    assert_eq!(e.cached_value(cell("B1")).to_string(), "28");
+    e.undo(grid);
+    assert_eq!(e.active, data);
+    assert_eq!(e.raw(), "6");
+    e.redo(grid);
+    assert_eq!(e.raw(), "7");
+    e.request_sheet_name(true);
+    e.field().unwrap().insert("New data");
+    e.submit_modal(grid);
+    assert_eq!(e.sheet_name(), "New data");
+    e.move_sheet(-1);
+    assert_eq!(e.sheet_index(), 0);
+    e.step_sheet(1);
+    assert_eq!(e.cached_value(cell("B1")).to_string(), "28");
+    let scratch = Scratch::new();
+    let path = scratch.0.join("multi.json");
+    e.save_path(&path, FileAction::Save, false).unwrap();
+    let mut next = Editor::default();
+    next.load_path(&path, FileAction::Open).unwrap();
+    assert_eq!(next.active, data);
+    next.step_sheet(1);
+    assert_eq!(next.cached_value(cell("B1")).to_string(), "28");
+    next.step_sheet(-1);
+    next.request_delete_sheet();
+    next.submit_modal(grid);
+    assert_eq!(next.cached_value(cell("B1")).to_string(), "#REF!");
+    next.undo(grid);
+    assert_eq!(next.cached_value(cell("B1")).to_string(), "28");
+}
+
+#[test]
+fn worksheet_ui_rejects_invalid_actions() {
+    let mut e = Editor::default();
+    let g = Grid::new(700., 500.);
+    assert!(!e.select_sheet(99));
+    e.step_sheet(1);
+    e.request_delete_sheet();
+    assert!(e.modal.is_none());
+    e.move_sheet(1);
+    assert!(e.status.contains("limit"));
+    e.request_sheet_name(false);
+    e.field().unwrap().insert("Sheet1");
+    e.submit_modal(g);
+    assert!(e.modal.is_some());
+    assert!(e.status.contains("already exists"));
+    e.field().unwrap().all = true;
+    e.field().unwrap().insert("Sheet2");
+    e.submit_modal(g);
+    assert_eq!(e.sheet_name(), "Sheet2");
+    e.request_sheet_name(true);
+    e.field().unwrap().insert("Sheet1");
+    e.submit_modal(g);
+    assert!(e.modal.is_some());
+    assert!(e.status.contains("already exists"));
 }

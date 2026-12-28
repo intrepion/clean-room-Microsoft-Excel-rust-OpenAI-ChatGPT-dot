@@ -41,6 +41,9 @@ test('portable v1 fixture opens in browser, keeps formulas and saves offline',as
  await cell(page,0,2).click();await expect(page.getByLabel('Cell input or formula')).toHaveValue('=B1*2');
  await edit(page,0,1,'7');await expect(cell(page,0,2)).toHaveText('14');
  await page.getByRole('button',{name:'Save locally'}).click();
+ expect(await page.evaluate(()=>localStorage.getItem('cellweave.workbook.v1'))).toBe(fixture);
+ const migrated=await page.evaluate(()=>JSON.parse(localStorage.getItem('cellweave.workbook.v2')));
+ expect(migrated.version).toBe(2);expect(migrated.sheets[0].cells).toContainEqual(['C1','=B1*2']);
  await expect(page.locator('#runtime')).toHaveText('Offline ready',{timeout:20000});
  await page.evaluate(async()=>{await navigator.serviceWorker.ready;if(!navigator.serviceWorker.controller)await new Promise(r=>navigator.serviceWorker.addEventListener('controllerchange',r,{once:true}));});
  await context.setOffline(true);await page.reload();await expect(cell(page,0,2)).toHaveText('14');
@@ -80,4 +83,38 @@ test('installable app manifest and icons are scoped and cached offline',async({p
  expect(manifest.start).toBe(manifest.scope);
  expect(manifest.display).toBe('standalone');
  expect(manifest.icons).toEqual([[192,192],[512,512]]);
+});
+test('multi-sheet cross-formulas, rename/reorder, history and offline migration',async({page,context})=>{
+ await ready(page);const name=page.getByLabel('Worksheet name');
+ await name.fill("Sales data");await page.getByRole('button',{name:'Add sheet'}).click();
+ await expect(page.getByRole('button',{name:'Sales data',exact:true})).toHaveAttribute('aria-pressed','true');await edit(page,0,0,'7');
+ await page.getByRole('button',{name:'Sheet1',exact:true}).click();await edit(page,0,0,"='Sales data'!A1*3");await expect(cell(page,0,0)).toHaveText('21');
+ await page.getByRole('button',{name:'Sales data',exact:true}).click();await edit(page,0,0,'9');
+ await page.getByRole('button',{name:'Sheet1',exact:true}).click();await expect(cell(page,0,0)).toHaveText('27');
+ await page.getByRole('button',{name:'Undo',exact:true}).click();await expect(cell(page,0,0)).toHaveText('21');
+ await page.getByRole('button',{name:'Redo',exact:true}).click();await expect(cell(page,0,0)).toHaveText('27');
+ await page.getByRole('button',{name:'Sales data',exact:true}).click();await name.fill("O'Brien");await page.getByRole('button',{name:'Rename sheet'}).click();
+ await page.getByRole('button',{name:'Move left'}).click();await page.getByRole('button',{name:'Sheet1',exact:true}).click();
+ await expect(cell(page,0,0)).toHaveText('27');await cell(page,0,0).click();await expect(page.getByLabel('Cell input or formula')).toHaveValue("='O''Brien'!A1*3");
+ await page.getByRole('button',{name:"O'Brien",exact:true}).click();page.once('dialog',d=>d.accept());
+ await page.getByRole('button',{name:'Delete sheet'}).click();await expect(cell(page,0,0)).toHaveText('#REF!');
+ await page.getByRole('button',{name:'Undo',exact:true}).click();await expect(cell(page,0,0)).toHaveText('27');
+ await page.getByRole('button',{name:'Save locally'}).click();
+ await expect(page.locator('#runtime')).toHaveText('Offline ready',{timeout:20000});
+ await page.evaluate(async()=>{await navigator.serviceWorker.ready;if(!navigator.serviceWorker.controller)await new Promise(r=>navigator.serviceWorker.addEventListener('controllerchange',r,{once:true}));});
+ await context.setOffline(true);await page.reload();await expect(page.getByRole('button',{name:"O'Brien",exact:true})).toBeVisible();
+ await page.getByRole('button',{name:'Sheet1',exact:true}).click();await expect(cell(page,0,0)).toHaveText('27');
+});
+
+test('v2 download reopens with stable sheet identities and malformed v2 is atomic',async({page})=>{
+ await ready(page);await page.getByLabel('Worksheet name').fill('Data');await page.getByRole('button',{name:'Add sheet'}).click();await edit(page,0,0,'8');
+ await page.getByRole('button',{name:'Sheet1',exact:true}).click();await edit(page,0,1,'=Data!A1*2');
+ const dlPromise=page.waitForEvent('download');await page.getByRole('button',{name:'Download workbook'}).click();const dl=await dlPromise;
+ const path=await dl.path();const {readFile}=await import('node:fs/promises');const json=JSON.parse(await readFile(path,'utf8'));
+ expect(json.version).toBe(2);expect(json.sheets).toEqual([{id:1,name:'Sheet1',cells:[['B1','=Data!A1*2']]},{id:2,name:'Data',cells:[['A1','8']]}]);
+ page.on('dialog',d=>d.accept());await page.getByRole('button',{name:'New',exact:true}).click();
+ await page.locator('#import').setInputFiles(path);await expect(cell(page,0,1)).toHaveText('16');
+ await page.locator('#import').setInputFiles({name:'invalid.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify({version:2,sheets:[json.sheets[0],{...json.sheets[1],id:1}]}))});
+ await expect(page.locator('#result')).toContainText('Unsupported workbook');await expect(cell(page,0,1)).toHaveText('16');
+ await page.getByRole('button',{name:'Data',exact:true}).click();await expect(cell(page,0,0)).toHaveText('8');
 });
