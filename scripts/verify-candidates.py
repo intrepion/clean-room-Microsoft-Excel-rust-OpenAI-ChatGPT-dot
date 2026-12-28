@@ -24,8 +24,10 @@ expected = {
     "Cellweave-linux-x64.tar.gz",
     "Cellweave-linux-arm64.tar.gz",
     "Cellweave-ios-unsigned.xcarchive.tar.gz",
+    "Cellweave-android-debug.apk",
+    "Cellweave-android-release-unsigned.apk",
+    "Cellweave-android-release-unsigned.aab",
 }
-# Android candidate names are added by the Android integration.
 results = []
 for name in sorted(expected):
     files = list(args.directory.rglob(name))
