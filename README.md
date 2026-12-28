@@ -4,16 +4,16 @@ An original, clean-room spreadsheet application inspired by the general capabili
 
 [Open the browser app](https://intrepion.github.io/clean-room-Microsoft-Excel-rust-OpenAI-ChatGPT-dot/)
 
-## First milestone
+## Current spreadsheet features
 
 - Offline-capable, keyboard-accessible browser worksheet with sparse addressing (A1 through XFD1048576), direct edits and a formula bar.
 - Shared Rust formula engine: numbers, text, booleans, arithmetic, parentheses, references, SUM, AVERAGE, COUNT, MIN and MAX. Errors and circular references are represented as cell values.
 - Local save, portable formula-preserving workbook download, CSV import and values-only export, example spreadsheet.
 - Original UI, no spreadsheet UI framework and no third-party calculation library.
 
-The first milestone is a **single-sheet** editor, not Excel compatibility. It does not yet support XLSX, cross-sheet references, styles, comparisons, IF, charts, pivot tables, macros, undo history, or collaboration. Native clients are being developed as independent hosts of this same single-sheet model.
+The first milestone is a **single-sheet** editor, not Excel compatibility. It does not yet support XLSX, cross-sheet references, styles, comparisons, IF, charts, pivot tables, macros, undo history, or collaboration. Native clients implement the same single-sheet model; see [desktop](crates/cellweave-desktop/README.md), [iOS/iPadOS](ios/README.md) and [Android](android/README.md) build instructions.
 
-[Native release and signing plan](docs/releases.md) · [GitHub Releases](https://github.com/intrepion/clean-room-Microsoft-Excel-rust-OpenAI-ChatGPT-dot/releases)
+[Native release candidate and signing plan](docs/releases.md) · [GitHub Releases](https://github.com/intrepion/clean-room-Microsoft-Excel-rust-OpenAI-ChatGPT-dot/releases)
 
 ## Development
 
