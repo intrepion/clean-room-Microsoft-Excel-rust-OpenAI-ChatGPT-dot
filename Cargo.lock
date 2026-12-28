@@ -200,11 +200,11 @@ dependencies = [
 
 [[package]]
 name = "cellweave-core"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "cellweave-desktop"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bytemuck",
  "cellweave-core",
@@ -217,7 +217,7 @@ dependencies = [
 
 [[package]]
 name = "cellweave-mobile"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "cellweave-core",
  "cellweave-workbook",
@@ -225,14 +225,15 @@ dependencies = [
 
 [[package]]
 name = "cellweave-wasm"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "cellweave-core",
+ "cellweave-workbook",
 ]
 
 [[package]]
 name = "cellweave-workbook"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "cellweave-core",
  "serde",

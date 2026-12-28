@@ -37,3 +37,16 @@ Any ineligible or unavailable evidence runs the full matrix. The verification
 job is required by Pages and includes regression tests for rejected evidence.
 The separate architecture-specific native candidate workflow is unchanged;
 this does not reuse packaging, iOS, or Android jobs or alter release gates.
+
+### Multi-sheet and incremental calculation
+
+The workbook tests cover sheet identity, rename, reorder, deletion and undo,
+cross-sheet references, ranges, cycles, blank dependencies, shared dependents,
+cache eviction and history limits. V1 and V2 migration/serialization tests
+verify that corrupt imports leave the original document intact. Browser tests
+exercise offline loading, migration and user-facing worksheet controls; native
+package smoke checks cross-sheet editing, history, raw-formula preservation and
+reopen. The offscreen GPU smoke changes a cell on another worksheet and checks
+the rendered formula-result pixels. The mutation gate also checks stale-cache
+and wrong-worksheet faults. Legacy mobile clients still use the v1 single-sheet
+codec; v2 is intentionally rejected there.

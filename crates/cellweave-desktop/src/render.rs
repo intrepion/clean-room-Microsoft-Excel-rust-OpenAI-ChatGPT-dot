@@ -340,6 +340,23 @@ impl Draw<'_> {
             self.border(bar, 1., 0xc6d5cf);
             self.text(e.raw(), bar.x + 8., bar.y + 8., 16., bar.w - 16., 0x193b31);
         }
+        self.rect(0., 140., w, 42., 0xe5eeeb);
+        for (label, x, width) in sheet_toolbar() {
+            self.button(label, Rect::new(x, 145., width, 30.), false);
+        }
+        self.text(
+            &format!(
+                "{} ({}/{})",
+                e.sheet_name(),
+                e.sheet_index() + 1,
+                e.book.sheets().count()
+            ),
+            410.,
+            153.,
+            14.,
+            (w - 420.).max(1.),
+            0x33584e,
+        );
         self.rect(0., TOP, w, (h - TOP - STATUS_H).max(0.), 0xffffff);
         self.rect(0., TOP, LEFT, HEADER_H, 0xe5eeeb);
         let origin = e.origin;
@@ -422,7 +439,7 @@ impl Draw<'_> {
         self.rect(0., h - STATUS_H, w, STATUS_H, 0x204e43);
         self.text(&e.status, 14., h - 24., 13., w - 245., 0xf3fbf7);
         self.text(
-            &format!("{} cells  ·  {}", e.sheet.len(), e.selected.address()),
+            &format!("{} cells  ·  {}", e.sheet().len(), e.selected.address()),
             w - 210.,
             h - 24.,
             13.,
@@ -449,6 +466,20 @@ impl Draw<'_> {
                 action.title(),
                 "Type a local path. JSON preserves formulas; CSV exports values.",
                 Some(field),
+            ),
+            Modal::SheetName { rename, field } => (
+                if *rename {
+                    "Rename worksheet"
+                } else {
+                    "Add worksheet"
+                },
+                "Enter a unique worksheet name.",
+                Some(field),
+            ),
+            Modal::ConfirmDeleteSheet => (
+                "Delete worksheet?",
+                "References become #REF!; Undo restores them.",
+                None,
             ),
             Modal::ConfirmNew => (
                 "Create a blank workbook?",
@@ -488,6 +519,17 @@ pub fn toolbar() -> [(&'static str, f32, f32); 7] {
         ("Export CSV", 340., 105.),
         ("Undo", 451., 73.),
         ("Redo", 530., 73.),
+    ]
+}
+pub fn sheet_toolbar() -> [(&'static str, f32, f32); 7] {
+    [
+        ("<", 14., 38.),
+        (">", 56., 38.),
+        ("Add", 98., 52.),
+        ("Rename", 154., 68.),
+        ("Delete", 226., 62.),
+        ("Move <", 292., 55.),
+        ("Move >", 351., 55.),
     ]
 }
 fn dialog(g: Grid) -> Rect {

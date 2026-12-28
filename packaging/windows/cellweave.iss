@@ -1,5 +1,5 @@
 #define AppName "Cellweave"
-#define AppVersion "0.1.0"
+#define AppVersion "0.2.0"
 [Setup]
 AppId={{B4E3A707-FE75-4BFA-B7A7-B83C75EE3EBB}
 AppName={#AppName}

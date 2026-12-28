@@ -6,12 +6,13 @@ An original, clean-room spreadsheet application inspired by the general capabili
 
 ## Current spreadsheet features
 
-- Offline-capable, keyboard-accessible browser worksheet with sparse addressing (A1 through XFD1048576), direct edits and a formula bar.
+- Offline-capable, keyboard-accessible browser worksheets with sparse addressing (A1 through XFD1048576), direct edits and a formula bar.
 - Shared Rust formula engine: numbers, text, booleans, arithmetic, parentheses, references, SUM, AVERAGE, COUNT, MIN and MAX. Errors and circular references are represented as cell values.
 - Local save, portable formula-preserving workbook download, CSV import and values-only export, example spreadsheet.
+- Multiple named worksheets with stable identities, add/rename/reorder/delete, cross-sheet references and ranges, bounded undo/redo, and dependency-indexed incremental calculation in the browser and desktop.
 - Original UI, no spreadsheet UI framework and no third-party calculation library.
 
-The first milestone is a **single-sheet** editor, not Excel compatibility. It does not yet support XLSX, cross-sheet references, styles, comparisons, IF, charts, pivot tables, macros, undo history, or collaboration. Native clients implement the same single-sheet model; see [desktop](crates/cellweave-desktop/README.md), [iOS/iPadOS](ios/README.md) and [Android](android/README.md) build instructions.
+The current browser and desktop preview opens legacy v1 single-sheet workbooks and saves v2 multi-sheet workbooks. Legacy iOS/Android candidate clients remain single-sheet; they reject v2 rather than silently discard sheets. Cellweave does not yet support XLSX, styles, comparisons, IF, charts, pivot tables, macros or collaboration. See [desktop](crates/cellweave-desktop/README.md), [iOS/iPadOS](ios/README.md) and [Android](android/README.md) build instructions.
 
 [Native release candidate and signing plan](docs/releases.md) · [GitHub Releases](https://github.com/intrepion/clean-room-Microsoft-Excel-rust-OpenAI-ChatGPT-dot/releases)
 
@@ -37,7 +38,7 @@ Open the HTTP URL printed by Astro. For the browser suite, install Chromium via
 
 - Shared dependency-free Rust engine and C-compatible WASM bridge initially.
 - Astro web host, browser-local save and service-worker asset cache.
-- Next: workbook model with multiple sheets, stable IDs, expanded typed formulas and incremental recalculation; editing/selection/undo, formatting, import and export for public OOXML specifications; charts, tables, pivots, filtering, printing.
+- Next: expanded typed formulas, formatting, public OOXML (XLSX) import/export, charts, tables, pivots, filtering and printing.
 - Native desktop (winit and raw wgpu), iOS (Swift native controls), Android (Kotlin native controls) use the shared engine. Optional Axum/ConnectRPC/SQLite sync remains a later milestone.
 - [Architecture decision](docs/adr/0001-shared-engine.md), [glossary](docs/glossary.md), [benchmarks](docs/benchmarks.md), [testing](docs/testing.md).
 
