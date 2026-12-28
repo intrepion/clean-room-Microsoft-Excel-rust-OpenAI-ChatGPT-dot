@@ -52,6 +52,11 @@ while pending:
     report.append(record)
 (out / "manifest.json").write_text(json.dumps(sorted(report, key=lambda p: (p["name"], p["version"])),
                                                indent=2) + "\n", encoding="utf-8")
+rust_docs = pathlib.Path(subprocess.check_output(["rustc", "--print", "sysroot"], cwd=root, text=True).strip()) / "share" / "doc" / "rust"
+rust_dest = out / "rust"
+rust_dest.mkdir(exist_ok=True)
+shutil.copyfile(rust_docs / "COPYRIGHT-library.html", rust_dest / "COPYRIGHT-library.html")
+shutil.copytree(rust_docs / "licenses", rust_dest / "licenses", dirs_exist_ok=True)
 if args.package == "cellweave-desktop":
     font_notice = root / "crates/cellweave-desktop/assets/Liberation-Sans-OFL.txt"
     shutil.copyfile(font_notice, out / font_notice.name)
