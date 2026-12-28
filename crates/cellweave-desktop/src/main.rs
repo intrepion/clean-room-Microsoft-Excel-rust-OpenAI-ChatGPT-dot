@@ -1,0 +1,758 @@
+mod render;
+use cellweave_desktop::{CELL_H, CELL_W, Editor, FileAction, Grid, Modal, Position, TextField};
+use render::Renderer;
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+use wgpu::*;
+use winit::{
+    application::ApplicationHandler,
+    dpi::LogicalSize,
+    event::{ElementState, Ime, MouseButton, MouseScrollDelta, WindowEvent},
+    event_loop::{ActiveEventLoop, ControlFlow, EventLoop},
+    keyboard::{Key, ModifiersState, NamedKey},
+    window::{Window, WindowId},
+};
+
+struct WindowGpu {
+    window: Arc<Window>,
+    instance: Instance,
+    surface: Surface<'static>,
+    config: SurfaceConfiguration,
+    renderer: Renderer,
+}
+impl WindowGpu {
+    fn new(events: &ActiveEventLoop) -> Result<Self, String> {
+        let window = Arc::new(
+            events
+                .create_window(
+                    Window::default_attributes()
+                        .with_title("Cellweave")
+                        .with_inner_size(LogicalSize::new(1180., 760.))
+                        .with_min_inner_size(LogicalSize::new(650., 400.)),
+                )
+                .map_err(|e| e.to_string())?,
+        );
+        let instance = Instance::new(InstanceDescriptor::new_with_display_handle_from_env(
+            Box::new(events.owned_display_handle()),
+        ));
+        let surface = instance
+            .create_surface(window.clone())
+            .map_err(|e| e.to_string())?;
+        let adapter = pollster::block_on(instance.request_adapter(&RequestAdapterOptions {
+            compatible_surface: Some(&surface),
+            power_preference: PowerPreference::LowPower,
+            force_fallback_adapter: false,
+            apply_limit_buckets: false,
+        }))
+        .map_err(|e| e.to_string())?;
+        let (device, queue) = pollster::block_on(adapter.request_device(&DeviceDescriptor {
+            label: Some("Cellweave"),
+            required_limits: Limits::downlevel_defaults(),
+            ..Default::default()
+        }))
+        .map_err(|e| e.to_string())?;
+        let size = window.inner_size();
+        let mut config = surface
+            .get_default_config(&adapter, size.width.max(1), size.height.max(1))
+            .ok_or("No display surface config")?;
+        config.present_mode = PresentMode::Fifo;
+        surface.configure(&device, &config);
+        let renderer = Renderer::new(device, queue, config.format)?;
+        eprintln!(
+            "Cellweave GPU: {} {:?}",
+            adapter.get_info().name,
+            adapter.get_info().backend
+        );
+        Ok(Self {
+            window,
+            instance,
+            surface,
+            config,
+            renderer,
+        })
+    }
+    fn grid(&self) -> Grid {
+        let size = self
+            .window
+            .inner_size()
+            .to_logical::<f32>(self.window.scale_factor());
+        Grid::new(size.width.max(1.), size.height.max(1.))
+    }
+    fn configure(&mut self) {
+        let size = self.window.inner_size();
+        if size.width == 0 || size.height == 0 {
+            return;
+        }
+        self.config.width = size.width;
+        self.config.height = size.height;
+        self.surface.configure(&self.renderer.device, &self.config);
+    }
+    fn draw(&mut self, editor: &mut Editor) -> Result<bool, String> {
+        let size = self.window.inner_size();
+        if size.width == 0 || size.height == 0 {
+            return Ok(false);
+        }
+        let frame = match self.surface.get_current_texture() {
+            CurrentSurfaceTexture::Success(frame) | CurrentSurfaceTexture::Suboptimal(frame) => {
+                frame
+            }
+            CurrentSurfaceTexture::Timeout => {
+                self.window.request_redraw();
+                return Ok(false);
+            }
+            CurrentSurfaceTexture::Occluded => return Ok(false),
+            CurrentSurfaceTexture::Outdated => {
+                self.configure();
+                self.window.request_redraw();
+                return Ok(false);
+            }
+            CurrentSurfaceTexture::Lost => {
+                self.surface = self
+                    .instance
+                    .create_surface(self.window.clone())
+                    .map_err(|e| e.to_string())?;
+                self.configure();
+                self.window.request_redraw();
+                return Ok(false);
+            }
+            CurrentSurfaceTexture::Validation => return Err("Surface validation failed".into()),
+        };
+        self.renderer.draw(
+            &frame.texture.create_view(&TextureViewDescriptor::default()),
+            self.grid(),
+            self.window.scale_factor() as f32,
+            editor,
+        );
+        self.renderer.queue.present(frame);
+        Ok(true)
+    }
+}
+struct App {
+    editor: Editor,
+    gpu: Option<WindowGpu>,
+    pointer: (f32, f32),
+    modifiers: ModifiersState,
+    click: Option<(Position, Instant)>,
+    error: Option<String>,
+    window_smoke: bool,
+}
+impl App {
+    fn new(editor: Editor, window_smoke: bool) -> Self {
+        Self {
+            editor,
+            gpu: None,
+            pointer: (0., 0.),
+            modifiers: ModifiersState::empty(),
+            click: None,
+            error: None,
+            window_smoke,
+        }
+    }
+    fn grid(&self) -> Grid {
+        self.gpu
+            .as_ref()
+            .map_or_else(|| Grid::new(1180., 760.), WindowGpu::grid)
+    }
+    fn redraw(&self) {
+        if let Some(gpu) = &self.gpu {
+            gpu.window.set_ime_allowed(
+                self.editor.editing.is_some()
+                    || matches!(
+                        self.editor.modal,
+                        Some(Modal::Address(_) | Modal::File { .. })
+                    ),
+            );
+            gpu.window.request_redraw();
+        }
+    }
+    fn accept_edit(&mut self) -> bool {
+        self.editor.commit_edit()
+    }
+    fn file(&mut self, action: FileAction) {
+        if self.accept_edit() {
+            self.editor.request_file(action);
+        }
+    }
+    fn click(&mut self, events: &ActiveEventLoop) {
+        let (x, y) = self.pointer;
+        let g = self.grid();
+        if self.editor.modal.is_some() {
+            match render::modal_button(g, x, y) {
+                Some(true) => {
+                    if self.editor.submit_modal(g) {
+                        events.exit();
+                    }
+                }
+                Some(false) => {
+                    self.editor.modal = None;
+                    self.editor.status = "Canceled".into();
+                }
+                _ => {}
+            }
+            return;
+        }
+        if (54.0..84.0).contains(&y) {
+            for (i, (_, left, w)) in render::toolbar().into_iter().enumerate() {
+                if x >= left && x < left + w {
+                    if !self.accept_edit() {
+                        return;
+                    }
+                    match i {
+                        0 => self.editor.request_new(),
+                        1 => self.file(FileAction::Open),
+                        2 => self.file(FileAction::Save),
+                        3 => self.file(FileAction::ImportCsv),
+                        4 => self.file(FileAction::ExportCsv),
+                        5 => self.editor.undo(g),
+                        6 => self.editor.redo(g),
+                        _ => {}
+                    }
+                    return;
+                }
+            }
+        } else if (102.0..134.0).contains(&y) {
+            if x < 109. {
+                if self.accept_edit() {
+                    self.editor.open_address();
+                }
+            } else if x > 144. && self.editor.editing.is_none() {
+                self.editor.start_edit(false);
+            }
+            return;
+        }
+        if let Some(p) = g.hit(self.editor.origin, x, y)
+            && self.accept_edit()
+        {
+            let now = Instant::now();
+            let double = self.click.is_some_and(|(old, t)| {
+                old == p && now.duration_since(t) < Duration::from_millis(400)
+            });
+            self.editor.select(p, g);
+            self.click = Some((p, now));
+            if double {
+                self.editor.start_edit(false);
+                self.click = None;
+            }
+        }
+    }
+    fn field_key(&mut self, key: &Key, ctrl: bool, shift: bool, text: Option<&str>) -> bool {
+        let Some(field) = self.editor.field() else {
+            return false;
+        };
+        match key {
+            Key::Named(NamedKey::ArrowLeft) => field.left(),
+            Key::Named(NamedKey::ArrowRight) => field.right(),
+            Key::Named(NamedKey::Home) => field.home(),
+            Key::Named(NamedKey::End) => field.end(),
+            Key::Named(NamedKey::Backspace) => field.backspace(),
+            Key::Named(NamedKey::Delete) => field.delete(),
+            Key::Character(s) if ctrl && s.eq_ignore_ascii_case("a") => field.all = true,
+            Key::Named(NamedKey::Enter) if shift => field.insert("\n"),
+            _ if !ctrl && text.is_some_and(|s| s.chars().any(|c| !c.is_control())) => {
+                field.insert(text.unwrap())
+            }
+            _ => return false,
+        }
+        // Changing the path invalidates a previously displayed overwrite confirmation.
+        if let Some(Modal::File { confirmed, .. }) = &mut self.editor.modal {
+            *confirmed = false;
+        }
+        true
+    }
+    fn key(&mut self, key: &Key, text: Option<&str>, events: &ActiveEventLoop) {
+        let g = self.grid();
+        let ctrl = self.modifiers.control_key() || self.modifiers.super_key();
+        let shift = self.modifiers.shift_key();
+        if self.editor.modal.is_some() {
+            if *key == Key::Named(NamedKey::Escape) {
+                self.editor.modal = None;
+                self.editor.status = "Canceled".into();
+            } else if *key == Key::Named(NamedKey::Enter) {
+                if self.editor.submit_modal(g) {
+                    events.exit();
+                }
+            } else {
+                self.field_key(key, ctrl, shift, text);
+            }
+            return;
+        }
+        if self.editor.editing.is_some() {
+            if *key == Key::Named(NamedKey::Escape) {
+                self.editor.cancel_edit();
+                return;
+            }
+            if !shift && *key == Key::Named(NamedKey::Enter) {
+                if self.accept_edit() {
+                    self.editor.navigate(1, 0, g);
+                }
+                return;
+            }
+            if *key == Key::Named(NamedKey::Tab) {
+                if self.accept_edit() {
+                    self.editor.navigate(0, if shift { -1 } else { 1 }, g);
+                }
+                return;
+            }
+            if self.field_key(key, ctrl, shift, text) {
+                return;
+            }
+            if !(ctrl
+                && matches!(key,Key::Character(s) if ["s","o","n","i","e","g"].contains(&s.to_ascii_lowercase().as_str())))
+            {
+                return;
+            }
+        }
+        if ctrl {
+            match key {
+                Key::Character(s) => match s.to_ascii_lowercase().as_str() {
+                    "n" if self.accept_edit() => self.editor.request_new(),
+                    "o" => self.file(FileAction::Open),
+                    "s" if shift && self.accept_edit() => {
+                        self.editor.modal = Some(Modal::File {
+                            action: FileAction::Save,
+                            field: TextField::new("workbook.cellweave.json", 4096, true),
+                            confirmed: false,
+                        })
+                    }
+                    "s" => self.file(FileAction::Save),
+                    "i" => self.file(FileAction::ImportCsv),
+                    "e" => self.file(FileAction::ExportCsv),
+                    "z" if shift => self.editor.redo(g),
+                    "z" => self.editor.undo(g),
+                    "y" => self.editor.redo(g),
+                    "g" if self.accept_edit() => self.editor.open_address(),
+                    "q" if self.editor.request_quit() => events.exit(),
+                    _ => {}
+                },
+                Key::Named(NamedKey::Home) => self.editor.select(Position::default(), g),
+                Key::Named(NamedKey::End) => {
+                    let mut max = Position::default();
+                    for (a, _) in self.editor.sheet.cells() {
+                        if let Some(p) = Position::parse(&a.to_string()) {
+                            max.row = max.row.max(p.row);
+                            max.col = max.col.max(p.col);
+                        }
+                    }
+                    self.editor.select(max, g);
+                }
+                _ => {}
+            }
+            return;
+        }
+        match key {
+            Key::Named(NamedKey::ArrowUp) => self.editor.navigate(-1, 0, g),
+            Key::Named(NamedKey::ArrowDown) => self.editor.navigate(1, 0, g),
+            Key::Named(NamedKey::ArrowLeft) => self.editor.navigate(0, -1, g),
+            Key::Named(NamedKey::ArrowRight) => self.editor.navigate(0, 1, g),
+            Key::Named(NamedKey::Tab) => self.editor.navigate(0, if shift { -1 } else { 1 }, g),
+            Key::Named(NamedKey::PageUp) => self.editor.navigate(-(g.rows as i32), 0, g),
+            Key::Named(NamedKey::PageDown) => self.editor.navigate(g.rows as i32, 0, g),
+            Key::Named(NamedKey::Home) => self.editor.select(
+                Position {
+                    row: self.editor.selected.row,
+                    col: 0,
+                },
+                g,
+            ),
+            Key::Named(NamedKey::F5) => self.editor.open_address(),
+            Key::Named(NamedKey::F2 | NamedKey::Enter) => self.editor.start_edit(false),
+            Key::Named(NamedKey::Backspace | NamedKey::Delete) => {
+                if let Err(e) = self.editor.set_cell(self.editor.selected, "") {
+                    self.editor.status = e;
+                }
+            }
+            _ => {
+                if let Some(text) = text.filter(|s| s.chars().any(|c| !c.is_control())) {
+                    self.editor.start_edit(true);
+                    if let Some(field) = self.editor.field() {
+                        field.insert(text);
+                    }
+                }
+            }
+        }
+    }
+    fn fail(&mut self, events: &ActiveEventLoop, e: String) {
+        self.error = Some(e);
+        events.exit();
+    }
+}
+impl ApplicationHandler for App {
+    fn resumed(&mut self, events: &ActiveEventLoop) {
+        if self.gpu.is_none() {
+            match WindowGpu::new(events) {
+                Ok(gpu) => {
+                    self.gpu = Some(gpu);
+                    self.redraw();
+                }
+                Err(e) => self.fail(events, e),
+            }
+        }
+    }
+    fn window_event(&mut self, events: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+        if self.gpu.as_ref().is_none_or(|g| g.window.id() != id) {
+            return;
+        }
+        match event {
+            WindowEvent::CloseRequested => {
+                if self.editor.request_quit() {
+                    events.exit();
+                } else {
+                    self.redraw();
+                }
+            }
+            WindowEvent::Focused(false) => {
+                self.click = None;
+            }
+            WindowEvent::ModifiersChanged(m) => self.modifiers = m.state(),
+            WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
+                self.gpu.as_mut().unwrap().configure();
+                let g = self.grid();
+                self.editor.ensure_visible(g);
+                self.redraw();
+            }
+            WindowEvent::Occluded(false) => self.redraw(),
+            WindowEvent::CursorMoved { position, .. } => {
+                let p =
+                    position.to_logical::<f32>(self.gpu.as_ref().unwrap().window.scale_factor());
+                self.pointer = (p.x, p.y);
+            }
+            WindowEvent::MouseInput {
+                state: ElementState::Pressed,
+                button: MouseButton::Left,
+                ..
+            } => {
+                self.click(events);
+                self.redraw();
+            }
+            WindowEvent::MouseWheel { delta, .. } if self.editor.modal.is_none() => {
+                let (x, y) = match delta {
+                    MouseScrollDelta::LineDelta(x, y) => (x, y),
+                    MouseScrollDelta::PixelDelta(p) => {
+                        let p =
+                            p.to_logical::<f32>(self.gpu.as_ref().unwrap().window.scale_factor());
+                        (p.x / CELL_W, p.y / CELL_H)
+                    }
+                };
+                let steps = |v: f32| {
+                    if v.abs() < 0.1 {
+                        0
+                    } else {
+                        (v.abs().ceil() as i32).min(32) * if v < 0. { 1 } else { -1 }
+                    }
+                };
+                let g = self.grid();
+                if self.modifiers.shift_key() {
+                    self.editor.scroll(0, steps(x + y), g);
+                } else {
+                    self.editor.scroll(steps(y), steps(x), g);
+                }
+                self.redraw();
+            }
+            WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
+                self.key(&event.logical_key, event.text.as_deref(), events);
+                self.redraw();
+            }
+            WindowEvent::Ime(Ime::Commit(text)) => {
+                if self.editor.field().is_none() && self.editor.modal.is_none() {
+                    self.editor.start_edit(true);
+                }
+                if let Some(field) = self.editor.field() {
+                    field.insert(&text);
+                }
+                if let Some(Modal::File { confirmed, .. }) = &mut self.editor.modal {
+                    *confirmed = false;
+                }
+                self.redraw();
+            }
+            WindowEvent::RedrawRequested => {
+                match self.gpu.as_mut().unwrap().draw(&mut self.editor) {
+                    Ok(true) if self.window_smoke => {
+                        println!("CELLWEAVE WINDOW SMOKE PASS");
+                        events.exit();
+                    }
+                    Ok(_) => {}
+                    Err(e) => self.fail(events, e),
+                }
+            }
+            _ => {}
+        }
+    }
+}
+fn digest(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf29ce484222325u64, |h, b| {
+        (h ^ u64::from(*b)).wrapping_mul(0x100000001b3)
+    })
+}
+struct TempDir(PathBuf);
+impl TempDir {
+    fn new() -> Result<Self, String> {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|e| e.to_string())?
+            .as_nanos();
+        let path =
+            std::env::temp_dir().join(format!("cellweave-smoke-{}-{stamp}", std::process::id()));
+        std::fs::create_dir(&path).map_err(|e| e.to_string())?;
+        Ok(Self(path))
+    }
+}
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+fn smoke() -> Result<(), String> {
+    let mut e = Editor::default();
+    let g = Grid::new(1180., 760.);
+    let a = Position { row: 0, col: 0 };
+    let b = Position { row: 0, col: 1 };
+    e.set_cell(a, "7")?;
+    e.select(b, g);
+    e.start_edit(true);
+    e.editing.as_mut().unwrap().insert("=A1*3");
+    if !e.commit_edit() || e.cached_value(b).to_string() != "21" {
+        return Err("Formula editing failed".into());
+    }
+    e.set_cell(a, "9")?;
+    if e.cached_value(b).to_string() != "27" {
+        return Err("Dependency refresh failed".into());
+    }
+    e.undo(g);
+    if e.cached_value(b).to_string() != "21" {
+        return Err("Undo failed".into());
+    }
+    e.redo(g);
+    if e.cached_value(b).to_string() != "27" {
+        return Err("Redo failed".into());
+    }
+    let dir = TempDir::new()?;
+    let workbook = dir.0.join("fixture.json");
+    let csv = dir.0.join("fixture.csv");
+    e.save_path(&workbook, FileAction::Save, false)?;
+    e.save_path(&csv, FileAction::ExportCsv, false)?;
+    let expected = std::fs::read(&workbook).map_err(|e| e.to_string())?;
+    let mut other = Editor::default();
+    other.load_path(&workbook, FileAction::Open)?;
+    if other.sheet.input(b.address()) != "=A1*3" || other.cached_value(b).to_string() != "27" {
+        return Err("Workbook roundtrip failed".into());
+    }
+    let invalid = dir.0.join("bad.json");
+    std::fs::write(&invalid, "{bad").map_err(|e| e.to_string())?;
+    if other.load_path(&invalid, FileAction::Open).is_ok()
+        || other.sheet.input(b.address()) != "=A1*3"
+    {
+        return Err("Import was not transactional".into());
+    }
+    other.load_path(&csv, FileAction::ImportCsv)?;
+    if other.sheet.input(b.address()) != "27" {
+        return Err("CSV values roundtrip failed".into());
+    }
+    println!(
+        "CELLWEAVE SMOKE PASS digest={:016x} formula=27 cells=2",
+        digest(&expected)
+    );
+    Ok(())
+}
+fn render_smoke() -> Result<(), String> {
+    let instance = Instance::new(InstanceDescriptor::new_without_display_handle_from_env());
+    let adapter = pollster::block_on(instance.request_adapter(&RequestAdapterOptions {
+        compatible_surface: None,
+        power_preference: PowerPreference::LowPower,
+        force_fallback_adapter: false,
+        apply_limit_buckets: false,
+    }))
+    .map_err(|e| e.to_string())?;
+    let (device, queue) = pollster::block_on(adapter.request_device(&DeviceDescriptor {
+        required_limits: Limits::downlevel_defaults(),
+        ..Default::default()
+    }))
+    .map_err(|e| e.to_string())?;
+    let format = TextureFormat::Rgba8UnormSrgb;
+    let mut renderer = Renderer::new(device, queue, format)?;
+    let width = 1024;
+    let height = 640;
+    let texture = renderer.device.create_texture(&TextureDescriptor {
+        label: None,
+        size: Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: TextureDimension::D2,
+        texture_binding_view_dimension: None,
+        format,
+        usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    let output = renderer.device.create_buffer(&BufferDescriptor {
+        label: None,
+        size: u64::from(width * height * 4),
+        usage: BufferUsages::MAP_READ | BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    let g = Grid::new(width as f32, height as f32);
+    let mut editor = Editor::example();
+    fn read(
+        renderer: &mut Renderer,
+        texture: &Texture,
+        output: &Buffer,
+        g: Grid,
+        e: &mut Editor,
+    ) -> Result<(u64, usize, u64), String> {
+        let width = g.width as u32;
+        let height = g.height as u32;
+        renderer.draw(
+            &texture.create_view(&TextureViewDescriptor::default()),
+            g,
+            1.,
+            e,
+        );
+        let mut encoder = renderer
+            .device
+            .create_command_encoder(&CommandEncoderDescriptor { label: None });
+        encoder.copy_texture_to_buffer(
+            TexelCopyTextureInfo {
+                texture,
+                mip_level: 0,
+                origin: Origin3d::ZERO,
+                aspect: TextureAspect::All,
+            },
+            TexelCopyBufferInfo {
+                buffer: output,
+                layout: TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(width * 4),
+                    rows_per_image: Some(height),
+                },
+            },
+            Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+        );
+        renderer.queue.submit([encoder.finish()]);
+        let slice = output.slice(..);
+        let (tx, rx) = std::sync::mpsc::channel();
+        slice.map_async(MapMode::Read, move |result| {
+            let _ = tx.send(result);
+        });
+        renderer
+            .device
+            .poll(PollType::Wait {
+                submission_index: None,
+                timeout: Some(Duration::from_secs(10)),
+            })
+            .map_err(|e| e.to_string())?;
+        rx.recv_timeout(Duration::from_secs(2))
+            .map_err(|e| e.to_string())?
+            .map_err(|e| e.to_string())?;
+        let data = slice.get_mapped_range().map_err(|e| e.to_string())?;
+        let dark = data
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|p| p[0] < 100 && p[1] < 150 && p[2] < 150)
+            .count();
+        let hash = digest(&data);
+        // D2 contains the computed result of B2*C2. Exclude its grid border,
+        // selection, and status text: a successful edit must alter these
+        // actual formula-result pixels, not merely the surrounding chrome.
+        use cellweave_desktop::{HEADER_H, LEFT, TOP};
+        let left = (LEFT + 3. * CELL_W + 3.) as usize;
+        let top = (TOP + HEADER_H + CELL_H + 3.) as usize;
+        let right = (LEFT + 4. * CELL_W - 3.) as usize;
+        let bottom = (TOP + HEADER_H + 2. * CELL_H - 3.) as usize;
+        let mut roi = Vec::new();
+        for y in top..bottom {
+            let row = y * width as usize * 4;
+            roi.extend_from_slice(&data[row + left * 4..row + right * 4]);
+        }
+        let formula_ink = roi
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|p| p[0] < 100 && p[1] < 150 && p[2] < 150)
+            .count();
+        let formula_hash = digest(&roi);
+        drop(data);
+        output.unmap();
+        if formula_ink < 8 {
+            return Err("Formula cell text was not rendered".into());
+        }
+        Ok((hash, dark, formula_hash))
+    }
+    let first = read(&mut renderer, &texture, &output, g, &mut editor)?;
+    if first != read(&mut renderer, &texture, &output, g, &mut editor)? {
+        return Err("Identical redraw changed pixels".into());
+    }
+    editor.set_cell(Position { row: 1, col: 1 }, "88")?;
+    let second = read(&mut renderer, &texture, &output, g, &mut editor)?;
+    if first.1 < 10_000 || second.1 < 10_000 || first.0 == second.0 || first.2 == second.2 {
+        return Err("Native pixel verification failed".into());
+    }
+    println!(
+        "CELLWEAVE RENDER SMOKE PASS backend={:?} adapter={} initial={:016x} updated={:016x} formula={:016x}/{:016x}",
+        adapter.get_info().backend,
+        adapter.get_info().name,
+        first.0,
+        second.0,
+        first.2,
+        second.2
+    );
+    Ok(())
+}
+fn run() -> Result<(), String> {
+    let mut args = std::env::args_os().skip(1);
+    let first = args.next();
+    match first.as_deref().and_then(|s| s.to_str()) {
+        Some("--smoke-test") if args.next().is_none() => return smoke(),
+        Some("--render-smoke-test") if args.next().is_none() => return render_smoke(),
+        Some("--help") => {
+            println!(
+                "cellweave [--blank | --open PATH | --smoke-test | --render-smoke-test | --window-smoke-test]"
+            );
+            return Ok(());
+        }
+        _ => {}
+    }
+    let mut editor = Editor::example();
+    let mut window_smoke = false;
+    match first.as_deref().and_then(|s| s.to_str()) {
+        None if first.is_none() => {}
+        Some("--blank") => editor = Editor::default(),
+        Some("--window-smoke-test") => window_smoke = true,
+        Some("--open") => {
+            let path = PathBuf::from(args.next().ok_or("Missing file path")?);
+            let action = if path
+                .extension()
+                .is_some_and(|s| s.eq_ignore_ascii_case("csv"))
+            {
+                FileAction::ImportCsv
+            } else {
+                FileAction::Open
+            };
+            editor.load_path(Path::new(&path), action)?;
+        }
+        _ => return Err("Unknown command (use --help)".into()),
+    }
+    if args.next().is_some() {
+        return Err("Unexpected argument".into());
+    }
+    let events = EventLoop::new().map_err(|e| e.to_string())?;
+    events.set_control_flow(ControlFlow::Wait);
+    let mut app = App::new(editor, window_smoke);
+    events.run_app(&mut app).map_err(|e| e.to_string())?;
+    app.error.map_or(Ok(()), Err)
+}
+fn main() {
+    if let Err(e) = run() {
+        eprintln!("Cellweave: {e}");
+        std::process::exit(1);
+    }
+}

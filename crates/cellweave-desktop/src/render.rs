@@ -1,0 +1,669 @@
+use bytemuck::{Pod, Zeroable};
+use cellweave_core::Value;
+use cellweave_desktop::{
+    CELL_H, CELL_W, Editor, Grid, HEADER_H, LEFT, Modal, Position, STATUS_H, TOP, TextField,
+};
+use fontdue::{Font, FontSettings, Metrics};
+use std::collections::HashMap;
+use wgpu::*;
+
+const ATLAS: u32 = 2048;
+type Color = [f32; 4];
+fn color(c: u32) -> Color {
+    fn channel(x: u32) -> f32 {
+        let n = x as f32 / 255.;
+        if n <= 0.04045 {
+            n / 12.92
+        } else {
+            ((n + 0.055) / 1.055).powf(2.4)
+        }
+    }
+    [
+        channel((c >> 16) & 255),
+        channel((c >> 8) & 255),
+        channel(c & 255),
+        1.,
+    ]
+}
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct Vertex {
+    position: [f32; 2],
+    uv: [f32; 2],
+    color: Color,
+}
+#[derive(Clone, Copy)]
+struct Glyph {
+    metrics: Metrics,
+    x: u32,
+    y: u32,
+}
+struct Atlas {
+    texture: Texture,
+    font: Font,
+    glyphs: HashMap<(char, u16), Glyph>,
+    x: u32,
+    y: u32,
+    row: u32,
+}
+impl Atlas {
+    fn new(device: &Device) -> Result<Self, String> {
+        let font = Font::from_bytes(
+            include_bytes!("../assets/LiberationSans-Regular.ttf") as &[u8],
+            FontSettings::default(),
+        )
+        .map_err(str::to_owned)?;
+        let texture = device.create_texture(&TextureDescriptor {
+            label: Some("Cellweave glyph atlas"),
+            size: Extent3d {
+                width: ATLAS,
+                height: ATLAS,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: TextureDimension::D2,
+            texture_binding_view_dimension: None,
+            format: TextureFormat::R8Unorm,
+            usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        Ok(Self {
+            texture,
+            font,
+            glyphs: HashMap::new(),
+            x: 1,
+            y: 1,
+            row: 0,
+        })
+    }
+    fn begin(&mut self) {
+        if self.y > ATLAS * 3 / 4 {
+            self.glyphs.clear();
+            self.x = 1;
+            self.y = 1;
+            self.row = 0;
+        }
+    }
+    fn glyph(&mut self, queue: &Queue, ch: char, size: u16) -> Option<Glyph> {
+        let ch = if self.font.lookup_glyph_index(ch) == 0 {
+            '?'
+        } else {
+            ch
+        };
+        if let Some(g) = self.glyphs.get(&(ch, size)) {
+            return Some(*g);
+        }
+        let (metrics, bytes) = self.font.rasterize(ch, size as f32);
+        let w = metrics.width as u32;
+        let h = metrics.height as u32;
+        if self.x + w + 2 >= ATLAS {
+            self.x = 1;
+            self.y += self.row + 2;
+            self.row = 0;
+        }
+        if self.y + h + 2 >= ATLAS {
+            return None;
+        }
+        let g = Glyph {
+            metrics,
+            x: self.x,
+            y: self.y,
+        };
+        if w > 0 && h > 0 {
+            queue.write_texture(
+                TexelCopyTextureInfo {
+                    texture: &self.texture,
+                    mip_level: 0,
+                    origin: Origin3d {
+                        x: self.x,
+                        y: self.y,
+                        z: 0,
+                    },
+                    aspect: TextureAspect::All,
+                },
+                &bytes,
+                TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(w),
+                    rows_per_image: Some(h),
+                },
+                Extent3d {
+                    width: w,
+                    height: h,
+                    depth_or_array_layers: 1,
+                },
+            );
+            self.x += w + 2;
+            self.row = self.row.max(h);
+        }
+        self.glyphs.insert((ch, size), g);
+        Some(g)
+    }
+    fn width(&self, text: &str, size: f32, scale: f32) -> f32 {
+        let px = (size * scale).round().clamp(9., 64.);
+        text.chars()
+            .take_while(|c| *c != '\n')
+            .map(|ch| {
+                let ch = if self.font.lookup_glyph_index(ch) == 0 {
+                    '?'
+                } else {
+                    ch
+                };
+                self.font.metrics(ch, px).advance_width / scale
+            })
+            .sum()
+    }
+}
+#[derive(Clone, Copy)]
+struct Rect {
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+}
+impl Rect {
+    fn new(x: f32, y: f32, w: f32, h: f32) -> Self {
+        Self { x, y, w, h }
+    }
+}
+struct Draw<'a> {
+    vertices: &'a mut Vec<Vertex>,
+    atlas: &'a mut Atlas,
+    queue: &'a Queue,
+    grid: Grid,
+    scale: f32,
+}
+impl Draw<'_> {
+    fn quad(&mut self, r: Rect, uv: [f32; 4], c: Color) {
+        if r.w <= 0. || r.h <= 0. {
+            return;
+        }
+        let point = |x: f32, y: f32| {
+            [
+                2. * x / self.grid.width - 1.,
+                1. - 2. * y / self.grid.height,
+            ]
+        };
+        let v = |x, y, u, v| Vertex {
+            position: point(x, y),
+            uv: [u, v],
+            color: c,
+        };
+        let [u0, v0, u1, v1] = uv;
+        let a = v(r.x, r.y, u0, v0);
+        let b = v(r.x + r.w, r.y, u1, v0);
+        let c = v(r.x + r.w, r.y + r.h, u1, v1);
+        let d = v(r.x, r.y + r.h, u0, v1);
+        self.vertices.extend_from_slice(&[a, b, c, a, c, d]);
+    }
+    fn rect(&mut self, x: f32, y: f32, w: f32, h: f32, c: u32) {
+        self.quad(Rect::new(x, y, w, h), [-1.; 4], color(c));
+    }
+    fn border(&mut self, r: Rect, t: f32, c: u32) {
+        self.rect(r.x, r.y, r.w, t, c);
+        self.rect(r.x, r.y + r.h - t, r.w, t, c);
+        self.rect(r.x, r.y, t, r.h, c);
+        self.rect(r.x + r.w - t, r.y, t, r.h, c);
+    }
+    fn text(&mut self, text: &str, x: f32, y: f32, size: f32, max: f32, c: u32) {
+        let px = (size * self.scale).round().clamp(9., 64.) as u16;
+        let baseline = y + size * 0.82;
+        let mut pen = x;
+        for ch in text.chars().take_while(|c| *c != '\n') {
+            if ch.is_control() {
+                continue;
+            }
+            let Some(g) = self.atlas.glyph(self.queue, ch, px) else {
+                break;
+            };
+            let adv = g.metrics.advance_width / self.scale;
+            if pen + adv > x + max {
+                break;
+            }
+            let w = g.metrics.width as f32 / self.scale;
+            let h = g.metrics.height as f32 / self.scale;
+            let x0 = pen + g.metrics.xmin as f32 / self.scale;
+            let y0 = baseline - g.metrics.ymin as f32 / self.scale - h;
+            if w > 0. && h > 0. && x0 >= x - 1. && x0 + w <= x + max + 1. {
+                self.quad(
+                    Rect::new(x0, y0, w, h),
+                    [
+                        g.x as f32 / ATLAS as f32,
+                        g.y as f32 / ATLAS as f32,
+                        (g.x + g.metrics.width as u32) as f32 / ATLAS as f32,
+                        (g.y + g.metrics.height as u32) as f32 / ATLAS as f32,
+                    ],
+                    color(c),
+                );
+            }
+            pen += adv;
+        }
+    }
+    fn centered(&mut self, s: &str, r: Rect, size: f32, c: u32) {
+        let width = self
+            .atlas
+            .width(s, size, self.scale)
+            .min((r.w - 6.).max(0.));
+        self.text(
+            s,
+            r.x + (r.w - width) / 2.,
+            r.y + (r.h - size) / 2.,
+            size,
+            r.w - 6.,
+            c,
+        );
+    }
+    fn button(&mut self, s: &str, r: Rect, primary: bool) {
+        self.rect(
+            r.x,
+            r.y,
+            r.w,
+            r.h,
+            if primary { 0x0e6558 } else { 0xf2f5f4 },
+        );
+        if !primary {
+            self.border(r, 1., 0xd2dcd8);
+        }
+        self.centered(s, r, 14., if primary { 0xffffff } else { 0x23443d });
+    }
+    fn field(&mut self, field: &TextField, r: Rect, size: f32) {
+        self.rect(r.x, r.y, r.w, r.h, 0xffffff);
+        self.border(r, 2., 0x118675);
+        // Shift long text so the cursor remains visible; never slice inside UTF-8.
+        let mut start = 0;
+        let limit = (r.w - 16.).max(1.);
+        let mut width = self
+            .atlas
+            .width(&field.text[..field.cursor], size, self.scale);
+        for (i, ch) in field.text[..field.cursor].char_indices() {
+            if width <= limit - 4. {
+                break;
+            }
+            width -= self.atlas.width(&ch.to_string(), size, self.scale);
+            start = i + ch.len_utf8();
+        }
+        if field.all {
+            self.rect(r.x + 6., r.y + 5., limit, r.h - 10., 0xe0f1eb);
+        }
+        self.text(
+            &field.text[start..].replace('\n', "↵").replace('\t', " "),
+            r.x + 8.,
+            r.y + (r.h - size) / 2.,
+            size,
+            limit,
+            0x142d26,
+        );
+        let cursor = (r.x + 8. + width).min(r.x + r.w - 4.);
+        if !field.all {
+            self.rect(cursor, r.y + 7., 1.5, r.h - 14., 0x0c806e);
+        }
+    }
+    fn draw(&mut self, e: &mut Editor) {
+        let Grid {
+            width: w,
+            height: h,
+            ..
+        } = self.grid;
+        self.rect(0., 0., w, h, 0xf6f8f7);
+        self.rect(0., 0., w, 45., 0x164f43);
+        self.rect(16., 10., 25., 25., 0xf0f7ef);
+        for n in 1..3 {
+            self.rect(16. + 8. * n as f32, 11., 1., 23., 0x164f43);
+            self.rect(17., 10. + 8. * n as f32, 23., 1., 0x164f43);
+        }
+        self.text("Cellweave", 52., 12., 21., 165., 0xffffff);
+        let name = e
+            .path
+            .as_deref()
+            .and_then(|p| p.file_name())
+            .map_or("Untitled".into(), |n| n.to_string_lossy());
+        let title = format!("{}{}", name, if e.dirty { "  • unsaved" } else { "" });
+        self.text(&title, 205., 15., 15., w - 360., 0xe0f1eb);
+        self.text("LOCAL WORKBOOK", w - 145., 16., 12., 135., 0xbaddd1);
+        self.rect(0., 45., w, 48., 0xffffff);
+        for (label, x, width) in toolbar() {
+            self.button(label, Rect::new(x, 54., width, 30.), label == "Save");
+        }
+        self.rect(0., 93., w, 1., 0xd7e0dd);
+        self.button(
+            &e.selected.address().to_string(),
+            Rect::new(14., 102., 91., 32.),
+            false,
+        );
+        self.text("fx", 116., 109., 20., 27., 0x307365);
+        let bar = Rect::new(145., 102., (w - 159.).max(1.), 32.);
+        if let Some(field) = &e.editing {
+            self.field(field, bar, 16.);
+        } else {
+            self.rect(bar.x, bar.y, bar.w, bar.h, 0xffffff);
+            self.border(bar, 1., 0xc6d5cf);
+            self.text(e.raw(), bar.x + 8., bar.y + 8., 16., bar.w - 16., 0x193b31);
+        }
+        self.rect(0., TOP, w, (h - TOP - STATUS_H).max(0.), 0xffffff);
+        self.rect(0., TOP, LEFT, HEADER_H, 0xe5eeeb);
+        let origin = e.origin;
+        let end_x = LEFT + self.grid.cols as f32 * CELL_W;
+        let end_y = TOP + HEADER_H + self.grid.rows as f32 * CELL_H;
+        self.rect(
+            0.,
+            TOP + HEADER_H,
+            LEFT,
+            self.grid.rows as f32 * CELL_H,
+            0xeaf0ee,
+        );
+        self.rect(
+            LEFT,
+            TOP,
+            self.grid.cols as f32 * CELL_W,
+            HEADER_H,
+            0xeaf0ee,
+        );
+        for col in 0..self.grid.cols {
+            let x = LEFT + col as f32 * CELL_W;
+            let p = Position {
+                row: 0,
+                col: origin.col + col,
+            };
+            if p.col == e.selected.col {
+                self.rect(x, TOP, CELL_W, HEADER_H, 0xbde3d5);
+            }
+            let mut letter = p.address().to_string();
+            letter.pop();
+            self.centered(&letter, Rect::new(x, TOP, CELL_W, HEADER_H), 14., 0x33584e);
+            self.rect(x, TOP, 1., end_y - TOP, 0xd6e1dd);
+        }
+        for row in 0..self.grid.rows {
+            let y = TOP + HEADER_H + row as f32 * CELL_H;
+            if row + origin.row == e.selected.row {
+                self.rect(0., y, LEFT, CELL_H, 0xbde3d5);
+            }
+            self.centered(
+                &(origin.row + row + 1).to_string(),
+                Rect::new(0., y, LEFT, CELL_H),
+                13.,
+                0x33584e,
+            );
+            self.rect(0., y, end_x, 1., 0xd6e1dd);
+            for col in 0..self.grid.cols {
+                let x = LEFT + col as f32 * CELL_W;
+                let Some(p) = Position::from_offset(origin, row, col) else {
+                    continue;
+                };
+                let selected = p == e.selected;
+                if selected {
+                    self.rect(x + 1., y + 1., CELL_W - 1., CELL_H - 1., 0xf1f9f5);
+                }
+                let value = e.cached_value(p);
+                let v = value.to_string();
+                let right = matches!(value, Value::Number(_) | Value::Bool(_));
+                let ink = if matches!(value, Value::Error(_)) {
+                    0xa23243
+                } else {
+                    0x172c27
+                };
+                let tx = if right {
+                    x + (CELL_W - 8. - self.atlas.width(&v, 15., self.scale)).max(7.)
+                } else {
+                    x + 7.
+                };
+                self.text(&v, tx, y + 7., 15., (x + CELL_W - 6. - tx).max(0.), ink);
+                if selected {
+                    self.border(Rect::new(x, y, CELL_W, CELL_H), 2., 0x118675);
+                    self.rect(x + CELL_W - 5., y + CELL_H - 5., 5., 5., 0x118675);
+                }
+            }
+        }
+        self.rect(end_x, TOP, 1., end_y - TOP, 0xd6e1dd);
+        self.rect(0., end_y, end_x, 1., 0xd6e1dd);
+        self.rect(0., TOP, LEFT, HEADER_H, 0xdae5e1);
+        self.rect(LEFT - 1., TOP, 1., end_y - TOP, 0x99b7aa);
+        self.rect(0., TOP + HEADER_H - 1., end_x, 1., 0x99b7aa);
+        self.rect(0., h - STATUS_H, w, STATUS_H, 0x204e43);
+        self.text(&e.status, 14., h - 24., 13., w - 245., 0xf3fbf7);
+        self.text(
+            &format!("{} cells  ·  {}", e.sheet.len(), e.selected.address()),
+            w - 210.,
+            h - 24.,
+            13.,
+            195.,
+            0xd0eadd,
+        );
+        if let Some(modal) = &e.modal {
+            self.modal(modal, &e.status);
+        }
+    }
+    fn modal(&mut self, modal: &Modal, status: &str) {
+        self.quad(
+            Rect::new(0., 0., self.grid.width, self.grid.height),
+            [-1.; 4],
+            [0., 0.025, 0.018, 0.6],
+        );
+        let r = dialog(self.grid);
+        self.rect(r.x + 4., r.y + 5., r.w, r.h, 0x142c26);
+        self.rect(r.x, r.y, r.w, r.h, 0xf9fcfa);
+        self.border(r, 1., 0x95c8b6);
+        let (title, hint, field) = match modal {
+            Modal::Address(t) => ("Go to cell", "Type an address such as XFD1048576.", Some(t)),
+            Modal::File { action, field, .. } => (
+                action.title(),
+                "Type a local path. JSON preserves formulas; CSV exports values.",
+                Some(field),
+            ),
+            Modal::ConfirmNew => (
+                "Create a blank workbook?",
+                "Your unsaved edits will be discarded.",
+                None,
+            ),
+            Modal::ConfirmQuit => (
+                "Close Cellweave?",
+                "Your unsaved edits will be discarded.",
+                None,
+            ),
+        };
+        self.text(title, r.x + 22., r.y + 22., 22., r.w - 44., 0x164f43);
+        self.text(hint, r.x + 22., r.y + 59., 14., r.w - 44., 0x43665b);
+        if let Some(field) = field {
+            self.field(field, Rect::new(r.x + 22., r.y + 88., r.w - 44., 43.), 16.);
+        }
+        self.text(status, r.x + 22., r.y + 145., 13., r.w - 44., 0x9b5627);
+        self.button(
+            "Cancel  Esc",
+            Rect::new(r.x + r.w - 255., r.y + r.h - 49., 112., 31.),
+            false,
+        );
+        self.button(
+            "OK  Enter",
+            Rect::new(r.x + r.w - 130., r.y + r.h - 49., 112., 31.),
+            true,
+        );
+    }
+}
+pub fn toolbar() -> [(&'static str, f32, f32); 7] {
+    [
+        ("New", 14., 62.),
+        ("Open", 82., 67.),
+        ("Save", 155., 70.),
+        ("Import CSV", 231., 103.),
+        ("Export CSV", 340., 105.),
+        ("Undo", 451., 73.),
+        ("Redo", 530., 73.),
+    ]
+}
+fn dialog(g: Grid) -> Rect {
+    let w = (g.width - 44.).clamp(300., 600.);
+    Rect::new((g.width - w) / 2., (g.height - 230.) / 2., w, 230.)
+}
+pub fn modal_button(g: Grid, x: f32, y: f32) -> Option<bool> {
+    let r = dialog(g);
+    if y < r.y + r.h - 49. || y > r.y + r.h - 18. {
+        return None;
+    }
+    if x >= r.x + r.w - 255. && x < r.x + r.w - 143. {
+        Some(false)
+    } else if x >= r.x + r.w - 130. && x < r.x + r.w - 18. {
+        Some(true)
+    } else {
+        None
+    }
+}
+pub struct Renderer {
+    pub device: Device,
+    pub queue: Queue,
+    atlas: Atlas,
+    vertices: Vec<Vertex>,
+    buffer: Buffer,
+    capacity: u64,
+    pipeline: RenderPipeline,
+    bind: BindGroup,
+}
+impl Renderer {
+    pub fn new(device: Device, queue: Queue, format: TextureFormat) -> Result<Self, String> {
+        let atlas = Atlas::new(&device)?;
+        let layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+            label: Some("Cellweave glyph bind layout"),
+            entries: &[
+                BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: ShaderStages::FRAGMENT,
+                    ty: BindingType::Texture {
+                        sample_type: TextureSampleType::Float { filterable: true },
+                        view_dimension: TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: ShaderStages::FRAGMENT,
+                    ty: BindingType::Sampler(SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
+        let texture_view = atlas.texture.create_view(&TextureViewDescriptor::default());
+        let sampler = device.create_sampler(&SamplerDescriptor {
+            mag_filter: FilterMode::Nearest,
+            min_filter: FilterMode::Nearest,
+            ..Default::default()
+        });
+        let bind = device.create_bind_group(&BindGroupDescriptor {
+            label: None,
+            layout: &layout,
+            entries: &[
+                BindGroupEntry {
+                    binding: 0,
+                    resource: BindingResource::TextureView(&texture_view),
+                },
+                BindGroupEntry {
+                    binding: 1,
+                    resource: BindingResource::Sampler(&sampler),
+                },
+            ],
+        });
+        let pl = device.create_pipeline_layout(&PipelineLayoutDescriptor {
+            label: None,
+            bind_group_layouts: &[Some(&layout)],
+            immediate_size: 0,
+        });
+        let shader = device.create_shader_module(ShaderModuleDescriptor {
+            label: Some("Cellweave native UI"),
+            source: ShaderSource::Wgsl(include_str!("draw.wgsl").into()),
+        });
+        let pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
+            label: None,
+            layout: Some(&pl),
+            vertex: VertexState {
+                module: &shader,
+                entry_point: Some("vs"),
+                compilation_options: Default::default(),
+                buffers: &[Some(VertexBufferLayout {
+                    array_stride: 32,
+                    step_mode: VertexStepMode::Vertex,
+                    attributes: &vertex_attr_array![0=>Float32x2,1=>Float32x2,2=>Float32x4],
+                })],
+            },
+            primitive: PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: MultisampleState::default(),
+            fragment: Some(FragmentState {
+                module: &shader,
+                entry_point: Some("fs"),
+                compilation_options: Default::default(),
+                targets: &[Some(ColorTargetState {
+                    format,
+                    blend: Some(BlendState::ALPHA_BLENDING),
+                    write_mask: ColorWrites::ALL,
+                })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+        let capacity = 128 * 1024;
+        let buffer = device.create_buffer(&BufferDescriptor {
+            label: Some("UI vertices"),
+            size: capacity,
+            usage: BufferUsages::VERTEX | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        Ok(Self {
+            device,
+            queue,
+            atlas,
+            vertices: Vec::new(),
+            buffer,
+            capacity,
+            pipeline,
+            bind,
+        })
+    }
+    pub fn draw(&mut self, view: &TextureView, grid: Grid, scale: f32, editor: &mut Editor) {
+        self.atlas.begin();
+        self.vertices.clear();
+        Draw {
+            vertices: &mut self.vertices,
+            atlas: &mut self.atlas,
+            queue: &self.queue,
+            grid,
+            scale,
+        }
+        .draw(editor);
+        let bytes = bytemuck::cast_slice(&self.vertices);
+        if bytes.len() as u64 > self.capacity {
+            self.capacity = (bytes.len() as u64).next_power_of_two();
+            self.buffer = self.device.create_buffer(&BufferDescriptor {
+                label: Some("UI vertices"),
+                size: self.capacity,
+                usage: BufferUsages::VERTEX | BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+        }
+        self.queue.write_buffer(&self.buffer, 0, bytes);
+        let mut encoder = self
+            .device
+            .create_command_encoder(&CommandEncoderDescriptor { label: None });
+        {
+            let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
+                label: None,
+                color_attachments: &[Some(RenderPassColorAttachment {
+                    view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: Operations {
+                        load: LoadOp::Clear(wgpu::Color::WHITE),
+                        store: StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(&self.pipeline);
+            pass.set_bind_group(0, &self.bind, &[]);
+            pass.set_vertex_buffer(0, self.buffer.slice(..));
+            pass.draw(0..self.vertices.len() as u32, 0..1);
+        }
+        self.queue.submit([encoder.finish()]);
+    }
+}

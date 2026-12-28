@@ -1,0 +1,24 @@
+[package]
+name = "cellweave-desktop"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[features]
+default = []
+native = ["dep:wgpu", "dep:winit", "dep:pollster", "dep:bytemuck", "dep:fontdue"]
+
+[dependencies]
+cellweave-core = { path = "../cellweave-core" }
+cellweave-workbook = { path = "../cellweave-workbook" }
+wgpu = { version = "=31.0.1", default-features = false, features = ["std", "wgsl", "dx12", "metal", "vulkan", "gles"], optional = true }
+winit = { version = "=0.30.13", default-features = false, features = ["rwh_06", "x11", "wayland", "wayland-dlopen"], optional = true }
+pollster = { version = "=1.0.3", optional = true }
+bytemuck = { version = "=1.25.2", features = ["derive"], optional = true }
+fontdue = { version = "=0.9.5", default-features = false, features = ["std"], optional = true }
+
+[[bin]]
+name = "cellweave"
+path = "src/main.rs"
+required-features = ["native"]
