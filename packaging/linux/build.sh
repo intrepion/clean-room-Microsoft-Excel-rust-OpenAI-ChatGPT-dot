@@ -18,14 +18,23 @@ install -m 755 packaging/linux/AppRun "$app/AppRun"
 cp packaging/linux/Cellweave.desktop packaging/linux/cellweave.svg "$app/"
 cp LICENSE "$app/usr/share/doc/cellweave/"
 python3 scripts/third-party.py "$app/usr/share/doc/cellweave/third-party"
+# A runtime-free portable alternative for distributions without FUSE.
+tar -czf "$out/Cellweave-linux-$label.tar.gz" -C "$work" Cellweave.AppDir
+mkdir -p "$work/portable-check"
+tar -xzf "$out/Cellweave-linux-$label.tar.gz" -C "$work/portable-check"
+"$work/portable-check/Cellweave.AppDir/AppRun" --smoke-test
+(cd "$out"; sha256sum "Cellweave-linux-$label.tar.gz" > "Cellweave-linux-$label.tar.gz.sha256")
+# AppImage runtime includes statically linked LGPL libfuse. Build and test
+# only in disposable/local workspaces until the redistribution review.
 curl --fail --location --retry 3 "https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-$arch.AppImage" -o "$work/appimagetool"
 curl --fail --location --retry 3 "https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-$arch" -o "$work/runtime"
 echo "$tool_sha  $work/appimagetool" | sha256sum --check
 echo "$runtime_sha  $work/runtime" | sha256sum --check
 chmod +x "$work/appimagetool"
 (cd "$work"; ./appimagetool --appimage-extract >/dev/null)
-ARCH="$arch" "$work/squashfs-root/AppRun" --runtime-file "$work/runtime" "$app" "$out/Cellweave-linux-$label.AppImage"
+ARCH="$arch" "$work/squashfs-root/AppRun" --runtime-file "$work/runtime" "$app" "$work/Cellweave-linux-$label.AppImage"
 # FUSE is unavailable on hosted CI. Execute the exact package using extract-and-run.
-APPIMAGE_EXTRACT_AND_RUN=1 "$out/Cellweave-linux-$label.AppImage" --smoke-test
+APPIMAGE_EXTRACT_AND_RUN=1 "$work/Cellweave-linux-$label.AppImage" --smoke-test
 file "$app/usr/bin/cellweave" | tee "$out/linux-$label-architecture.txt"
-(cd "$out"; sha256sum "Cellweave-linux-$label.AppImage" > "Cellweave-linux-$label.AppImage.sha256")
+(cd "$work"; sha256sum "Cellweave-linux-$label.AppImage")
+echo "AppImage smoke verified; binary retained only in $work pending runtime licensing review."

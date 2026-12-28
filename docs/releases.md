@@ -13,11 +13,16 @@ publish a release on a PR.
 | Windows ARM64 | Native ARM64 payload per-user EXE installer | Authenticode-signed installer |
 | macOS Intel | x64 ad-hoc-signed DMG | Developer ID signed/notarized/stapled DMG |
 | macOS Apple silicon | ARM64 ad-hoc-signed DMG | Developer ID signed/notarized/stapled DMG |
-| Linux x64 | x86_64 AppImage | AppImage (+ checksum) |
-| Linux ARM64 | aarch64 AppImage | AppImage (+ checksum) |
+| Linux x64 | x86_64 portable tar.gz; AppImage smoke only | AppImage pending runtime license review, otherwise portable tar.gz |
+| Linux ARM64 | aarch64 portable tar.gz; AppImage smoke only | AppImage pending runtime license review, otherwise portable tar.gz |
 | iOS/iPadOS ARM64 | Unsigned Xcode archive | Provisioned signed archive, then TestFlight/App Store |
 | Android ARM64/x64 | Debug candidate APK; unsigned release APK/AAB | Release-signed APK and Play-signed AAB |
 | Browser | WASM + service worker on Pages | Installable PWA |
+
+The pinned [AppImage runtime license](https://github.com/AppImage/type2-runtime/blob/dd6cebedcbddde9c82f89b011e8e1d40b6e43868/LICENSE) identifies statically linked LGPL libfuse.
+Candidate jobs build and exercise the AppImage, but do not upload it publicly
+until redistribution requirements are reviewed. The runtime-free portable
+archive is also extracted and smoke-tested and can be a fallback.
 
 Linux images target the Ubuntu 24.04-era glibc baseline and rely on the
 system's compatible Wayland/X11 and GPU drivers; they are not claimed to
