@@ -52,4 +52,7 @@ while pending:
     report.append(record)
 (out / "manifest.json").write_text(json.dumps(sorted(report, key=lambda p: (p["name"], p["version"])),
                                                indent=2) + "\n", encoding="utf-8")
+if args.package == "cellweave-desktop":
+    font_notice = root / "crates/cellweave-desktop/assets/Liberation-Sans-OFL.txt"
+    shutil.copyfile(font_notice, out / font_notice.name)
 print(f"Inventoried {len(report)} dependencies; release license review remains required.")
