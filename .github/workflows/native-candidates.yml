@@ -155,7 +155,7 @@ jobs:
           emulator="$ANDROID_HOME/emulator/emulator"
           qemu="$ANDROID_HOME/emulator/qemu/linux-x86_64/qemu-system-x86_64"
           LD_LIBRARY_PATH="$ANDROID_HOME/emulator/lib64:$ANDROID_HOME/emulator/lib64/qt/lib:${LD_LIBRARY_PATH:-}" ldd "$qemu" | tee "$RUNNER_TEMP/cellweave-emulator-ldd.log"
-          ! grep -F 'not found' "$RUNNER_TEMP/cellweave-emulator-ldd.log"
+          if grep -F 'not found' "$RUNNER_TEMP/cellweave-emulator-ldd.log"; then exit 1; fi
           "$emulator" -version
           "$emulator" -accel-check
           df -h "$HOME" "$ANDROID_HOME"
