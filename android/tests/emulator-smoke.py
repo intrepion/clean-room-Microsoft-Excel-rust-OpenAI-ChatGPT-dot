@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """UI test for a fresh disposable emulator (never uses a physical device)."""
 import argparse
+import json
 from pathlib import Path
 import re
 import shlex
@@ -16,31 +17,42 @@ PACKAGE = "com.intrepion.cellweave"
 assert re.fullmatch(r"emulator-\d+", args.serial), "Explicit emulator serial required"
 ADB = ["adb", "-s", args.serial]
 
-def adb(*parts, check=True):
-    return subprocess.run([*ADB, *parts], check=check, capture_output=True, text=True).stdout
+def adb(*parts):
+    result = subprocess.run([*ADB, *parts], capture_output=True, text=True, timeout=45)
+    if result.returncode:
+        raise subprocess.CalledProcessError(result.returncode, parts, output=result.stdout, stderr=result.stderr)
+    return result.stdout
 
 def shell(*parts):
     return adb("shell", shlex.join(parts))
 
 assert shell("getprop", "ro.kernel.qemu").strip() == "1", "Refusing a non-emulator"
-assert not shell("pm", "path", PACKAGE).startswith("package:"), "Requires a fresh emulator without this package"
-adb("install", str(args.apk.resolve()))
-shell("am", "start", "-W", "-n", PACKAGE + "/.MainActivity")
+assert f"package:{PACKAGE}" not in shell("pm", "list", "packages", PACKAGE).splitlines(), "Requires a fresh emulator without this package"
+print(adb("install", str(args.apk.resolve())), flush=True)
+print(shell("am", "start", "-W", "-n", PACKAGE + "/.MainActivity"), flush=True)
 dump_path = "/data/local/tmp/cellweave-ui-smoke.xml"
 
-def find(*, text=None, desc=None, timeout=25):
+def find(*, text=None, desc=None, timeout=60):
     deadline = time.monotonic() + timeout
+    last = []
     while time.monotonic() < deadline:
         try:
+            shell("rm", "-f", dump_path)
             shell("uiautomator", "dump", dump_path)
             root = ET.fromstring(adb("exec-out", "cat", dump_path))
+            last = [(node.attrib.get("text", ""), node.attrib.get("content-desc", "")) for node in root.iter("node")
+                    if node.attrib.get("package") == PACKAGE]
             for node in root.iter("node"):
-                if (text is None or node.attrib.get("text") == text) and (desc is None or node.attrib.get("content-desc") == desc):
+                if node.attrib.get("package") != PACKAGE:
+                    continue
+                # Android may trim trailing layout whitespace in empty-cell labels.
+                actual_text = node.attrib.get("text", "")
+                if (text is None or actual_text.rstrip() == text.rstrip()) and (desc is None or node.attrib.get("content-desc") == desc):
                     return node
-        except (ET.ParseError, subprocess.CalledProcessError):
+        except (ET.ParseError, subprocess.CalledProcessError, subprocess.TimeoutExpired):
             pass
         time.sleep(0.5)
-    raise AssertionError(f"Missing UI element: text={text!r}, description={desc!r}")
+    raise AssertionError(f"Missing UI element: text={text!r}, description={desc!r}; app labels={last[:40]!r}")
 
 def tap(*, text=None, desc=None):
     node = find(text=text, desc=desc)
@@ -77,4 +89,6 @@ find(text="A1: 7")
 tap(desc="Select cell to the right")
 find(text="B1: 21")
 find(text="=A1*3", desc="Selected cell formula or value")
+saved = json.loads(shell("run-as", PACKAGE, "cat", "files/workbook.json"))
+assert saved["version"] == 1 and dict(saved["cells"]) == {"A1": "7", "B1": "=A1*3"}, "Persisted workbook inputs changed"
 print("Android emulator native UI smoke: formula edits, recalculation, and process-relaunch persistence passed.")
