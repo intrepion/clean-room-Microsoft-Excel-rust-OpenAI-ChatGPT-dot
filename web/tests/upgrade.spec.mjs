@@ -27,7 +27,8 @@ test('existing v1 service worker upgrades to fresh engine without clearing data'
     res.writeHead(200,{'Content-Type':mime[extname(name)]||'application/octet-stream','Cache-Control':'no-cache'}).end(old[name]);return;
    }
    const file=resolve(root,name);if(!file.startsWith(root+sep)){res.writeHead(404).end();return;}
-   res.writeHead(200,{'Content-Type':mime[extname(name)]||'application/octet-stream','Cache-Control':'no-cache'}).end(await readFile(file));
+   const bytes=await readFile(file);
+   res.writeHead(200,{'Content-Type':mime[extname(name)]||'application/octet-stream','Cache-Control':'no-cache'}).end(bytes);
   }catch{res.writeHead(404).end();}
  });
  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
