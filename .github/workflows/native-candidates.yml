@@ -99,6 +99,25 @@ jobs:
         run: |
           bash android/build.sh debug
           bash android/build.sh release
+      - name: Android emulator UI smoke
+        timeout-minutes: 20
+        run: |
+          # Disposable hosted runner only. No connected personal device is used.
+          test -e /dev/kvm
+          sudo chmod a+rw /dev/kvm
+          sdkmanager 'emulator' 'system-images;android-37.0;google_apis;x86_64'
+          echo no | avdmanager create avd -n cellweave-ci -k 'system-images;android-37.0;google_apis;x86_64' --device pixel_6 --force
+          "$ANDROID_HOME/emulator/emulator" -avd cellweave-ci -port 5554 -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot -wipe-data > /tmp/cellweave-emulator.log 2>&1 &
+          pid=$!
+          trap 'adb -s emulator-5554 emu kill || kill "$pid" || true' EXIT
+          timeout 240 adb -s emulator-5554 wait-for-device
+          for i in $(seq 1 120); do
+            if [ "$(adb -s emulator-5554 shell getprop sys.boot_completed | tr -d '\r')" = 1 ]; then break; fi
+            sleep 2
+          done
+          test "$(adb -s emulator-5554 shell getprop sys.boot_completed | tr -d '\r')" = 1
+          adb -s emulator-5554 shell input keyevent 82
+          python3 android/tests/emulator-smoke.py --serial emulator-5554 --apk android/app/build/outputs/apk/debug/app-debug.apk
       - name: Verify and collect Android candidate artifacts
         run: |
           mkdir -p target/packages
