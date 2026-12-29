@@ -108,6 +108,7 @@ pub(super) struct Presentation {
     pub widths: BTreeMap<u32, u16>,
     pub axis_layout: super::axis_layout::AxisLayout,
     pub conditions: Vec<ConditionalRule>,
+    pub rich_conditions: Vec<super::RichCondition>,
     pub merges: Vec<CellRange>,
     pub validations: Vec<ValidationRule>,
     pub filter: Option<FilterRule>,
@@ -121,6 +122,7 @@ impl Presentation {
             + self.widths.len()
             + self.axis_layout.len()
             + self.conditions.len()
+            + self.rich_conditions.len()
             + self.merges.len()
             + self.validations.len()
             + usize::from(self.filter.is_some())
@@ -133,6 +135,11 @@ impl Presentation {
             + self.widths.len() * 32
             + self.axis_layout.len() * 32
             + self.conditions.len() * 64
+            + self
+                .rich_conditions
+                .iter()
+                .map(super::RichCondition::weight)
+                .sum::<usize>()
             + self.merges.len() * 32
             + self
                 .validations
@@ -261,6 +268,13 @@ impl Presentation {
                 return Err(CellError::Limit);
             }
         }
+        for rule in &self.rich_conditions {
+            if let Some(range) = rule.range().shifted(edit) {
+                next.add_rich_condition(rule.with_range(range).ok_or(CellError::Limit)?)?;
+            } else if edit.insert {
+                return Err(CellError::Limit);
+            }
+        }
         for &range in &self.merges {
             if let Some(shifted) = range.shifted(edit) {
                 if shifted.area() > 1 {
@@ -385,6 +399,15 @@ impl Presentation {
             return Err(CellError::Limit);
         }
         self.merges.push(range);
+        Ok(())
+    }
+    pub fn add_rich_condition(&mut self, rule: super::RichCondition) -> Result<(), CellError> {
+        if self.rich_conditions.len() >= super::MAX_RICH_CONDITIONS
+            || self.len() >= MAX_PRESENTATION_ITEMS
+        {
+            return Err(CellError::Limit);
+        }
+        self.rich_conditions.push(rule);
         Ok(())
     }
     pub fn add_condition(&mut self, rule: ConditionalRule) -> Result<(), CellError> {

@@ -96,6 +96,7 @@ struct RangeCopy {
     formats: Vec<(Address, super::CellStyle)>,
     merges: Vec<super::CellRange>,
     rules: Vec<super::ConditionalRule>,
+    rich_rules: Vec<super::RichCondition>,
     validations: Vec<super::ValidationRule>,
 }
 #[derive(Clone)]
@@ -1193,6 +1194,11 @@ impl Workbook {
             formats,
             merges,
             rules,
+            rich_rules: sheet
+                .rich_conditions()
+                .filter(|r| source.contains_range(r.range()))
+                .cloned()
+                .collect(),
             validations,
         })
     }
@@ -1209,6 +1215,7 @@ impl Workbook {
             formats,
             merges,
             rules,
+            rich_rules,
             validations,
         } = payload;
         let dest = source.at(target).ok_or(WorkbookEditError::Limit)?;
@@ -1226,6 +1233,7 @@ impl Workbook {
         }
         if merges.is_empty()
             && rules.is_empty()
+            && rich_rules.is_empty()
             && validations.is_empty()
             && !target_sheet.merged_ranges().any(|r| r.intersects(dest))
         {
@@ -1285,6 +1293,16 @@ impl Workbook {
                     )
                     .expect("translated rule"),
                 )
+                .map_err(|_| WorkbookEditError::Limit)?;
+        }
+        for rule in rich_rules {
+            let r = rule.range();
+            let moved = super::CellRange::new(
+                source.translate(r.first(), target),
+                source.translate(r.last(), target),
+            );
+            staged
+                .add_rich_condition(rule.with_range(moved).ok_or(WorkbookEditError::Limit)?)
                 .map_err(|_| WorkbookEditError::Limit)?;
         }
         for rule in validations {
@@ -1467,6 +1485,11 @@ impl Workbook {
         {
             return Err(WorkbookEditError::PartialReference);
         }
+        let moved_rich: Vec<_> = source_sheet
+            .rich_conditions()
+            .filter(|r| source.contains_range(r.range()))
+            .cloned()
+            .collect();
         let moved_charts: Vec<_> = source_sheet
             .charts()
             .filter(|c| source.contains_range(c.range()))
@@ -1497,6 +1520,11 @@ impl Workbook {
                     .presentation
                     .conditions
                     .retain(|rule| !moved_rules.contains(rule));
+                named
+                    .sheet
+                    .presentation
+                    .rich_conditions
+                    .retain(|r| !moved_rich.contains(r));
                 named
                     .sheet
                     .presentation
@@ -1579,6 +1607,16 @@ impl Workbook {
                     )
                     .expect("translated rule"),
                 )
+                .map_err(|_| WorkbookEditError::Limit)?;
+        }
+        for rule in moved_rich {
+            let r = rule.range();
+            let moved = super::CellRange::new(
+                source.translate(r.first(), target),
+                source.translate(r.last(), target),
+            );
+            target_sheet
+                .add_rich_condition(rule.with_range(moved).ok_or(WorkbookEditError::Limit)?)
                 .map_err(|_| WorkbookEditError::Limit)?;
         }
         for chart in moved_charts {
@@ -2242,6 +2280,7 @@ impl Workbook {
             }
             base = super::CellStyle::from_words(words).expect("bounded table styling");
         }
+        base = self.rich_display_style(id, address, base);
         let mut applicable = sheet
             .presentation
             .conditions
@@ -2258,6 +2297,21 @@ impl Workbook {
         applicable
             .find(|rule| rule.matches(value))
             .map_or(base, |rule| rule.fill(base))
+    }
+    pub fn rich_condition(
+        &mut self,
+        id: SheetId,
+        rule: super::RichCondition,
+    ) -> Result<(), WorkbookEditError> {
+        let mut after = self
+            .sheet(id)
+            .ok_or(WorkbookEditError::MissingSheet)?
+            .presentation
+            .clone();
+        after
+            .add_rich_condition(rule)
+            .map_err(|_| WorkbookEditError::Limit)?;
+        self.presentation_edit(id, after)
     }
     pub fn conditional_rule(
         &mut self,
@@ -2288,6 +2342,9 @@ impl Workbook {
         after
             .conditions
             .retain(|rule| !rule.intersects(first, last));
+        after
+            .rich_conditions
+            .retain(|r| !r.range().intersects(super::CellRange::new(first, last)));
         self.presentation_edit(id, after)
     }
     /// List validation uses exact raw values (blank is always allowed).

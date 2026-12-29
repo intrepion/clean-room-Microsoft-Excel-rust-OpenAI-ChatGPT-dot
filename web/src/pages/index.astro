@@ -46,7 +46,7 @@ const base = import.meta.env.BASE_URL;
   <button id="format-clear" disabled>Clear formatting</button><button id="merge-cells" disabled>Merge cells</button><button id="unmerge-cells" disabled>Unmerge</button>
   <label>Conditional fill <select id="condition-op" disabled><option value="0">&gt;</option><option value="1">&lt;</option><option value="2">=</option><option value="3">≠</option><option value="4">≥</option><option value="5">≤</option></select></label>
   <label>Threshold <input id="condition-threshold" type="number" value="0" step="any" disabled></label><label>Highlight <input id="condition-color" type="color" value="#ffdf80" disabled></label>
-  <button id="condition-add" disabled>Add rule</button><button id="condition-clear" title="Remove every rule intersecting the selection" disabled>Clear rules</button>
+  <button id="condition-add" disabled>Add rule</button><button id="rich-rule" disabled>Color scales / data bars</button><button id="condition-clear" title="Remove every rule intersecting the selection" disabled>Clear rules</button>
   <button id="axis-manager" disabled>Worksheet layout</button>
   <label>Column width <input id="column-width" type="number" min="40" max="800" value="128" disabled></label><button id="resize-column" disabled>Resize</button>
 </section>
@@ -61,6 +61,12 @@ const base = import.meta.env.BASE_URL;
   <label>Replace <input id="data-replace" maxlength="16384" disabled></label><label><input type="checkbox" id="find-case" disabled> Match case</label><button id="replace-all" disabled>Replace all</button>
   <label>Validation list <input id="validation-list" maxlength="4096" placeholder="Yes, No, Maybe" disabled></label><button id="validation-add" disabled>Add dropdown</button><button id="validation-clear" disabled>Clear validation</button><button id="numeric-validation" disabled>Numeric / date validation</button>
 </section>
+<dialog id="rich-dialog" aria-labelledby="rich-title"><h2 id="rich-title">Conditional formatting</h2>
+  <p>Apply rules to the selected range. Duplicate matching is limited to 256 cells; numeric scales and bars use explicit bounds.</p>
+  <div class="print-form"><label>Rule type <select id="rich-kind"><option value="0">Text contains</option><option value="1">Duplicate values</option><option value="2">Color scale</option><option value="3">Data bar</option></select></label>
+  <label>Contains text <input id="rich-text" maxlength="128"></label><label>Minimum <input id="rich-min" type="number" step="any" value="0"></label><label>Maximum <input id="rich-max" type="number" step="any" value="100"></label><label>Low color <input id="rich-low" type="color" value="#f7f5d9"></label><label>Highlight / high color <input id="rich-high" type="color" value="#2b9e91"></label>
+  <button id="rich-add" type="button">Apply rule</button></div><p id="rich-status" role="status"></p><form method="dialog"><button>Close</button></form>
+</dialog>
 <dialog id="numeric-dialog" aria-labelledby="numeric-title"><h2 id="numeric-title">Numeric / date validation</h2>
   <p>Allow blank cells or numeric values between inclusive bounds. Date inputs and bounds use the 1900-system day serial (e.g. 45292 for 2024-01-01); apply Date formatting to display calendar dates.</p>
   <div class="print-form"><label>Validation type <select id="numeric-kind"><option value="0">Whole number</option><option value="1">Decimal</option><option value="2">Date serial</option></select></label>
@@ -225,7 +231,7 @@ type Engine={
   cw_sort:(r1:number,c1:number,r2:number,c2:number,key:number,descending:number)=>number;cw_find:(r:number,c:number,caseSensitive:number)=>number;cw_replace:(caseSensitive:number)=>number;
   cw_validation:(r1:number,c1:number,r2:number,c2:number,add:number)=>number;cw_validation_choices:(r:number,c:number)=>number;
   cw_filter:(r1:number,c1:number,r2:number,c2:number,key:number,add:number)=>number;cw_hidden_rows:()=>number;cw_filter_active:()=>number;cw_freeze:(rows:number,cols:number)=>number;cw_frozen:()=>number;cw_merges:()=>number;cw_merge:(r1:number,c1:number,r2:number,c2:number,merge:number)=>number;cw_transfer:(from:number,r1:number,c1:number,r2:number,c2:number,r:number,c:number,cut:number)=>number;
-  cw_style:(r:number,c:number)=>number;cw_display_style:(r:number,c:number)=>number;cw_condition:(r1:number,c1:number,r2:number,c2:number,op:number,threshold:number,bg:number)=>number;cw_conditions_clear:(r1:number,c1:number,r2:number,c2:number)=>number;cw_format_range:(r1:number,c1:number,r2:number,c2:number,field:number,value:number)=>number;cw_column_widths:()=>number;cw_row_heights:()=>number;cw_resize_column:(c:number,width:number)=>number;cw_axis_edit:(axis:number,first:number,last:number,action:number,value:number)=>number;cw_axis_hidden:(axis:number)=>number;cw_axis_groups:(axis:number)=>number;cw_numeric_validation:(r1:number,c1:number,r2:number,c2:number,kind:number,min:number,max:number)=>number;cw_numeric_bounds:(r:number,c:number)=>number;
+  cw_style:(r:number,c:number)=>number;cw_display_style:(r:number,c:number)=>number;cw_condition:(r1:number,c1:number,r2:number,c2:number,op:number,threshold:number,bg:number)=>number;cw_conditions_clear:(r1:number,c1:number,r2:number,c2:number)=>number;cw_format_range:(r1:number,c1:number,r2:number,c2:number,field:number,value:number)=>number;cw_column_widths:()=>number;cw_row_heights:()=>number;cw_resize_column:(c:number,width:number)=>number;cw_axis_edit:(axis:number,first:number,last:number,action:number,value:number)=>number;cw_axis_hidden:(axis:number)=>number;cw_axis_groups:(axis:number)=>number;cw_numeric_validation:(r1:number,c1:number,r2:number,c2:number,kind:number,min:number,max:number)=>number;cw_numeric_bounds:(r:number,c:number)=>number;cw_rich_condition:(r1:number,c1:number,r2:number,c2:number,kind:number,min:number,max:number,low:number,high:number)=>number;cw_data_bar:(r:number,c:number)=>number;
   cw_chart_count:()=>number;cw_chart_edit:(index:number,r1:number,c1:number,r2:number,c2:number,kind:number)=>number;cw_chart_remove:(index:number)=>number;cw_chart_snapshot:(index:number)=>number;
   cw_xlsx_import:()=>number;cw_xlsx_export:()=>number;cw_xlsx_error:()=>number;
   cw_undo:()=>number;cw_redo:()=>number;cw_can_undo:()=>number;cw_can_redo:()=>number;cw_book_import:()=>number;cw_book_export:()=>number;
@@ -439,6 +445,7 @@ function cellContents(td:HTMLTableCellElement,r:number,c:number){
   const content=document.createElement('div');content.className='cell-value';content.textContent=text;
   const height=Number(td.dataset.height)||(tallRows.get(r)??ROW_HEIGHT);td.style.height=height+'px';content.style.maxHeight=(height-7)+'px';content.style.lineHeight=(size+4)+'px';td.replaceChildren(content);
   td.style.color=colorHex(foreground);td.style.backgroundColor=background===0x1000000?'':colorHex(background);
+  const bar=readRecords(engine.cw_data_bar(r,c),2)[0];td.style.backgroundImage=bar?'linear-gradient(to right, '+colorHex(bar[0])+'77 '+bar[1]/10+'%, transparent '+bar[1]/10+'%)':'';
   td.style.fontFamily=['system-ui,sans-serif','Georgia,serif','ui-monospace,monospace'][font];
   td.style.fontSize=size+'px';td.style.fontWeight=flags&1?'700':'400';td.style.fontStyle=flags&2?'italic':'normal';
   td.style.textDecoration=flags&4?'underline':'none';td.style.textAlign=['left','left','center','right'][align];
@@ -924,6 +931,9 @@ function wire(){
     tr.append(name,state,actions);rows.push(tr);
   }byId('layout-groups').replaceChildren(...rows);};
   const layoutRun=(axis:number,first:number,last:number,action:number,value:number)=>{try{if(!Number.isInteger(value)||!engine.cw_axis_edit(axis,first,last,action,value))throw Error('Invalid range, overlapping group or worksheet layout limit.');dataResult('Worksheet layout updated.');updateLayout();byId('layout-status').textContent='Updated.';}catch(err){byId('layout-status').textContent=String(err);}};
+  const richDialog=byId<HTMLDialogElement>('rich-dialog');
+  byId('rich-rule').addEventListener('click',()=>{byId('rich-status').textContent='';richDialog.showModal();});
+  byId('rich-add').addEventListener('click',()=>{try{const r=singleRange(),kind=Number(byId<HTMLSelectElement>('rich-kind').value),min=byId<HTMLInputElement>('rich-min').valueAsNumber,max=byId<HTMLInputElement>('rich-max').valueAsNumber,low=parseInt(byId<HTMLInputElement>('rich-low').value.slice(1),16),high=parseInt(byId<HTMLInputElement>('rich-high').value.slice(1),16);input(kind===0?byId<HTMLInputElement>('rich-text').value:'');if(!engine.cw_rich_condition(r.top,r.left,r.bottom,r.right,kind,min,max,low,high))throw Error('Invalid rule, bounds or range size.');richDialog.close();dirty=true;render();paintSelection();updateHistory();report('Conditional rule added.');}catch(err){byId('rich-status').textContent=String(err);}});
   const numericDialog=byId<HTMLDialogElement>('numeric-dialog');
   byId('numeric-validation').addEventListener('click',()=>{byId('numeric-status').textContent='';numericDialog.showModal();});
   byId('numeric-add').addEventListener('click',()=>{try{const r=singleRange(),kind=Number(byId<HTMLSelectElement>('numeric-kind').value),min=byId<HTMLInputElement>('numeric-min').valueAsNumber,max=byId<HTMLInputElement>('numeric-max').valueAsNumber;if(!engine.cw_numeric_validation(r.top,r.left,r.bottom,r.right,kind,min,max))throw Error('Invalid bounds, existing contents or overlapping validation.');numericDialog.close();dataResult('Numeric validation added.');}catch(err){byId('numeric-status').textContent=String(err);}});

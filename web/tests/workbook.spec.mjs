@@ -632,3 +632,14 @@ test('numeric and date validation prevent invalid entry and persist in XLSX',asy
  await edit(page,0,1,'45300.5');await expect(page.locator('#result')).toContainText('rejected by validation');await edit(page,0,1,'45300');await expect(cell(page,0,1)).toHaveText('45300');
  await ribbon(page,'File');const [dl]=await Promise.all([page.waitForEvent('download'),page.getByRole('button',{name:'Download XLSX',exact:true}).click()]);await page.locator('#xlsx-import').setInputFiles(await dl.path());await expect(cell(page,0,0)).toHaveText('1.5');await edit(page,0,0,'4');await expect(page.locator('#result')).toContainText('rejected by validation');
 });
+
+test('conditional color scales, duplicate highlights and data bars update on recalculation',async({page})=>{
+ await ready(page);await edit(page,0,0,'50');await edit(page,1,0,'100');await edit(page,2,0,'0');await page.getByLabel('Go to cell').fill('A1:A3');await page.getByRole('button',{name:'Go',exact:true}).click();await ribbon(page,'Format');
+ const d=page.getByRole('dialog',{name:'Conditional formatting'});await page.getByRole('button',{name:'Color scales / data bars'}).click();await d.getByLabel('Rule type').selectOption('2');await d.getByLabel('Low color').fill('#000000');await d.getByLabel('Highlight / high color').fill('#ffffff');await d.getByRole('button',{name:'Apply rule'}).click();
+ await expect(cell(page,0,0)).toHaveCSS('background-color','rgb(128, 128, 128)');
+ await page.getByRole('button',{name:'Color scales / data bars'}).click();await d.getByLabel('Rule type').selectOption('3');await d.getByRole('button',{name:'Apply rule'}).click();
+ await expect(cell(page,0,0)).toHaveCSS('background-image',/50%/);await edit(page,0,0,'25');await expect(cell(page,0,0)).toHaveCSS('background-image',/25%/);
+ await edit(page,0,1,'West');await edit(page,1,1,'west');await page.getByLabel('Go to cell').fill('B1:B2');await page.getByRole('button',{name:'Go',exact:true}).click();await ribbon(page,'Format');await page.getByRole('button',{name:'Color scales / data bars'}).click();await d.getByLabel('Rule type').selectOption('1');await d.getByLabel('Highlight / high color').fill('#ff0000');await d.getByRole('button',{name:'Apply rule'}).click();await expect(cell(page,0,1)).toHaveCSS('background-color','rgb(255, 0, 0)');
+ await edit(page,1,1,'North');await expect(cell(page,0,1)).not.toHaveCSS('background-color','rgb(255, 0, 0)');
+ await page.getByRole('button',{name:'Save locally'}).click();await page.reload();await ready(page);await expect(cell(page,0,0)).toHaveCSS('background-image',/25%/);
+});
