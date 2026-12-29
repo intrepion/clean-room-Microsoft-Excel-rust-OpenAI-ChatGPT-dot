@@ -39,7 +39,8 @@ bytes (+35.2%). The resolved native notice inventory grows from 133 to 202
 packages (+69), largely Linux accessibility transport. These are native-only:
 the portable core and web dependencies remain unchanged. Text-only clipboard
 features avoid pulling in image codecs. Cargo Audit required updating zbus
-from 5.19.0 to patched 5.19.1; the final gate reports no vulnerabilities.
+from 5.19.0 to 5.19.1, then newly published Dec 29 advisories required
+zbus 5.19.2 and zvariant 5.15.2. The updated audit reports no vulnerabilities.
 The existing ttf-parser and three transitive unmaintained-package advisories
 (zbus_names, zvariant, zvariant_derive) remain warnings with no fixed versions;
 track upstream replacement. No audit exception was added. Upstream AccessKit
