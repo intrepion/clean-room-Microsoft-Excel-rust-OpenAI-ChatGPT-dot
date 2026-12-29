@@ -265,3 +265,124 @@ fn cache_eviction_preserves_values() {
     w.set(data, a("A1"), "5").unwrap();
     assert_eq!(w.value(id, a("B2")), Value::Number(5.));
 }
+
+#[test]
+fn mixed_and_absolute_references_recalculate_across_sheets() {
+    use cellweave_core::{Address, Value, Workbook};
+    let mut book = Workbook::default();
+    let first = book.first_sheet();
+    let data = book.add_sheet("April sales").unwrap();
+    let a1 = Address::parse("A1").unwrap();
+    let a2 = Address::parse("A2").unwrap();
+    let b1 = Address::parse("B1").unwrap();
+    book.set(data, a1, "3").unwrap();
+    book.set(data, a2, "5").unwrap();
+    book.set(first, a1, "2").unwrap();
+    book.set(first, b1, "=SUM('April sales'!$A$1:$A2)+A$1+$A1")
+        .unwrap();
+    assert_eq!(book.value(first, b1), Value::Number(12.));
+    book.set(data, a2, "8").unwrap();
+    assert_eq!(book.value(first, b1), Value::Number(15.));
+    book.rename_sheet(data, "May").unwrap();
+    assert_eq!(book.value(first, b1), Value::Number(15.));
+    book.undo().unwrap();
+    assert_eq!(book.value(first, b1), Value::Number(15.));
+}
+
+#[test]
+fn malformed_absolute_references_remain_errors() {
+    use cellweave_core::{Address, CellError, Value, Workbook};
+    let mut book = Workbook::default();
+    let id = book.first_sheet();
+    let a1 = Address::parse("A1").unwrap();
+    for formula in ["=$$A1", "=A$$1", "=$A0", "=$XFE1", "=A1$", "=$1", "=A$"] {
+        book.set(id, a1, formula).unwrap();
+        assert!(
+            matches!(
+                book.value(id, a1),
+                Value::Error(CellError::Ref | CellError::Parse)
+            ),
+            "{formula}"
+        );
+    }
+}
+
+#[test]
+fn range_edit_is_atomic_and_retains_unaffected_cached_roots() {
+    use cellweave_core::{Address, Value, Workbook, WorkbookEditError};
+    let mut book = Workbook::default();
+    let id = book.first_sheet();
+    let a = |name| Address::parse(name).unwrap();
+    book.set(id, a("A1"), "1").unwrap();
+    book.set(id, a("A2"), "2").unwrap();
+    book.set(id, a("B1"), "=SUM(A1:A2)").unwrap();
+    book.set(id, a("B2"), "=100").unwrap();
+    assert_eq!(book.value(id, a("B1")), Value::Number(3.));
+    assert_eq!(book.value(id, a("B2")), Value::Number(100.));
+    let before = book.calculations();
+    book.set_many(id, &[(a("A1"), "4".into()), (a("A2"), "7".into())])
+        .unwrap();
+    assert_eq!(book.value(id, a("B1")), Value::Number(11.));
+    assert_eq!(book.value(id, a("B2")), Value::Number(100.));
+    assert_eq!(book.calculations(), before + 1);
+    assert_eq!(
+        book.set_many(id, &[(a("A1"), "99".into()), (a("A2"), "x".repeat(16385))]),
+        Err(WorkbookEditError::Limit)
+    );
+    assert_eq!(book.input(id, a("A1")), "4");
+    assert_eq!(book.input(id, a("A2")), "7");
+    book.undo().unwrap();
+    assert_eq!(book.value(id, a("B1")), Value::Number(3.));
+    book.set_many(id, &[(a("A1"), "1".into())]).unwrap(); // no-op must preserve redo
+    book.redo().unwrap();
+    assert_eq!(book.value(id, a("B1")), Value::Number(11.));
+    assert_eq!(
+        book.set_many(999, &[]),
+        Err(WorkbookEditError::MissingSheet)
+    );
+    book.set_many(
+        id,
+        &[
+            (a("A1"), "5".into()),
+            (a("A1"), "6".into()),
+            (a("A2"), "".into()),
+        ],
+    )
+    .unwrap();
+    assert_eq!(book.value(id, a("B1")), Value::Number(6.));
+    book.undo().unwrap();
+    assert_eq!(book.value(id, a("B1")), Value::Number(11.));
+}
+
+#[test]
+fn bounded_rectangle_copy_handles_overlap_mixed_anchors_and_sheet_transfer() {
+    use cellweave_core::{Address, Workbook, WorkbookEditError};
+    let mut book = Workbook::default();
+    let id = book.first_sheet();
+    let next = book.add_sheet("Next").unwrap();
+    let a = |name| Address::parse(name).unwrap();
+    book.set(id, a("A1"), "5").unwrap();
+    book.set(id, a("A2"), "=A1+$A$1").unwrap();
+    book.copy_range(id, a("A1"), a("A2"), id, a("A2")).unwrap();
+    assert_eq!(book.input(id, a("A2")), "5");
+    assert_eq!(book.input(id, a("A3")), "=A2+$A$1");
+    book.undo().unwrap();
+    assert_eq!(book.input(id, a("A2")), "=A1+$A$1");
+    assert_eq!(book.input(id, a("A3")), "");
+    book.copy_range(id, a("A2"), a("A1"), next, a("B2"))
+        .unwrap();
+    assert_eq!(book.input(next, a("B2")), "5");
+    assert_eq!(book.input(next, a("B3")), "=B2+$A$1");
+    assert_eq!(
+        book.copy_range(id, a("A1"), a("A2"), next, a("XFD1048576")),
+        Err(WorkbookEditError::Limit)
+    );
+    assert_eq!(
+        book.copy_range(id, a("A1"), a("XFD1048576"), next, a("A1")),
+        Err(WorkbookEditError::Limit)
+    );
+    assert_eq!(
+        book.copy_range(999, a("A1"), a("A1"), next, a("A1")),
+        Err(WorkbookEditError::MissingSheet)
+    );
+}

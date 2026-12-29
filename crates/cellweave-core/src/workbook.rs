@@ -70,6 +70,10 @@ enum Change {
         before: String,
         after: String,
     },
+    Batch {
+        sheet: SheetId,
+        edits: Vec<(Address, String, String)>,
+    },
     Structure {
         before: BookData,
         after: BookData,
@@ -79,6 +83,12 @@ impl Change {
     fn weight(&self) -> usize {
         match self {
             Self::Cell { before, after, .. } => 64 + before.len() + after.len(),
+            Self::Batch { edits, .. } => {
+                128 + edits
+                    .iter()
+                    .map(|(_, before, after)| 96 + before.len() + after.len())
+                    .sum::<usize>()
+            }
             Self::Structure { before, after } => before.weight() + after.weight() + 128,
         }
     }
@@ -298,6 +308,103 @@ impl Workbook {
         });
         Ok(())
     }
+    /// Apply a bounded range edit as one undoable transaction. Repeated
+    /// addresses use the final input, and no mutation occurs on validation error.
+    pub fn set_many(
+        &mut self,
+        id: SheetId,
+        inputs: &[(Address, String)],
+    ) -> Result<(), WorkbookEditError> {
+        let sheet = self.sheet(id).ok_or(WorkbookEditError::MissingSheet)?;
+        if inputs.len() > MAX_BOOK_CELLS
+            || inputs
+                .iter()
+                .try_fold(0_usize, |sum, (_, input)| sum.checked_add(input.len()))
+                .is_none_or(|sum| sum > MAX_BOOK_INPUT)
+        {
+            return Err(WorkbookEditError::Limit);
+        }
+        let latest: BTreeMap<_, _> = inputs
+            .iter()
+            .map(|(a, value)| (*a, value.as_str()))
+            .collect();
+        let edits: Vec<_> = latest
+            .into_iter()
+            .filter_map(|(a, after)| {
+                let before = sheet.input(a);
+                (before != after).then(|| (a, before.to_owned(), after.to_owned()))
+            })
+            .collect();
+        if edits.is_empty() {
+            return Ok(());
+        }
+        let mut staged = sheet.clone();
+        let change = Change::Batch { sheet: id, edits };
+        if change.weight() > MAX_HISTORY_BYTES {
+            return Err(WorkbookEditError::Limit);
+        }
+        let Change::Batch { edits, .. } = &change else {
+            unreachable!()
+        };
+        apply_batch(&mut staged, edits, true).map_err(|_| WorkbookEditError::Limit)?;
+        if self.data.bytes() - sheet.bytes + staged.bytes > MAX_BOOK_INPUT
+            || self.data.count() - sheet.len() + staged.len() > MAX_BOOK_CELLS
+        {
+            return Err(WorkbookEditError::Limit);
+        }
+        *self.data.sheet_mut(id).expect("validated worksheet") = staged;
+        for (address, _, _) in edits {
+            self.cache.get_mut().invalidate(CellRef {
+                sheet: id,
+                address: *address,
+            });
+        }
+        self.record(change);
+        Ok(())
+    }
+
+    /// Copy a rectangle, taking a snapshot before changing overlapping cells.
+    /// Relative formula references shift with their cell; absolute anchors stay.
+    pub fn copy_range(
+        &mut self,
+        from: SheetId,
+        first: Address,
+        last: Address,
+        to: SheetId,
+        target: Address,
+    ) -> Result<(), WorkbookEditError> {
+        let sheet = self.sheet(from).ok_or(WorkbookEditError::MissingSheet)?;
+        let top = first.row.min(last.row);
+        let left = first.col.min(last.col);
+        let rows = first.row.abs_diff(last.row) + 1;
+        let cols = first.col.abs_diff(last.col) + 1;
+        if u64::from(rows) * u64::from(cols) > MAX_BOOK_CELLS as u64
+            || Address::new(target.row + rows - 1, target.col + cols - 1).is_none()
+        {
+            return Err(WorkbookEditError::Limit);
+        }
+        let delta_row = target.row as i32 - top as i32;
+        let delta_col = target.col as i32 - left as i32;
+        let mut edits = Vec::with_capacity((rows * cols) as usize);
+        for r in 0..rows {
+            for c in 0..cols {
+                let source = Address {
+                    row: top + r,
+                    col: left + c,
+                };
+                let dest = Address {
+                    row: target.row + r,
+                    col: target.col + c,
+                };
+                edits.push((
+                    dest,
+                    super::translate_formula(sheet.input(source), delta_row, delta_col),
+                ));
+            }
+        }
+        self.set_many(to, &edits)
+    }
+
     fn structure(&mut self, after: BookData) -> Result<(), WorkbookEditError> {
         if after.bytes() > MAX_BOOK_INPUT
             || after.count() > MAX_BOOK_CELLS
@@ -416,6 +523,20 @@ impl Workbook {
                     .expect("validated history cell");
                 self.cache.get_mut().invalidate(*cell);
             }
+            Change::Batch { sheet, edits } => {
+                apply_batch(
+                    self.data.sheet_mut(*sheet).expect("history sheet"),
+                    edits,
+                    redo,
+                )
+                .expect("validated history edits");
+                for (address, _, _) in edits {
+                    self.cache.get_mut().invalidate(CellRef {
+                        sheet: *sheet,
+                        address: *address,
+                    });
+                }
+            }
             Change::Structure { before, after } => {
                 self.data = if redo { after.clone() } else { before.clone() };
                 self.cache.get_mut().clear();
@@ -434,6 +555,22 @@ impl Workbook {
         self.undo.push_back(change);
         Ok(())
     }
+}
+
+fn apply_batch(
+    sheet: &mut Sheet,
+    edits: &[(Address, String, String)],
+    forward: bool,
+) -> Result<(), CellError> {
+    // Clear all affected cells before filling them so valid final states can
+    // exchange space even when the original sheet is at its byte/cell limit.
+    for (address, _, _) in edits {
+        sheet.set(*address, "")?;
+    }
+    for (address, before, after) in edits {
+        sheet.set(*address, if forward { after } else { before })?;
+    }
+    Ok(())
 }
 
 fn rewrite_book(

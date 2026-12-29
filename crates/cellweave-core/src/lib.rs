@@ -1,7 +1,9 @@
 //! Sparse, deterministic worksheet calculation. No host APIs or dependencies.
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+mod references;
 mod workbook;
+pub use references::translate_formula;
 use workbook::BookData;
 pub use workbook::{
     MAX_BOOK_CELLS, MAX_BOOK_INPUT, MAX_SHEETS, SheetId, Workbook, WorkbookEditError,
@@ -346,7 +348,7 @@ impl Parser<'_, '_, '_> {
                 .remainder
                 .as_bytes()
                 .first()
-                .is_some_and(|b| b.is_ascii_alphabetic() || *b == b'_')
+                .is_some_and(|b| b.is_ascii_alphabetic() || *b == b'_' || *b == b'$')
         {
             let original = self.remainder;
             if !self.remainder.starts_with('\'') {
@@ -375,6 +377,7 @@ impl Parser<'_, '_, '_> {
     // Two consecutive apostrophes encode a literal apostrophe in a quoted name.
     fn reference(&mut self, default: SheetId) -> Result<Option<CellRef>, CellError> {
         self.remainder = self.remainder.trim_start();
+        let original = self.remainder;
         let (name, quoted) = if let Some(rest) = self.remainder.strip_prefix('\'') {
             let mut name = String::new();
             let mut chars = rest.char_indices().peekable();
@@ -398,16 +401,28 @@ impl Parser<'_, '_, '_> {
         };
         if self.take('!') {
             let sheet = self.ctx.source.resolve(&name).ok_or(CellError::Ref)?;
-            let address = Address::parse(self.ident()).ok_or(CellError::Ref)?;
+            let address = self.address().ok_or(CellError::Ref)?;
             return Ok(Some(CellRef { sheet, address }));
         }
         if quoted {
             return Err(CellError::Parse);
         }
-        Ok(Address::parse(&name).map(|address| CellRef {
+        self.remainder = original;
+        Ok(self.address().map(|address| CellRef {
             sheet: default,
             address,
         }))
+    }
+    fn address(&mut self) -> Option<Address> {
+        self.remainder = self.remainder.trim_start();
+        let count = self
+            .remainder
+            .bytes()
+            .take_while(|b| b.is_ascii_alphanumeric() || *b == b'$' || *b == b'_')
+            .count();
+        let (token, rest) = self.remainder.split_at(count);
+        self.remainder = rest;
+        Some(references::parse(token)?.address)
     }
     fn aggregate(&mut self, name: &str) -> Result<f64, CellError> {
         let name = name.to_ascii_uppercase();

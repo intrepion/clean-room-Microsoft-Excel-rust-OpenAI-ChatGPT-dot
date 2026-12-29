@@ -395,3 +395,103 @@ mod save_limit_test {
         assert_eq!(cw_output_len(), 0);
     }
 }
+
+/// Decode a bounded series of little-endian (row, column, UTF-8 length, bytes)
+/// records. The entire input must be valid before the workbook is changed.
+fn decode_edits(mut data: &[u8]) -> Option<Vec<(Address, String)>> {
+    let mut edits = Vec::new();
+    while !data.is_empty() {
+        if edits.len() >= cellweave_core::MAX_BOOK_CELLS {
+            return None;
+        }
+        let (header, tail) = data.split_at_checked(12)?;
+        let row = u32::from_le_bytes(header[0..4].try_into().unwrap());
+        let col = u32::from_le_bytes(header[4..8].try_into().unwrap());
+        let len = u32::from_le_bytes(header[8..12].try_into().unwrap()) as usize;
+        let (text, remaining) = tail.split_at_checked(len)?;
+        let address = Address::new(row, col)?;
+        edits.push((address, std::str::from_utf8(text).ok()?.to_owned()));
+        data = remaining;
+    }
+    Some(edits)
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn cw_set_many() -> u32 {
+    STATE.with_borrow_mut(|s| {
+        let Some(edits) = decode_edits(&s.input) else {
+            return 0;
+        };
+        u32::from(s.book.set_many(s.active, &edits).is_ok())
+    })
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn cw_copy_range(r1: u32, c1: u32, r2: u32, c2: u32, r: u32, c: u32) -> u32 {
+    STATE.with_borrow_mut(|s| {
+        let (Some(first), Some(last), Some(target)) = (
+            Address::new(r1, c1),
+            Address::new(r2, c2),
+            Address::new(r, c),
+        ) else {
+            return 0;
+        };
+        u32::from(
+            s.book
+                .copy_range(s.active, first, last, s.active, target)
+                .is_ok(),
+        )
+    })
+}
+#[cfg(test)]
+mod range_tests {
+    use super::*;
+    fn input(records: &[(u32, u32, &[u8])]) {
+        let mut bytes = Vec::new();
+        for &(r, c, text) in records {
+            for n in [r, c, text.len() as u32] {
+                bytes.extend_from_slice(&n.to_le_bytes());
+            }
+            bytes.extend_from_slice(text);
+        }
+        cw_input(bytes.len());
+        STATE.with_borrow_mut(|s| s.input = bytes);
+    }
+    fn get(r: u32, c: u32, raw: u32) -> String {
+        cw_get(r, c, raw);
+        STATE.with_borrow(|s| String::from_utf8(s.output.clone()).unwrap())
+    }
+    #[test]
+    fn range_transactions_and_corrupt_buffers() {
+        cw_clear();
+        input(&[(0, 0, b"3"), (0, 1, b"=A1+$A$1")]);
+        assert_eq!(cw_set_many(), 1);
+        assert_eq!(get(0, 1, 0), "6");
+        assert_eq!(cw_copy_range(0, 0, 0, 1, 1, 0), 1);
+        assert_eq!(get(1, 1, 1), "=A2+$A$1");
+        assert_eq!(get(1, 1, 0), "6");
+        assert_eq!(cw_undo(), 1);
+        assert_eq!(get(1, 1, 1), "");
+        assert_eq!(cw_redo(), 1);
+        for records in [
+            vec![(0, 0, b"99".as_slice()), (0, 1, b"\xff".as_slice())],
+            vec![(0, 0, b"99"), (u32::MAX, 0, b"bad")],
+        ] {
+            input(&records);
+            assert_eq!(cw_set_many(), 0);
+            assert_eq!(get(0, 0, 1), "3");
+        }
+        input(&[(0, 0, b"long")]);
+        STATE.with_borrow_mut(|s| {
+            s.input.pop();
+        });
+        assert_eq!(cw_set_many(), 0);
+        cw_input(11);
+        assert_eq!(cw_set_many(), 0);
+        assert!(decode_edits(&vec![0; 12 * (cellweave_core::MAX_BOOK_CELLS + 1)]).is_none());
+        input(&[]);
+        assert_eq!(cw_set_many(), 1);
+        input(&[(0, 0, &vec![b'x'; 16385])]);
+        assert_eq!(cw_set_many(), 0);
+        assert_eq!(cw_copy_range(0, 0, u32::MAX, 0, 0, 0), 0);
+        assert_eq!(cw_copy_range(0, 0, 1, 1, 1048575, 16383), 0);
+    }
+}
