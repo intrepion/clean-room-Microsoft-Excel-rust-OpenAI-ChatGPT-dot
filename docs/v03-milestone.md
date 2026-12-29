@@ -135,3 +135,33 @@ moves rejected. Core/codec tests and coverage passed (3196/3269 lines,
 880/950 branches). Browser chart UI and WASM data API **not yet implemented**.
 Next implement chart list/editor and accessible SVG rendering with live updates,
 then independent XLSX interchange and sample budget/sales dashboard. No release.
+
+## Checkpoint (Dec 28, 7:03 PM PST)
+
+Five accessible live chart types are now rendered/editable/undoable in the
+browser (column, bar, line, pie, scatter). Added original household budget and
+sales dashboard examples with cross-sheet formulas, charts, validation,
+formatting and live recalculation. Browser cases for all five types, offline
+persistence and both examples passed.
+
+The first XLSX interchange slice now supports ordinary multi-sheet workbooks,
+raw formulas, numbers, booleans, shared/inline rich text, literal strings,
+and atomic import failure. Bounded ZIP/XML parsing rejects unsafe package
+paths, external relationships, macros, entities and excessive expanded sizes.
+The browser uses the same Rust codec; exported XLSX was independently opened
+by LibreOffice Calc (recalculated total 131), and a LibreOffice-created XLSX
+was read back (total 131). Targeted real browser XLSX/ chart/ example tests 3/3.
+**Presentation-rich XLSX is not finished**: styles, widths, merged cells,
+freeze/filter/validation/conditional formatting and chart OOXML still need
+implementation; unsupported presentation is rejected instead of lost.
+ZIP 9.10.1 carried unconditional WASM JS glue imports, incompatible with
+the raw browser ABI. Pinned 9.0.5, the latest compatible version before that
+dependency change; local advisory DB shows all zip advisories patched at
+9.0.5, cargo audit found no vulnerabilities (existing ttf-parser warning only),
+and built WASM imports are empty. quick-xml 0.43.0, no default features.
+New XLSX crate coverage first measurement 570/610 lines (93.44%), 118/168
+branches (70.24%); initial floors 93/70 added without lowering existing floors.
+Raise XLSX branch coverage substantially with presentation and malicious/
+corrupted fixture tests before opening PR; target >=85% branches, >=95% lines.
+Next: XLSX presentation interoperability and fuller independent fixtures,
+then desktop parity/review, complete all exact-head CI. No new release.

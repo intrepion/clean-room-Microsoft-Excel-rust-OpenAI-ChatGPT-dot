@@ -11,3 +11,4 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 cellweave-core = { path = "../cellweave-core" }
 cellweave-workbook = { path = "../cellweave-workbook" }
+cellweave-xlsx = { path = "../cellweave-xlsx" }

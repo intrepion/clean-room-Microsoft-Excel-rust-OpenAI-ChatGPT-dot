@@ -18,5 +18,9 @@
   "cellweave-desktop": {
     "lines": 98.2,
     "branches": 100
+  },
+  "cellweave-xlsx": {
+    "lines": 93,
+    "branches": 70
   }
 }

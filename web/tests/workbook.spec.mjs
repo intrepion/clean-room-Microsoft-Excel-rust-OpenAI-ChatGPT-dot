@@ -371,3 +371,12 @@ test('household budget and sales dashboard examples are complete interactive wor
  page.once('dialog',d=>d.accept());await page.getByRole('button',{name:'Sales dashboard',exact:true}).click();await expect(cell(page,0,0)).toHaveText('Quarterly sales dashboard');await expect(page.locator('.chart-card')).toHaveCount(2);
  await expect(cell(page,3,1)).toHaveText('$1350.00');await page.getByRole('button',{name:'Orders',exact:true}).click();await edit(page,1,2,'20');await page.getByRole('button',{name:'Dashboard',exact:true}).click();await expect(cell(page,3,1)).toHaveText('$1386.00');
 });
+
+test('plain XLSX export and reimport preserve cross-sheet formulas and reject bad files',async({page})=>{
+ await ready(page);await edit(page,0,0,'7');await page.getByLabel('Worksheet name').fill('Data');await page.getByRole('button',{name:'Add sheet'}).click();await edit(page,0,0,'=Sheet1!A1*3');await edit(page,1,0,"'=literal");
+ const pending=page.waitForEvent('download');await page.getByRole('button',{name:'Download XLSX'}).click();const dl=await pending;const path=await dl.path();
+ const {readFile}=await import('node:fs/promises');expect((await readFile(path)).subarray(0,2).toString()).toBe('PK');
+ page.on('dialog',d=>d.accept());await page.getByRole('button',{name:'New',exact:true}).click();await page.locator('#xlsx-import').setInputFiles(path);
+ await expect(page.locator('#result')).toContainText('Imported');await page.getByRole('button',{name:'Data',exact:true}).click();await expect(cell(page,0,0)).toHaveText('21');await expect(cell(page,1,0)).toHaveText('=literal');
+ await page.locator('#xlsx-import').setInputFiles({name:'bad.xlsx',mimeType:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',buffer:Buffer.from('bad')});await expect(page.locator('#result')).toContainText('Invalid XLSX package');await expect(cell(page,0,0)).toHaveText('21');
+});

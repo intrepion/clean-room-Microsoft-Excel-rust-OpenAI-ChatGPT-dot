@@ -12,7 +12,7 @@ const base = import.meta.env.BASE_URL;
   <button id="save" type="button" disabled>Save locally</button><button id="export" type="button" disabled>Download workbook</button>
   <label class="file" for="import">Open workbook<input type="file" id="import" accept=".json,application/json" disabled></label>
   <label class="file" for="csv-import">Import CSV<input type="file" id="csv-import" accept=".csv,text/csv" disabled></label>
-  <button id="csv-export" type="button" disabled>Export CSV values</button>
+  <button id="csv-export" type="button" disabled>Export CSV values</button><label class="file" for="xlsx-import">Open XLSX<input type="file" id="xlsx-import" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" disabled></label><button id="xlsx-export" disabled>Download XLSX</button>
 </section>
 <section class="formula-row" aria-label="Formula bar">
   <label>Go to cell <input id="address" value="A1" maxlength="10" disabled></label><button id="go" disabled>Go</button>
@@ -86,6 +86,7 @@ type Engine={
   cw_filter:(r1:number,c1:number,r2:number,c2:number,key:number,add:number)=>number;cw_hidden_rows:()=>number;cw_filter_active:()=>number;cw_freeze:(rows:number,cols:number)=>number;cw_frozen:()=>number;cw_merges:()=>number;cw_merge:(r1:number,c1:number,r2:number,c2:number,merge:number)=>number;cw_transfer:(from:number,r1:number,c1:number,r2:number,c2:number,r:number,c:number,cut:number)=>number;
   cw_style:(r:number,c:number)=>number;cw_display_style:(r:number,c:number)=>number;cw_condition:(r1:number,c1:number,r2:number,c2:number,op:number,threshold:number,bg:number)=>number;cw_conditions_clear:(r1:number,c1:number,r2:number,c2:number)=>number;cw_format_range:(r1:number,c1:number,r2:number,c2:number,field:number,value:number)=>number;cw_column_widths:()=>number;cw_row_heights:()=>number;cw_resize_column:(c:number,width:number)=>number;
   cw_chart_count:()=>number;cw_chart_edit:(index:number,r1:number,c1:number,r2:number,c2:number,kind:number)=>number;cw_chart_remove:(index:number)=>number;cw_chart_snapshot:(index:number)=>number;
+  cw_xlsx_import:()=>number;cw_xlsx_export:()=>number;cw_xlsx_error:()=>number;
   cw_undo:()=>number;cw_redo:()=>number;cw_can_undo:()=>number;cw_can_redo:()=>number;cw_book_import:()=>number;cw_book_export:()=>number;
 };
 const byId=<T extends HTMLElement=HTMLElement>(id:string)=>document.getElementById(id) as T;
@@ -213,7 +214,8 @@ function parseAddress(text:string):[number,number]{
   let r=Number(m[2]);if(r<1||r>MAX_ROWS||c<1||c>MAX_COLS)throw Error('Address outside worksheet.');
   return [r-1,c-1];
 }
-function input(text:string){const bytes=encoder.encode(text);if(bytes.length>JSON_MAX)throw Error('File too large.');const ptr=engine.cw_input(bytes.length);if(!ptr)throw Error('Engine input buffer unavailable.');new Uint8Array(engine.memory.buffer,ptr,bytes.length).set(bytes);}
+function input(text:string){inputBytes(encoder.encode(text));}
+function inputBytes(bytes:Uint8Array){if(bytes.length>JSON_MAX)throw Error('File too large.');const ptr=engine.cw_input(bytes.length);if(!ptr)throw Error('Engine input buffer unavailable.');new Uint8Array(engine.memory.buffer,ptr,bytes.length).set(bytes);}
 function output(ptr:number){return new Uint8Array(engine.memory.buffer,ptr,engine.cw_output_len());}
 function cell(r:number,c:number,raw=false){return decoder.decode(output(engine.cw_get(r,c,Number(raw))));}
 function set(r:number,c:number,v:string){input(v);if(!engine.cw_set(r,c))throw Error('Cell input is invalid, too long, or rejected by validation.');dirty=true;updateHistory();}
@@ -406,7 +408,7 @@ function renderValues(){if(engine.cw_filter_active()){render();return;}for(const
 function apply(){try{set(row,col,formula.value);renderValues();select(row,col,true);report('Updated '+label(row,col));}catch(e){report(String(e));}}
 function goto(){try{select(...parseAddress(address.value),true);}catch(e){report(String(e));}}
 function save(){try{const data=workbook();if(JSON.parse(data).version===3){localStorage.setItem(styledStorage,data);}else{localStorage.setItem(storage,data);localStorage.removeItem(styledStorage);}dirty=false;report('Workbook saved locally.');}catch(e){report('Could not save locally: '+String(e));}}
-function download(name:string,content:string,type:string){const url=URL.createObjectURL(new Blob([content],{type}));const a=document.createElement('a');a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}
+function download(name:string,content:string|Uint8Array,type:string){const url=URL.createObjectURL(new Blob([typeof content==='string'?content:new Uint8Array(content)],{type}));const a=document.createElement('a');a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}
 function replaceAllowed(){return !dirty||confirm('Replace the current unsaved workbook?');}
 function sample(){if(!replaceAllowed())return;engine.cw_clear();copied=null;for(const [r,c,v] of [
   [0,0,'Item'],[0,1,'Units'],[0,2,'Rate'],[0,3,'Subtotal'],
@@ -522,6 +524,11 @@ function wire(){
   for(const [id,axis,insert] of [['insert-row',0,1],['delete-row',0,0],['insert-col',1,1],['delete-col',1,0]] as const)byId(id).addEventListener('click',()=>{try{const index=axis===0?selectedRange().top:selectedRange().left;if(!engine.cw_edit_axis(axis,index,insert))throw Error('Worksheet edit exceeds a workbook limit.');copied=null;dirty=true;render();select(row,col,true);updateHistory();report((insert?'Inserted ':'Deleted ')+(axis===0?'row '+(index+1):'column '+column(index)));}catch(err){report(String(err));}});
   byId('fill-down').addEventListener('click',()=>fillButton('row'));byId('fill-right').addEventListener('click',()=>fillButton('col'));
   byId('undo').addEventListener('click',()=>history(false));byId('redo').addEventListener('click',()=>history(true));
+  const xlsxInput=byId<HTMLInputElement>('xlsx-import');
+  xlsxInput.addEventListener('change',async()=>{const file=xlsxInput.files?.[0];xlsxInput.value='';if(!file||!replaceAllowed())return;
+    try{if(file.size>JSON_MAX)throw Error('XLSX file exceeds import limit.');inputBytes(new Uint8Array(await file.arrayBuffer()));if(!engine.cw_xlsx_import())throw Error(decoder.decode(output(engine.cw_xlsx_error())));copied=null;dirty=true;render();select(0,0);updateSheetTools();report('Imported '+file.name);}catch(err){report(String(err));}
+  });
+  byId('xlsx-export').addEventListener('click',()=>{try{const ptr=engine.cw_xlsx_export();if(!ptr)throw Error(decoder.decode(output(engine.cw_xlsx_error())));download('workbook.xlsx',output(ptr).slice(),'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');report('XLSX exported.');}catch(err){report(String(err));}});
   byId('csv-export').addEventListener('click',()=>{const ptr=engine.cw_csv_export();if(!ptr){report('CSV exceeds export limits.');return;}download('worksheet.csv',decoder.decode(output(ptr)),'text/csv');});
   for(const [id,isCsv] of [['import',false],['csv-import',true]] as const){
     const fileInput=byId<HTMLInputElement>(id);
