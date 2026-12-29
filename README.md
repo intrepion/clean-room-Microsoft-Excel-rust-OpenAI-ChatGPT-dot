@@ -6,7 +6,7 @@ An original, clean-room spreadsheet application inspired by the general capabili
 
 ## Current spreadsheet features
 
-- Offline-capable, keyboard-accessible browser worksheets with sparse addressing (A1 through XFD1048576), direct edits and a formula bar.
+- Offline-capable, keyboard-accessible browser worksheets with sparse addressing (A1 through XFD1048576), direct edits and a formula bar. The browser grid renders only the visible rows and columns; scroll normally or jump directly to an address without allocating the entire sheet.
 - Shared Rust formula engine: numbers, text, booleans, arithmetic, parentheses, references, SUM, AVERAGE, COUNT, MIN and MAX. Errors and circular references are represented as cell values.
 - Local save, portable formula-preserving workbook download, CSV import and values-only export, example spreadsheet.
 - Multiple named worksheets with stable identities, add/rename/reorder/delete, cross-sheet references and ranges, bounded undo/redo, and dependency-indexed incremental calculation in the browser and desktop.
