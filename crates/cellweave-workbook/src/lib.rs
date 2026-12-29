@@ -1668,3 +1668,29 @@ mod rich_codec_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod professional_example_tests {
+    use super::*;
+    use cellweave_core::Value;
+    #[test]
+    fn original_harborlight_example_calculates_and_saves() {
+        let source = include_str!("../../../web/public/examples/harborlight-planner.json");
+        let mut b = decode_workbook(source).unwrap();
+        let a = |s: &str| Address::parse(s).unwrap();
+        assert_eq!(b.value(1, a("B4")), Value::Number(173100.));
+        for address in ["B3", "B5", "B6", "B7", "B8", "B9", "B10"] {
+            assert!(
+                matches!(b.value(1, a(address)), Value::Number(_)),
+                "{address}"
+            );
+        }
+        let before = b.value(1, a("B7"));
+        b.set(4, a("B3"), "0.08").unwrap();
+        assert_ne!(b.value(1, a("B7")), before);
+        assert!(b.set(4, a("B3"), "1").is_err());
+        let json = encode_workbook(&b).unwrap();
+        let z = decode_workbook(&json).unwrap();
+        assert_eq!(z.value(1, a("B7")), b.value(1, a("B7")));
+    }
+}

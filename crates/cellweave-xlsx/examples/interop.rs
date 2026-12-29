@@ -27,9 +27,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             std::fs::write(path, encode_xlsx(&book)?)?;
         }
-        (Some(kind @ ("rich" | "sales")), Some(path)) => {
+        (Some(kind @ ("rich" | "sales" | "planner")), Some(path)) => {
             let json = if kind == "rich" {
                 include_str!("../../../web/src/examples/household-budget.json")
+            } else if kind == "planner" {
+                include_str!("../../../web/public/examples/harborlight-planner.json")
             } else {
                 include_str!("../../../web/src/examples/sales-dashboard.json")
             };
@@ -51,7 +53,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
         }
-        _ => return Err("usage: interop export|rich|sales|inspect FILE".into()),
+        _ => return Err("usage: interop export|rich|sales|planner|inspect FILE".into()),
     }
     Ok(())
 }

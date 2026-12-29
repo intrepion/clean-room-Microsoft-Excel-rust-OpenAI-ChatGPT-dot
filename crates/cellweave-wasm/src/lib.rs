@@ -2447,3 +2447,71 @@ mod rich_conditions_abi {
         STATE.with_borrow(|s| assert_eq!(s.output, [0x33, 0x22, 0x11, 0, 244, 1, 0, 0]));
     }
 }
+
+/// Named table operations: 0/1 sort ascending/descending, 2 filter, 3 clear.
+#[unsafe(no_mangle)]
+pub extern "C" fn cw_table_workflow(mode: u32, key: u32, operator: u32) -> u32 {
+    STATE.with_borrow_mut(|s| {
+        let Ok(input) = std::str::from_utf8(&s.input) else {
+            return 0;
+        };
+        let Some((name, query)) = input.split_once('\0') else {
+            return 0;
+        };
+        let result = match mode {
+            0 | 1 => s.book.sort_table(name, key, mode == 1),
+            2 => {
+                let Ok(op) = u8::try_from(operator) else {
+                    return 0;
+                };
+                s.book.filter_table(name, Some((key, op, query.to_owned())))
+            }
+            3 => s.book.filter_table(name, None),
+            _ => return 0,
+        };
+        u32::from(result.is_ok())
+    })
+}
+#[cfg(test)]
+mod table_workflow_abi {
+    use super::*;
+    fn input(v: &[u8]) {
+        cw_input(v.len());
+        STATE.with_borrow_mut(|s| s.input.copy_from_slice(v));
+    }
+    #[test]
+    fn named_table_workflow() {
+        cw_clear();
+        input(&[255]);
+        assert_eq!(cw_table_workflow(0, 0, 0), 0);
+        input(b"Orders");
+        assert_eq!(cw_table_workflow(0, 0, 0), 0);
+        input(b"Region");
+        cw_set(0, 0);
+        input(b"Amount");
+        cw_set(0, 1);
+        input(b"West");
+        cw_set(1, 0);
+        input(b"30");
+        cw_set(1, 1);
+        input(b"East");
+        cw_set(2, 0);
+        input(b"10");
+        cw_set(2, 1);
+        input(b"Orders");
+        assert_eq!(cw_define_table(0, 0, 2, 1), 1);
+        input(b"Orders\0");
+        assert_eq!(cw_table_workflow(4, 0, 0), 0);
+        assert_eq!(cw_table_workflow(0, 1, 0), 1);
+        assert_eq!(cw_table_workflow(1, 1, 0), 1);
+        input(b"Orders\0West");
+        assert_eq!(cw_table_workflow(2, 0, u32::MAX), 0);
+        assert_eq!(cw_table_workflow(2, 0, 0), 1);
+        cw_hidden_rows();
+        assert_eq!(cw_output_len(), 4);
+        input(b"Orders\0");
+        assert_eq!(cw_table_workflow(3, 0, 0), 1);
+        cw_hidden_rows();
+        assert_eq!(cw_output_len(), 0);
+    }
+}

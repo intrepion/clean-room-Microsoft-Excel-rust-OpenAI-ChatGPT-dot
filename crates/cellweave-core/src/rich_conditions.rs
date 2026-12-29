@@ -43,7 +43,7 @@ impl RichCondition {
             text,
             min_bits: min.to_bits(),
             max_bits: max.to_bits(),
-            low,
+            low: if kind == 2 { low } else { 0 },
             high,
         })
     }

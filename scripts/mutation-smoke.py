@@ -19,6 +19,11 @@ mutants=[
  ('pivot.rs','pivot_sum','self.sum += n;','self.sum -= n;'),
  ('printing.rs','manual_page_break','breaks.binary_search(&i).is_ok()','breaks.binary_search(&i).is_err()'),
  ('lib.rs','wrong_worksheet','let sheet = self.ctx.source.resolve(&name).ok_or(CellError::Ref)?;','let sheet = default;'),
+ ('finance.rs','npv_period','period += 1.;','period += 2.;'),
+ ('axis_layout.rs','collapse_inversion','groups[i].collapsed = collapsed;','groups[i].collapsed = !collapsed;'),
+ ('rich_conditions.rs','scale_reversal','let ratio = self.fraction(*n);','let ratio = 1. - self.fraction(*n);'),
+ ('presentation.rs','numeric_minimum','n.is_finite() && n >= min && n <= max','n.is_finite() && n <= min && n <= max'),
+ ('workbook.rs','sort_table_header','Address::new(table.range.first().row() + 1, table.range.first().col())','Address::new(table.range.first().row(), table.range.first().col())'),
 ]
 out=root/'target/mutation'
 out.mkdir(parents=True,exist_ok=True)

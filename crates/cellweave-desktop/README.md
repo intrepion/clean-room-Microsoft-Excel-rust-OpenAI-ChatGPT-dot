@@ -64,3 +64,15 @@ left, right, top, bottom), and `print-break-row` / `print-break-col` to toggle a
 the first selected row/column. `print-plan` reports the planned page count; `print-reset` restores
 automatic defaults. Preview/PDF printing is available in the browser client; save or export the
 workbook to open it there.
+
+Professional worksheet controls: `height 64`, `auto-height`, `hide-rows`,
+`show-rows`, `hide-cols`, `show-cols`, `group-rows`, `collapse-rows`,
+`ungroup-rows` and equivalent column commands. Numeric validations:
+`validate-number whole 0 100`, `validate-number decimal 0.5 9.25`, or
+`validate-number date 45292 45657`. Conditional formatting:
+`contains ff0000 | Overdue`, `duplicates ffdd00`,
+`scale 0 100 000000 ffffff`, `bar 0 100 008866`.
+
+Use `table-sort Orders | B asc`, `table-filter Orders | A eq West`,
+or `table-unfilter Orders` to operate on a named table without selecting its
+range; headers and totals are preserved.

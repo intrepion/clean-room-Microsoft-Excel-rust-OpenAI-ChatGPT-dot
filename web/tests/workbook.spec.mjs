@@ -643,3 +643,25 @@ test('conditional color scales, duplicate highlights and data bars update on rec
  await edit(page,1,1,'North');await expect(cell(page,0,1)).not.toHaveCSS('background-color','rgb(255, 0, 0)');
  await page.getByRole('button',{name:'Save locally'}).click();await page.reload();await ready(page);await expect(cell(page,0,0)).toHaveCSS('background-image',/25%/);
 });
+
+test('table manager header picker sorts records and filters appended rows without moving totals',async({page})=>{
+ await ready(page);for(const [r,c,v] of [[0,0,'Region'],[0,1,'Amount'],[1,0,'West'],[1,1,'30'],[2,0,'East'],[2,1,'10'],[3,0,'West'],[3,1,'20']])await edit(page,r,c,v);
+ await page.getByLabel('Go to cell').fill('A1:B4');await page.getByRole('button',{name:'Go',exact:true}).click();await ribbon(page,'Data');await page.getByRole('button',{name:'Tables',exact:true}).click();const manager=page.getByRole('dialog',{name:'Structured tables'});await manager.getByLabel('Table name').fill('Orders');await manager.getByRole('button',{name:'Create table'}).click();await manager.getByRole('button',{name:'Totals row Orders'}).click();
+ await manager.getByRole('button',{name:'Sort and filter Orders'}).click();const data=page.getByRole('dialog',{name:'Table sort and filter'});
+ await data.getByLabel('Table column').selectOption({label:'B · Amount'});await data.getByRole('button',{name:'Sort ascending'}).click();await expect(cell(page,1,1)).toHaveText('10');await expect(cell(page,4,1)).toHaveText('60');
+ await data.getByLabel('Table column').selectOption({label:'A · Region'});await data.getByLabel('Table filter value').fill('West');await data.getByRole('button',{name:'Apply table filter'}).click();await expect(cell(page,1,1)).toHaveCount(0);await data.getByRole('button',{name:'Close',exact:true}).click();
+ await ribbon(page,'Data');await page.getByRole('button',{name:'Tables',exact:true}).click();await manager.getByRole('button',{name:'Add row Orders'}).click();await manager.getByRole('button',{name:'Sort and filter Orders'}).click();await data.getByRole('button',{name:'Clear table filter'}).click();await data.getByRole('button',{name:'Close',exact:true}).click();
+ await edit(page,4,0,'East');await edit(page,4,1,'70');await expect(cell(page,5,1)).toHaveText('130');
+ await ribbon(page,'Data');await page.getByRole('button',{name:'Tables',exact:true}).click();await manager.getByRole('button',{name:'Sort and filter Orders'}).click();await data.getByLabel('Table filter value').fill('West');await data.getByRole('button',{name:'Apply table filter'}).click();await expect(cell(page,4,0)).toHaveCount(0);await expect(cell(page,5,1)).toHaveText('130');
+});
+
+test('Harborlight planner offline example links cash, validated assumptions and inventory',async({page,context})=>{
+ await ready(page);await expect(page.locator('.sub')).toContainText('v0.5');await ribbon(page,'File');await page.getByRole('button',{name:'Operations planner'}).click();
+ await expect(cell(page,3,1)).toHaveText('$173100.00');await expect(cell(page,7,1)).toHaveText('$7523.00');await expect(cell(page,8,1)).toHaveText('18');
+ const payment=await cell(page,6,1).textContent();await page.getByRole('button',{name:'Assumptions',exact:true}).click();await edit(page,2,1,'1');await expect(page.locator('#result')).toContainText('rejected by validation');await edit(page,2,1,'0.08');
+ await page.getByRole('button',{name:'Overview',exact:true}).click();await expect(cell(page,6,1)).not.toHaveText(payment);
+ await page.getByRole('button',{name:'Inventory',exact:true}).click();await expect(cell(page,1,7)).toHaveText('$157.50');await expect(cell(page,1,10)).toHaveCount(0);await page.getByRole('button',{name:'Save locally'}).click();
+ await expect(page.locator('#runtime')).toHaveText('Offline ready',{timeout:20000});await context.setOffline(true);await page.reload();await ready(page);
+ await page.getByRole('button',{name:'Overview',exact:true}).click();await expect(cell(page,3,1)).toHaveText('$173100.00');await expect(cell(page,6,1)).not.toHaveText(payment);
+ await ribbon(page,'File');const [dl]=await Promise.all([page.waitForEvent('download'),page.getByRole('button',{name:'Download XLSX',exact:true}).click()]);await page.locator('#xlsx-import').setInputFiles(await dl.path());await expect(cell(page,3,1)).toHaveText('$173100.00');
+});

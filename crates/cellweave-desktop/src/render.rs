@@ -428,6 +428,20 @@ impl Draw<'_> {
                     (ch - 1.).max(0.),
                     background,
                 );
+                if let Some((color, extent)) = e.book.data_bar(e.active, p.address()) {
+                    let mix = |shift: u32| {
+                        ((((color >> shift) & 255) * 47 + ((background >> shift) & 255) * 53) / 100)
+                            << shift
+                    };
+                    let tinted = mix(16) | mix(8) | mix(0);
+                    self.rect(
+                        x + 1.,
+                        y + 1.,
+                        (cw - 2.).max(0.) * f32::from(extent) / 1000.,
+                        (ch - 2.).max(0.),
+                        tinted,
+                    );
+                }
                 let value = e.cached_value(p);
                 let v = style.display(value);
                 let size = (size as f32).min((ch - 6.).max(8.));

@@ -5,7 +5,7 @@ const base = import.meta.env.BASE_URL;
 <html lang="en">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="description" content="An original offline-first spreadsheet workspace."><meta name="theme-color" content="#163842"><link rel="manifest" href={`${base.replace(/\/$/,'')}/manifest.webmanifest`}><link rel="apple-touch-icon" href={`${base.replace(/\/$/,'')}/icons/cellweave-192.png`}><title>Cellweave | Spreadsheet</title></head>
 <body data-base={base}>
-<header class="top"><div class="mark" aria-hidden="true">▦</div><div><strong>Cellweave</strong><span class="sub">Workbook workspace · v0.4</span></div><span id="runtime" role="status">Loading calculation engine…</span></header>
+<header class="top"><div class="mark" aria-hidden="true">▦</div><div><strong>Cellweave</strong><span class="sub">Workbook workspace · v0.5</span></div><span id="runtime" role="status">Loading calculation engine…</span></header>
 <main>
 <div class="ribbon-header">
   <div id="ribbon-tabs" class="ribbon-tabs" role="tablist" aria-label="Worksheet ribbon">
@@ -20,7 +20,7 @@ const base = import.meta.env.BASE_URL;
   </div>
 </div>
 <section id="ribbon-file" class="toolbar ribbon-panel" role="tabpanel" aria-labelledby="ribbon-file-tab">
-  <button id="new" type="button" disabled>New</button><button id="sample" type="button" disabled>Example</button><button id="budget-example" type="button" disabled>Household budget</button><button id="sales-example" type="button" disabled>Sales dashboard</button><button id="analytics-example" type="button" disabled>Business analytics (2,400 orders)</button>
+  <button id="new" type="button" disabled>New</button><button id="sample" type="button" disabled>Example</button><button id="budget-example" type="button" disabled>Household budget</button><button id="sales-example" type="button" disabled>Sales dashboard</button><button id="analytics-example" type="button" disabled>Business analytics (2,400 orders)</button><button id="planner-example" type="button" disabled>Operations planner</button>
   <button id="page-setup" type="button" disabled>Page layout / print</button><button id="export" type="button" disabled>Download workbook</button>
   <label class="file" for="import">Open workbook<input type="file" id="import" accept=".json,application/json" disabled></label>
   <label class="file" for="csv-import">Import CSV<input type="file" id="csv-import" accept=".csv,text/csv" disabled></label>
@@ -102,6 +102,14 @@ const base = import.meta.env.BASE_URL;
     <span id="table-range"></span><button id="table-add" type="button">Create table</button></div>
   <p id="table-status" role="status"></p>
   <div class="name-list"><table><thead><tr><th>Table</th><th>Range</th><th>Actions</th></tr></thead><tbody id="table-list"></tbody></table></div>
+  <form method="dialog"><button>Close</button></form>
+</dialog>
+<dialog id="table-data-dialog" aria-labelledby="table-data-title"><h2 id="table-data-title">Table sort and filter</h2><p id="table-data-range"></p>
+  <div class="print-form"><label>Table column <select id="table-key"></select></label>
+  <button id="table-sort-asc" type="button">Sort ascending</button><button id="table-sort-desc" type="button">Sort descending</button>
+  <label>Condition <select id="table-op"><option value="0">Equals</option><option value="1">Greater than</option><option value="2">At least</option><option value="3">Less than</option><option value="4">At most</option><option value="5">Not equal</option></select></label>
+  <label>Table filter value <input id="table-query" maxlength="16384"></label><button id="table-filter" type="button">Apply table filter</button><button id="table-unfilter" type="button">Clear table filter</button></div>
+  <p id="table-data-status" role="status"></p><small>Sorting leaves header and totals untouched. One active filter per worksheet; appended table rows join the filter automatically.</small>
   <form method="dialog"><button>Close</button></form>
 </dialog>
 <dialog id="data-dialog" aria-labelledby="data-title">
@@ -222,7 +230,7 @@ type Engine={
   cw_edit_axis:(axis:number,index:number,insert:number)=>number;
   cw_spill_shapes:()=>number;
   cw_pivot_define:()=>number;cw_pivots:()=>number;cw_pivot_snapshot:()=>number;cw_pivot_action:(mode:number,r:number,c:number)=>number;
-  cw_define_table:(r1:number,c1:number,r2:number,c2:number)=>number;cw_table_edit:(mode:number)=>number;cw_tables:()=>number;
+  cw_define_table:(r1:number,c1:number,r2:number,c2:number)=>number;cw_table_edit:(mode:number)=>number;cw_tables:()=>number;cw_table_workflow:(mode:number,key:number,operator:number)=>number;
   cw_define_name:(r1:number,c1:number,r2:number,c2:number,scope:number)=>number;cw_remove_name:(scope:number)=>number;cw_names:()=>number;
   cw_format_ranges:(field:number,value:number)=>number;cw_styles_only:()=>number;cw_value_kind:(r:number,c:number)=>number;
   cw_print_settings:()=>number;cw_print_configure:(mode:number)=>number;cw_print_plan:()=>number;
@@ -800,6 +808,17 @@ function updateNameManager(){
     actions.append(go,remove);tr.append(actions);return tr;
   }));
 }
+let activeTable='';
+function showTableData(name:string,sheet:number,first:string,last:string){
+  const [r,c]=parseAddress(first),[r2,c2]=parseAddress(last);
+  if(!engine.cw_sheet_select(sheet))return;
+  activeTable=name;byId<HTMLDialogElement>('tables-dialog').close();render();select(r,c);updateSheetTools();
+  byId('table-data-range').textContent=name+' · '+first+':'+last;
+  const keys=byId<HTMLSelectElement>('table-key');
+  keys.replaceChildren(...Array.from({length:c2-c+1},(_,i)=>new Option(column(c+i)+' · '+cell(r,c+i,true),String(c+i))));
+  byId('table-data-status').textContent='';byId<HTMLInputElement>('table-query').value='';byId<HTMLSelectElement>('table-op').value='0';
+  byId<HTMLDialogElement>('table-data-dialog').showModal();
+}
 function updateTableManager(){
   const names=sheetNames(),sheetLabel=(id:number)=>names.find(s=>s.id===id)?.name??'Missing worksheet';
   byId('table-range').textContent=sheetLabel(engine.cw_sheet_active())+'!'+rangeText(selectedRange());
@@ -814,6 +833,8 @@ function updateTableManager(){
     go.type='button';go.textContent='Go to';go.setAttribute('aria-label','Go to '+name);
     go.addEventListener('click',()=>{const [r,c]=parseAddress(first),[r2,c2]=parseAddress(last);if(engine.cw_sheet_select(sheet)){byId<HTMLDialogElement>('tables-dialog').close();render();select(r,c);select(r2,c2,true,true);updateSheetTools();report('Selected '+name);}});
     actions.append(go);
+    const workflow=document.createElement('button');workflow.type='button';workflow.textContent='Sort / filter';workflow.setAttribute('aria-label','Sort and filter '+name);
+    workflow.addEventListener('click',()=>showTableData(name,sheet,first,last));actions.append(workflow);
     for(const [mode,label] of [[3,'Add row'],[hasTotals?2:1,hasTotals?'Remove totals':'Totals row'],[0,'Convert to range']] as [number,string][]){
       const button=document.createElement('button');button.type='button';button.textContent=label;button.setAttribute('aria-label',label+' '+name);
       button.addEventListener('click',()=>{input(name);if(engine.cw_table_edit(mode)){dirty=true;render();updateHistory();updateTableManager();byId('table-status').textContent='Updated '+name+'.';}else byId('table-status').textContent='Table update refused: check occupied cells, modified totals or worksheet limits.';});
@@ -879,6 +900,9 @@ function wirePivots(){
 }
 function wire(){
   wirePivots();
+  for(const [id,mode] of [['sort-asc',0],['sort-desc',1],['filter',2],['unfilter',3]] as const)byId('table-'+id).addEventListener('click',()=>{
+    try{input(activeTable+'\0'+byId<HTMLInputElement>('table-query').value);if(!engine.cw_table_workflow(mode,Number(byId<HTMLSelectElement>('table-key').value),Number(byId<HTMLSelectElement>('table-op').value)))throw Error('Table operation refused. Check the key, filter value, active filter or worksheet limits.');dirty=true;render();updateHistory();byId('table-data-status').textContent=mode<=1?'Table sorted.':mode===2?'Table filter applied.':'Table filter cleared.';}catch(err){byId('table-data-status').textContent=String(err);}
+  });
   byId('table-manager').addEventListener('click',()=>{updateTableManager();byId('table-status').textContent='';byId<HTMLDialogElement>('tables-dialog').showModal();});
   byId('table-add').addEventListener('click',()=>{try{
     const r=singleRange(),name=byId<HTMLInputElement>('table-input').value.trim();input(name);
@@ -1040,6 +1064,7 @@ function wire(){
       restore(await response.text());dirty=true;render();select(0,0);updateSheetTools();byId<HTMLDetailsElement>('pivot-workspace').open=true;report('Northstar business analytics loaded. Change the region on Dashboard.');}
     catch(err){report(String(err));}
   });
+  byId('planner-example').addEventListener('click',async()=>{if(!replaceAllowed())return;try{const response=await fetch(document.body.dataset.base!.replace(/\/?$/,'/')+'examples/harborlight-planner.json');if(!response.ok)throw Error('Could not load planner.');restore(await response.text());dirty=true;render();select(0,0);updateSheetTools();report('Harborlight planner loaded. Change the green inputs on Assumptions.');}catch(err){report(String(err));}});
   byId('save').addEventListener('click',save);
   byId('export').addEventListener('click',()=>{try{download('workbook.cellweave.json',workbook(),'application/json');}catch(e){report(String(e));}});
   byId('sheet-add').addEventListener('click',()=>sheetChange(()=>{input(sheetName.value);return engine.cw_sheet_add();},'Added worksheet.'));

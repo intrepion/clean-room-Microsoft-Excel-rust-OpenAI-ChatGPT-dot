@@ -78,6 +78,13 @@ pub(super) fn write_styles(book: &Workbook) -> Result<Styles> {
             let n = colors.len();
             colors.entry(color).or_insert(n);
         }
+        for rule in sheet.rich_conditions() {
+            let (kind, _, _, _, _, high) = rule.parts();
+            if kind < 2 {
+                let n = colors.len();
+                colors.entry(high).or_insert(n);
+            }
+        }
     }
     if !colors.is_empty() {
         let mut ordered = vec![0; colors.len()];
