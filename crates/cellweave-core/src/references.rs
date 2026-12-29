@@ -413,3 +413,248 @@ mod structural_tests {
         );
     }
 }
+
+/// Normalized inclusive worksheet rectangle; never allocates its cells.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CellRange {
+    first: Address,
+    last: Address,
+}
+impl CellRange {
+    pub fn new(a: Address, b: Address) -> Self {
+        Self {
+            first: Address {
+                row: a.row.min(b.row),
+                col: a.col.min(b.col),
+            },
+            last: Address {
+                row: a.row.max(b.row),
+                col: a.col.max(b.col),
+            },
+        }
+    }
+    pub fn first(self) -> Address {
+        self.first
+    }
+    pub fn last(self) -> Address {
+        self.last
+    }
+    pub fn area(self) -> u64 {
+        u64::from(self.last.row - self.first.row + 1)
+            * u64::from(self.last.col - self.first.col + 1)
+    }
+    pub fn contains(self, a: Address) -> bool {
+        a.row >= self.first.row
+            && a.row <= self.last.row
+            && a.col >= self.first.col
+            && a.col <= self.last.col
+    }
+    pub fn contains_range(self, other: Self) -> bool {
+        self.contains(other.first) && self.contains(other.last)
+    }
+    pub fn intersects(self, other: Self) -> bool {
+        self.first.row <= other.last.row
+            && self.last.row >= other.first.row
+            && self.first.col <= other.last.col
+            && self.last.col >= other.first.col
+    }
+    pub fn at(self, target: Address) -> Option<Self> {
+        // Both axes are bounded by address validation; checked arithmetic isn't
+        // needed for adding two indices below the worksheet limits.
+        Some(Self::new(
+            target,
+            Address::new(
+                target.row + self.last.row - self.first.row,
+                target.col + self.last.col - self.first.col,
+            )?,
+        ))
+    }
+    pub(super) fn translate(self, a: Address, target: Address) -> Address {
+        debug_assert!(self.contains(a));
+        Address {
+            row: target.row + a.row - self.first.row,
+            col: target.col + a.col - self.first.col,
+        }
+    }
+    pub(super) fn shifted(self, edit: &AxisEdit) -> Option<Self> {
+        Some(Self::new(
+            edit.endpoint(self.first, self.last)?,
+            edit.endpoint(self.last, self.first)?,
+        ))
+    }
+}
+
+pub(super) struct MoveEdit<'a> {
+    pub source: CellRange,
+    pub source_name: &'a str,
+    pub target: Address,
+    pub target_name: &'a str,
+}
+impl MoveEdit<'_> {
+    fn moved(&self, name: &str, address: Address) -> bool {
+        name.eq_ignore_ascii_case(self.source_name) && self.source.contains(address)
+    }
+    fn destination<'a>(&'a self, name: &'a str, address: Address) -> (&'a str, Address) {
+        if self.moved(name, address) {
+            (
+                self.target_name,
+                self.source.translate(address, self.target),
+            )
+        } else {
+            (name, address)
+        }
+    }
+}
+fn move_text(
+    input: &str,
+    span: &Span,
+    old: &str,
+    new: &str,
+    address: Address,
+    local: &str,
+) -> String {
+    // Reuse the supplied qualification and spelling where it remains valid;
+    // otherwise a quoted sheet name is unambiguous even for spaces/apostrophes.
+    let same = old.eq_ignore_ascii_case(new);
+    if same && (span.name.is_some() || new.eq_ignore_ascii_case(local)) {
+        return moved_text(input, span, address);
+    }
+    let leading = input.len() - input.trim_start().len();
+    let qualifier = if new.eq_ignore_ascii_case(local) {
+        String::new()
+    } else {
+        format!("'{}'!", new.replace('\'', "''"))
+    };
+    format!(
+        "{}{}{}",
+        &input[..leading],
+        qualifier,
+        span.reference
+            .render_at(address)
+            .expect("valid moved address")
+    )
+}
+
+/// Retarget a moved block's external dependents and preserve its own
+/// references to unmoved cells. Partially intersecting reference rectangles
+/// would require disjoint union semantics; reject the transaction instead.
+pub(super) fn rewrite_move(
+    input: &str,
+    old_local: &str,
+    new_local: &str,
+    edit: &MoveEdit<'_>,
+) -> Result<String, super::WorkbookEditError> {
+    if !input.starts_with('=') {
+        return Ok(input.to_owned());
+    }
+    let mut rest = input;
+    let mut out = String::with_capacity(input.len());
+    while !rest.is_empty() {
+        if let Some(after) = rest.strip_prefix("#REF!") {
+            out.push_str("#REF!");
+            rest = after;
+            continue;
+        }
+        let first = rest.chars().next().unwrap();
+        if first == '"' {
+            let end = quoted_end(rest, '"').unwrap_or(rest.len());
+            out.push_str(&rest[..end]);
+            rest = &rest[end..];
+            continue;
+        }
+        if let Some(a) = span(rest) {
+            let name = effective_name(a.name.as_deref(), old_local);
+            let remainder = &rest[a.end..];
+            if let Some(after) = remainder.trim_start().strip_prefix(':')
+                && let Some(b) = span(after)
+            {
+                let second = effective_name(b.name.as_deref(), name);
+                let end = rest.len() - after.len() + b.end;
+                if !name.eq_ignore_ascii_case(second) {
+                    out.push_str(&rest[..end]);
+                    rest = &rest[end..];
+                    continue;
+                }
+                let rectangle = CellRange::new(a.reference.address, b.reference.address);
+                if name.eq_ignore_ascii_case(edit.source_name)
+                    && rectangle.intersects(edit.source)
+                    && !edit.source.contains_range(rectangle)
+                {
+                    return Err(super::WorkbookEditError::PartialReference);
+                }
+                let (new_name, x) = edit.destination(name, a.reference.address);
+                let (_, y) = edit.destination(second, b.reference.address);
+                out.push_str(&move_text(rest, &a, name, new_name, x, new_local));
+                out.push_str(&rest[a.end..rest.len() - after.len()]);
+                // The second address inherits the first qualifier.
+                out.push_str(&move_text(after, &b, second, new_name, y, new_name));
+                rest = &rest[end..];
+                continue;
+            }
+            let (new_name, address) = edit.destination(name, a.reference.address);
+            out.push_str(&move_text(rest, &a, name, new_name, address, new_local));
+            rest = remainder;
+            continue;
+        }
+        let skip = if first == '\'' {
+            quoted_end(rest, '\'').unwrap_or(rest.len())
+        } else {
+            word_len(rest).max(first.len_utf8())
+        };
+        out.push_str(&rest[..skip]);
+        rest = &rest[skip..];
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod move_tests {
+    use super::*;
+    #[test]
+    fn moved_formula_scanner_preserves_text_invalid_refs_and_unrelated_ranges() {
+        let a = |text| Address::parse(text).unwrap();
+        let edit = MoveEdit {
+            source: CellRange::new(a("C3"), a("D4")),
+            source_name: "Origin",
+            target: a("F1"),
+            target_name: "Destination",
+        };
+        assert_eq!(
+            rewrite_move("literal", "Origin", "Destination", &edit).unwrap(),
+            "literal"
+        );
+        assert_eq!(
+            rewrite_move(
+                "=IF(C3,\"C3\",#REF!)+SUM(Origin!A1:B2)+SUM(Origin!A1:Other!B2)+SUM(C3:C0)",
+                "Origin",
+                "Origin",
+                &edit
+            )
+            .unwrap(),
+            "=IF('Destination'!F1,\"C3\",#REF!)+SUM(Origin!A1:B2)+SUM(Origin!A1:Other!B2)+SUM('Destination'!F1:C0)"
+        );
+        assert_eq!(
+            rewrite_move(
+                "=SUM( X1 : X2 )+C3+'Origin'!$D$4+Z1",
+                "Origin",
+                "Destination",
+                &edit
+            )
+            .unwrap(),
+            "=SUM( 'Origin'!X1 : X2 )+F1+$G$2+'Origin'!Z1"
+        );
+        assert_eq!(
+            rewrite_move("=C3+\"unfinished", "Origin", "Origin", &edit).unwrap(),
+            "='Destination'!F1+\"unfinished"
+        );
+        assert_eq!(
+            rewrite_move("=C3+'unfinished", "Origin", "Origin", &edit).unwrap(),
+            "='Destination'!F1+'unfinished"
+        );
+        assert_eq!(
+            rewrite_move("=SUM(A3:C3)", "Origin", "Origin", &edit),
+            Err(super::super::WorkbookEditError::PartialReference)
+        );
+        assert!(!CellRange::new(a("D1"), a("E2")).intersects(CellRange::new(a("A1"), a("B2"))));
+    }
+}

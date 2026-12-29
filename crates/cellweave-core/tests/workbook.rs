@@ -747,3 +747,242 @@ fn conditional_fill_reacts_to_results_and_structural_edits() {
     }
     assert!(sheet.add_conditional_rule(rule).is_err());
 }
+
+#[test]
+fn cross_sheet_cut_retargets_dependents_and_preserves_moved_formula_sources() {
+    use cellweave_core::{Address, CellRange, CellStyle, Workbook};
+    let a = |s| Address::parse(s).unwrap();
+    let mut book = Workbook::default();
+    let sheet = book.first_sheet();
+    let other = book.add_sheet("O'Brien").unwrap();
+    book.set(sheet, a("A1"), "7").unwrap();
+    book.set(sheet, a("A2"), "=A1*B1").unwrap();
+    book.set(sheet, a("B1"), "3").unwrap();
+    book.set(sheet, a("C1"), "=SUM(A1:A2)").unwrap();
+    book.set(other, a("A1"), "=Sheet1!$A$2").unwrap();
+    book.format_range(sheet, a("A1"), a("A2"), 4, 0x123456)
+        .unwrap();
+    let source = CellRange::new(a("A1"), a("A2"));
+    book.move_range(sheet, source, other, a("B2")).unwrap();
+    assert_eq!(book.input(sheet, a("A1")), "");
+    assert_eq!(book.input(other, a("B2")), "7");
+    assert_eq!(book.input(other, a("B3")), "=B2*'Sheet1'!B1");
+    assert_eq!(book.value(other, a("B3")).to_string(), "21");
+    assert_eq!(book.input(sheet, a("C1")), "=SUM('O''Brien'!B2:B3)");
+    assert_eq!(book.value(sheet, a("C1")).to_string(), "28");
+    assert_eq!(book.input(other, a("A1")), "=$B$3");
+    assert_eq!(
+        book.sheet(other).unwrap().style(a("B2")).words()[4],
+        0x123456
+    );
+    assert_eq!(
+        book.sheet(sheet).unwrap().style(a("A1")),
+        CellStyle::default()
+    );
+    book.undo().unwrap();
+    assert_eq!(book.input(sheet, a("A2")), "=A1*B1");
+    book.redo().unwrap();
+    assert_eq!(book.value(sheet, a("C1")).to_string(), "28");
+}
+#[test]
+fn cut_overlap_and_partial_reference_rejection_are_atomic() {
+    use cellweave_core::{Address, CellRange, Workbook, WorkbookEditError};
+    let a = |s| Address::parse(s).unwrap();
+    let mut book = Workbook::default();
+    let id = book.first_sheet();
+    book.set(id, a("A1"), "1").unwrap();
+    book.set(id, a("A2"), "2").unwrap();
+    book.set(id, a("A3"), "3").unwrap();
+    book.set(id, a("B1"), "=SUM(A1:A3)").unwrap();
+    let source = CellRange::new(a("A1"), a("A2"));
+    assert_eq!(
+        book.move_range(id, source, id, a("A2")),
+        Err(WorkbookEditError::PartialReference)
+    );
+    assert_eq!(book.input(id, a("A1")), "1");
+    book.set(id, a("B1"), "=SUM(A1:A2)").unwrap();
+    book.move_range(id, source, id, a("A2")).unwrap();
+    assert_eq!(book.input(id, a("A1")), "");
+    assert_eq!(book.input(id, a("A2")), "1");
+    assert_eq!(book.input(id, a("A3")), "2");
+    assert_eq!(book.input(id, a("B1")), "=SUM(A2:A3)");
+    assert_eq!(
+        book.move_range(id, source, id, a("XFD1048576")),
+        Err(WorkbookEditError::Limit)
+    );
+    assert_eq!(
+        book.move_range(id, CellRange::new(a("A1"), a("XFD1048576")), id, a("A1")),
+        Err(WorkbookEditError::Limit)
+    );
+    assert_eq!(
+        book.move_range(999, source, id, a("A1")),
+        Err(WorkbookEditError::MissingSheet)
+    );
+    assert_eq!(
+        book.move_range(id, source, 999, a("A1")),
+        Err(WorkbookEditError::MissingSheet)
+    );
+    book.move_range(id, source, id, a("A1")).unwrap();
+    assert_eq!(book.input(id, a("A3")), "2");
+    book.undo().unwrap();
+    assert_eq!(book.input(id, a("A3")), "3");
+}
+
+#[test]
+fn merged_cells_reject_hidden_data_and_follow_history_structural_edits_and_transfers() {
+    use cellweave_core::{Address, Axis, CellRange, Workbook, WorkbookEditError};
+    let a = |s| Address::parse(s).unwrap();
+    let r = |x, y| CellRange::new(a(x), a(y));
+    let mut book = Workbook::default();
+    let id = book.first_sheet();
+    let other = book.add_sheet("Other").unwrap();
+    book.set(id, a("A1"), "Title").unwrap();
+    book.set(id, a("B1"), "Unmerged data").unwrap();
+    assert_eq!(
+        book.merge(id, r("A1", "B2")),
+        Err(WorkbookEditError::MergedCells)
+    );
+    book.set(id, a("B1"), "").unwrap();
+    book.merge(id, r("B2", "A1")).unwrap();
+    assert_eq!(
+        book.sheet(id).unwrap().merged_range(a("B2")),
+        Some(r("A1", "B2"))
+    );
+    assert!(book.set(id, a("B2"), "hidden").is_err());
+    assert!(book.set_many(id, &[(a("B2"), "hidden".into())]).is_err());
+    assert_eq!(
+        book.merge(id, r("B2", "C3")),
+        Err(WorkbookEditError::MergedCells)
+    );
+    assert_eq!(
+        book.merge(id, r("C1", "C1")),
+        Err(WorkbookEditError::MergedCells)
+    );
+    assert_eq!(
+        book.merge(999, r("A1", "A2")),
+        Err(WorkbookEditError::MissingSheet)
+    );
+    assert_eq!(
+        book.unmerge(999, r("A1", "A2")),
+        Err(WorkbookEditError::MissingSheet)
+    );
+    assert_eq!(
+        book.move_range(id, r("A1", "A2"), other, a("A1")),
+        Err(WorkbookEditError::MergedCells)
+    );
+    assert_eq!(
+        book.copy_range(id, a("A1"), a("A2"), other, a("A1")),
+        Err(WorkbookEditError::MergedCells)
+    );
+    book.copy_range(id, a("A1"), a("B2"), other, a("C3"))
+        .unwrap();
+    assert_eq!(book.input(other, a("C3")), "Title");
+    assert_eq!(
+        book.sheet(other).unwrap().merged_range(a("D4")),
+        Some(r("C3", "D4"))
+    );
+    book.move_range(id, r("A1", "B2"), other, a("A1")).unwrap();
+    assert_eq!(book.sheet(id).unwrap().merged_ranges().count(), 0);
+    assert_eq!(
+        book.sheet(other).unwrap().merged_range(a("B1")),
+        Some(r("A1", "B2"))
+    );
+    assert_eq!(
+        book.move_range(other, r("A1", "B2"), other, a("B2")),
+        Err(WorkbookEditError::MergedCells)
+    ); // partial overlap existing C3:D4
+    book.edit_axis(other, Axis::Column, 1, true).unwrap();
+    assert_eq!(
+        book.sheet(other).unwrap().merged_range(a("C2")),
+        Some(r("A1", "C2"))
+    );
+    book.edit_axis(other, Axis::Row, 0, false).unwrap();
+    assert_eq!(
+        book.sheet(other).unwrap().merged_range(a("C1")),
+        Some(r("A1", "C1"))
+    );
+    book.unmerge(other, r("B1", "B1")).unwrap();
+    assert!(book.sheet(other).unwrap().merged_range(a("C1")).is_none());
+    book.undo().unwrap();
+    assert!(book.sheet(other).unwrap().merged_range(a("C1")).is_some());
+    book.redo().unwrap();
+    book.set(other, a("B1"), "now editable").unwrap();
+}
+
+#[test]
+fn merge_and_rule_edge_cases_cover_geometry_capacity_and_transfers() {
+    use cellweave_core::{
+        Address, Axis, CellRange, CellStyle, ConditionalRule, MAX_PRESENTATION_ITEMS, Sheet,
+        Workbook, WorkbookEditError,
+    };
+    let a = |s| Address::parse(s).unwrap();
+    let r = |x, y| CellRange::new(a(x), a(y));
+    let mut book = Workbook::default();
+    let id = book.first_sheet();
+    let other = book.add_sheet("Other").unwrap();
+    let rule = ConditionalRule::new(a("C3"), a("D4"), 0, 0., 0x123456).unwrap();
+    book.conditional_rule(id, rule).unwrap();
+    for pos in ["A1", "E3", "C8", "C1"] {
+        assert!(!rule.contains(a(pos)));
+    }
+    for pos in ["A1", "E3", "C8", "C1"] {
+        book.clear_conditions(id, a(pos), a(pos)).unwrap();
+    }
+    assert_eq!(book.sheet(id).unwrap().conditional_rules().count(), 1);
+    book.copy_range(id, a("C3"), a("D4"), other, a("A1"))
+        .unwrap();
+    assert_eq!(book.sheet(other).unwrap().conditional_rules().count(), 1);
+    book.format_range(id, a("A1"), a("A1"), 8, 1).unwrap();
+    book.move_range(id, r("C3", "D4"), other, a("C1")).unwrap();
+    assert_eq!(book.sheet(id).unwrap().conditional_rules().count(), 0);
+    assert_eq!(book.sheet(other).unwrap().conditional_rules().count(), 2);
+    assert_eq!(book.sheet(id).unwrap().style(a("A1")).words()[0], 1);
+    book.merge(id, r("A3", "B3")).unwrap();
+    assert_eq!(
+        book.copy_range(other, a("C1"), a("C1"), id, a("B3")),
+        Err(WorkbookEditError::MergedCells)
+    );
+    book.copy_range(other, a("C1"), a("D1"), id, a("A3"))
+        .unwrap();
+    assert!(book.sheet(id).unwrap().merged_range(a("A3")).is_none());
+    book.merge(id, r("A5", "B5")).unwrap();
+    book.move_range(id, r("A5", "B5"), id, a("B5")).unwrap();
+    assert!(book.sheet(id).unwrap().merged_range(a("C5")).is_some());
+    book.edit_axis(id, Axis::Column, 2, false).unwrap();
+    assert!(book.sheet(id).unwrap().merged_range(a("B5")).is_none());
+    book.merge(id, r("A8", "B8")).unwrap();
+    book.edit_axis(id, Axis::Row, 7, false).unwrap();
+    assert!(book.sheet(id).unwrap().merged_range(a("A8")).is_none());
+    book.merge(id, r("XFC1", "XFD1")).unwrap();
+    assert_eq!(
+        book.edit_axis(id, Axis::Column, 0, true),
+        Err(WorkbookEditError::Limit)
+    );
+    assert_eq!(
+        book.merge(id, r("A1", "XFD1048576")),
+        Err(WorkbookEditError::MergedCells)
+    );
+    let mut sheet = Sheet::default();
+    for i in 0..256 {
+        let x = Address::new(i, 0).unwrap();
+        let y = Address::new(i, 1).unwrap();
+        sheet.add_merged_range(CellRange::new(x, y)).unwrap();
+    }
+    assert!(sheet.add_merged_range(r("A300", "B300")).is_err());
+    // Conditions alone must disappear when their only axis is deleted.
+    book.conditional_rule(
+        id,
+        ConditionalRule::new(a("A50"), a("B50"), 0, 0., 0).unwrap(),
+    )
+    .unwrap();
+    book.edit_axis(id, Axis::Row, 49, false).unwrap();
+    assert!(book.sheet(id).unwrap().row_heights().is_empty());
+    let style = CellStyle::default().with_field(0, 1).unwrap();
+    let mut full = Sheet::default();
+    for row in 0..MAX_PRESENTATION_ITEMS {
+        full.set_style(Address::new(row as u32, 0).unwrap(), style)
+            .unwrap();
+    }
+    assert!(full.add_conditional_rule(rule).is_err());
+    assert!(full.add_merged_range(r("A1", "B1")).is_err());
+}

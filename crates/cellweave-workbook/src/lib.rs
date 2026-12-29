@@ -134,6 +134,8 @@ struct V3SheetInput {
     widths: Vec<(u32, u16)>,
     #[serde(default)]
     conditions: Vec<(String, String, u8, f64, u32)>,
+    #[serde(default)]
+    merges: Vec<(String, String)>,
 }
 #[derive(Serialize)]
 struct V3Output<'a> {
@@ -149,9 +151,11 @@ struct V3SheetOutput<'a> {
     styles: Vec<(String, [u32; 7])>,
     widths: Vec<(u32, u16)>,
     conditions: Vec<(String, String, u8, f64, u32)>,
+    merges: Vec<(String, String)>,
 }
 fn decode_presentation(source: V3SheetInput) -> Result<(SheetId, String, Sheet), WorkbookError> {
-    if source.styles.len() + source.widths.len() + source.conditions.len() > MAX_PRESENTATION_ITEMS
+    if source.styles.len() + source.widths.len() + source.conditions.len() + source.merges.len()
+        > MAX_PRESENTATION_ITEMS
     {
         return Err(WorkbookError::Limit);
     }
@@ -184,6 +188,13 @@ fn decode_presentation(source: V3SheetInput) -> Result<(SheetId, String, Sheet),
         sheet
             .add_conditional_rule(rule)
             .map_err(|_| WorkbookError::Limit)?;
+    }
+    for (a, b) in source.merges {
+        let a = Address::parse(&a).ok_or(WorkbookError::Address)?;
+        let b = Address::parse(&b).ok_or(WorkbookError::Address)?;
+        sheet
+            .add_merged_range(cellweave_core::CellRange::new(a, b))
+            .map_err(|_| WorkbookError::Format)?;
     }
     Ok((source.id, source.name, sheet))
 }
@@ -225,6 +236,10 @@ fn encode_v3(book: &Workbook) -> Result<String, WorkbookError> {
                         let (a, b, c, t, bg) = r.parts();
                         (a.to_string(), b.to_string(), c, t, bg)
                     })
+                    .collect(),
+                merges: sheet
+                    .merged_ranges()
+                    .map(|range| (range.first().to_string(), range.last().to_string()))
                     .collect(),
             })
             .collect(),
@@ -554,5 +569,40 @@ mod conditional_codec {
             ),
         );
         assert_eq!(decode_workbook(&too_many).err(), Some(WorkbookError::Limit));
+    }
+}
+
+#[cfg(test)]
+mod merge_codec {
+    use super::*;
+    #[test]
+    fn merged_range_roundtrip_and_validation() {
+        let mut book = Workbook::default();
+        let id = book.first_sheet();
+        let a = Address::parse("A1").unwrap();
+        let b = Address::parse("B2").unwrap();
+        book.set(id, a, "Header").unwrap();
+        book.merge(id, cellweave_core::CellRange::new(a, b))
+            .unwrap();
+        let data = encode_workbook(&book).unwrap();
+        let loaded = decode_workbook(&data).unwrap();
+        assert_eq!(
+            loaded.sheet(id).unwrap().merged_range(b),
+            Some(cellweave_core::CellRange::new(a, b))
+        );
+        for (bad, error) in [
+            ("[\"Z0\",\"B2\"]", WorkbookError::Address),
+            ("[\"A1\",\"Z0\"]", WorkbookError::Address),
+            ("[\"A1\",\"A1\"]", WorkbookError::Format),
+            ("[\"A1\",\"B2\"],[\"B2\",\"C3\"]", WorkbookError::Format),
+        ] {
+            let invalid = data.replace("[\"A1\",\"B2\"]", bad);
+            assert_eq!(decode_workbook(&invalid).err(), Some(error));
+        }
+        let hidden = data.replace(
+            "[\"A1\",\"Header\"]",
+            "[\"A1\",\"Header\"],[\"B2\",\"Hidden\"]",
+        );
+        assert_eq!(decode_workbook(&hidden).err(), Some(WorkbookError::Format));
     }
 }

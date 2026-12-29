@@ -274,3 +274,27 @@ test('conditional formatting reacts to a changed formula and survives save',asyn
  await page.getByRole('button',{name:'Save locally'}).click();await page.reload();await expect(cell(page,0,1)).toHaveCSS('background-color','rgb(255, 136, 0)');
  await cell(page,0,1).click();await page.getByRole('button',{name:'Clear rules',exact:true}).click();await cell(page,0,0).click();await expect(cell(page,0,1)).toHaveCSS('background-color','rgba(0, 0, 0, 0)');
 });
+
+test('merged cells preserve visible title, keyboard focus, clipboard and save',async({page,context})=>{
+ await context.grantPermissions(['clipboard-read','clipboard-write']);await ready(page);
+ await edit(page,0,0,'Budget');await edit(page,0,1,'Keep me');await cell(page,0,0).click();await page.keyboard.press('Shift+ArrowRight');
+ await page.getByRole('button',{name:'Merge cells',exact:true}).click();await expect(page.locator('#result')).toContainText('Cannot merge');await expect(cell(page,0,1)).toHaveText('Keep me');
+ await cell(page,0,1).click();await page.keyboard.press('Delete');await cell(page,0,0).click();await page.keyboard.press('Shift+ArrowRight');await page.keyboard.press('Shift+ArrowDown');
+ await page.getByRole('button',{name:'Merge cells',exact:true}).click();await expect(cell(page,0,0)).toHaveAttribute('colspan','2');await expect(cell(page,0,0)).toHaveAttribute('rowspan','2');await expect(cell(page,0,1)).toHaveCount(0);await expect(cell(page,0,0)).toHaveText('Budget');
+ await page.keyboard.press('ArrowRight');await expect(cell(page,0,2)).toBeFocused();
+ await cell(page,0,0).click();await page.keyboard.press('Control+c');await cell(page,3,0).click();await page.keyboard.press('Control+v');
+ await expect(cell(page,3,0)).toHaveAttribute('colspan','2');await expect(cell(page,3,0)).toHaveText('Budget');
+ await page.getByRole('button',{name:'Save locally'}).click();await page.reload();await expect(cell(page,3,0)).toHaveAttribute('rowspan','2');
+ await cell(page,3,0).click();await page.getByRole('button',{name:'Unmerge',exact:true}).click();await expect(cell(page,3,1)).toBeVisible();await expect(cell(page,3,0)).toHaveText('Budget');
+});
+test('cross-sheet cut moves dependent formulas and supports undo',async({page,context})=>{
+ await context.grantPermissions(['clipboard-read','clipboard-write']);await ready(page);
+ await edit(page,0,0,'7');await edit(page,1,0,'=A1*B1');await edit(page,0,1,'3');await edit(page,0,2,'=SUM(A1:A2)');
+ await page.getByLabel('Worksheet name').fill("O'Brien");await page.getByRole('button',{name:'Add sheet'}).click();
+ await page.getByRole('button',{name:'Sheet1',exact:true}).click();await cell(page,0,0).click();await page.keyboard.press('Shift+ArrowDown');await page.keyboard.press('Control+x');
+ await page.getByRole('button',{name:"O'Brien",exact:true}).click();await cell(page,1,1).click();await page.keyboard.press('Control+v');
+ await expect(cell(page,1,1)).toHaveText('7');await expect(cell(page,2,1)).toHaveText('21');
+ await cell(page,2,1).click();await expect(page.getByLabel('Cell input or formula')).toHaveValue("=B2*'Sheet1'!B1");
+ await page.getByRole('button',{name:'Sheet1',exact:true}).click();await expect(cell(page,0,0)).toHaveText('');await expect(cell(page,0,2)).toHaveText('28');
+ await page.getByRole('button',{name:'Undo',exact:true}).click();await expect(cell(page,0,0)).toHaveText('7');await expect(cell(page,1,0)).toHaveText('21');
+});
