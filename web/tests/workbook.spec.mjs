@@ -1,4 +1,15 @@
 import {test,expect} from '@playwright/test';
+async function savedSnapshot(page){
+ return await page.evaluate(()=>new Promise((resolve,reject)=>{
+  const req=indexedDB.open('cellweave-workbooks',1);
+  req.onerror=()=>reject(req.error);
+  req.onsuccess=()=>{
+   const db=req.result,tx=db.transaction('workbooks','readonly'),get=tx.objectStore('workbooks').get(document.body.dataset.base.replace(/\/?$/,'/'));
+   get.onsuccess=()=>resolve(JSON.parse(get.result.saved));
+   get.onerror=()=>reject(get.error);tx.oncomplete=()=>db.close();
+  };
+ }));
+}
 const cell=(page,r,c)=>page.locator(`td[data-r="${r}"][data-c="${c}"]`);
 async function ready(page){await page.goto('./');await expect(page.getByRole('button',{name:'Example'})).toBeEnabled();}
 async function ribbon(page,name){const tab=page.getByRole('tab',{name,exact:true});if(await tab.getAttribute('aria-selected')!=='true')await tab.click();await expect(tab).toHaveAttribute('aria-selected','true');}
@@ -7,7 +18,7 @@ test('real Rust formulas recalculate, keyboard navigation and local save survive
  await ready(page);await ribbon(page,'File');await page.getByRole('button',{name:'Example'}).click();await expect(cell(page,5,3)).toHaveText('164.6');
  await edit(page,1,1,'20');await expect(cell(page,5,3)).toHaveText('173.6');
  await cell(page,1,1).focus();await page.keyboard.press('ArrowRight');await expect(page.getByLabel('Cell input or formula')).toHaveValue('4.5');
- await page.getByRole('button',{name:'Save locally'}).click();await expect(page.locator('#runtime')).toHaveText('Offline ready',{timeout:20000});
+ await page.getByRole('button',{name:'Save locally'}).click();await expect(page.locator('#result')).toContainText('saved locally');await expect(page.locator('#runtime')).toHaveText('Offline ready',{timeout:20000});
  await page.evaluate(async()=>{await navigator.serviceWorker.ready;if(!navigator.serviceWorker.controller)await new Promise(r=>navigator.serviceWorker.addEventListener('controllerchange',r,{once:true}));});
  await context.setOffline(true);await page.reload();await expect(cell(page,5,3)).toHaveText('173.6');
 });
@@ -56,9 +67,9 @@ test('portable v1 fixture opens in browser, keeps formulas and saves offline',as
  await expect(cell(page,0,2)).toHaveText('12');
  await cell(page,0,2).click();await expect(page.getByLabel('Cell input or formula')).toHaveValue('=B1*2');
  await edit(page,0,1,'7');await expect(cell(page,0,2)).toHaveText('14');
- await page.getByRole('button',{name:'Save locally'}).click();
+ await page.getByRole('button',{name:'Save locally'}).click();await expect(page.locator('#result')).toContainText('saved locally');
  expect(await page.evaluate(()=>localStorage.getItem('cellweave.workbook.v1'))).toBe(fixture);
- const migrated=await page.evaluate(()=>JSON.parse(localStorage.getItem('cellweave.workbook.v2')));
+ const migrated=await savedSnapshot(page);
  expect(migrated.version).toBe(2);expect(migrated.sheets[0].cells).toContainEqual(['C1','=B1*2']);
  await expect(page.locator('#runtime')).toHaveText('Offline ready',{timeout:20000});
  await page.evaluate(async()=>{await navigator.serviceWorker.ready;if(!navigator.serviceWorker.controller)await new Promise(r=>navigator.serviceWorker.addEventListener('controllerchange',r,{once:true}));});
@@ -115,7 +126,7 @@ test('multi-sheet cross-formulas, rename/reorder, history and offline migration'
  await page.getByRole('button',{name:"O'Brien",exact:true}).click();page.once('dialog',d=>d.accept());
  await page.getByRole('button',{name:'Delete sheet'}).click();await expect(cell(page,0,0)).toHaveText('#REF!');
  await page.getByRole('button',{name:'Undo',exact:true}).click();await expect(cell(page,0,0)).toHaveText('27');
- await page.getByRole('button',{name:'Save locally'}).click();
+ await page.getByRole('button',{name:'Save locally'}).click();await expect(page.locator('#result')).toContainText('saved locally');
  await expect(page.locator('#runtime')).toHaveText('Offline ready',{timeout:20000});
  await page.evaluate(async()=>{await navigator.serviceWorker.ready;if(!navigator.serviceWorker.controller)await new Promise(r=>navigator.serviceWorker.addEventListener('controllerchange',r,{once:true}));});
  await context.setOffline(true);await page.reload();await expect(page.getByRole('button',{name:"O'Brien",exact:true})).toBeVisible();
@@ -252,8 +263,8 @@ test('range formatting and resized columns survive undo, worksheet changes and o
  await page.getByRole('button',{name:'Redo',exact:true}).click();await expect(cell(page,0,0)).toHaveCSS('width','220px');
  await page.getByLabel('Worksheet name').fill('Other');await page.getByRole('button',{name:'Add sheet'}).click();await expect(cell(page,0,0)).toHaveCSS('width','128px');
  await page.getByRole('button',{name:'Sheet1',exact:true}).click();await expect(cell(page,0,0)).toHaveCSS('width','220px');await expect(cell(page,0,1)).toHaveText('50.00%');
- await page.getByRole('button',{name:'Save locally'}).click();await expect(page.locator('#result')).toContainText('saved locally');
- expect(await page.evaluate(()=>JSON.parse(localStorage.getItem('cellweave.workbook.v3')).version)).toBe(3);
+ await page.getByRole('button',{name:'Save locally'}).click();await expect(page.locator('#result')).toContainText('saved locally');await expect(page.locator('#result')).toContainText('saved locally');
+ expect((await savedSnapshot(page)).version).toBe(3);
  await page.waitForFunction(async()=>!!navigator.serviceWorker?.controller);
  await page.waitForFunction(()=>document.querySelector('#runtime').textContent.includes('Offline ready'));
  await context.setOffline(true);await page.reload();await ready(page);
@@ -287,7 +298,7 @@ test('conditional formatting reacts to a changed formula and survives save',asyn
  await expect(cell(page,0,1)).toHaveCSS('background-color','rgb(255, 136, 0)');
  await edit(page,0,0,'2');await expect(cell(page,0,1)).toHaveCSS('background-color','rgba(0, 0, 0, 0)');
  await page.getByRole('button',{name:'Undo',exact:true}).click();await expect(cell(page,0,1)).toHaveCSS('background-color','rgb(255, 136, 0)');
- await page.getByRole('button',{name:'Save locally'}).click();await page.reload();await expect(cell(page,0,1)).toHaveCSS('background-color','rgb(255, 136, 0)');
+ await page.getByRole('button',{name:'Save locally'}).click();await expect(page.locator('#result')).toContainText('saved locally');await page.reload();await expect(cell(page,0,1)).toHaveCSS('background-color','rgb(255, 136, 0)');
  await cell(page,0,1).click();await ribbon(page,'Format');await page.getByRole('button',{name:'Clear rules',exact:true}).click();await cell(page,0,0).click();await expect(cell(page,0,1)).toHaveCSS('background-color','rgba(0, 0, 0, 0)');
 });
 
@@ -300,7 +311,7 @@ test('merged cells preserve visible title, keyboard focus, clipboard and save',a
  await page.keyboard.press('ArrowRight');await expect(cell(page,0,2)).toBeFocused();
  await cell(page,0,0).click();await page.keyboard.press('Control+c');await cell(page,3,0).click();await page.keyboard.press('Control+v');
  await expect(cell(page,3,0)).toHaveAttribute('colspan','2');await expect(cell(page,3,0)).toHaveText('Budget');
- await page.getByRole('button',{name:'Save locally'}).click();await page.reload();await expect(cell(page,3,0)).toHaveAttribute('rowspan','2');
+ await page.getByRole('button',{name:'Save locally'}).click();await expect(page.locator('#result')).toContainText('saved locally');await page.reload();await expect(cell(page,3,0)).toHaveAttribute('rowspan','2');
  await cell(page,3,0).click();await ribbon(page,'Format');await page.getByRole('button',{name:'Unmerge',exact:true}).click();await expect(cell(page,3,1)).toBeVisible();await expect(cell(page,3,0)).toHaveText('Budget');
 });
 test('cross-sheet cut moves dependent formulas and supports undo',async({page,context})=>{
@@ -345,7 +356,7 @@ test('freeze panes keep headers in view even at the far edge and survive offline
  await page.getByLabel('Go to cell').fill('XFD1048576');await page.getByRole('button',{name:'Go',exact:true}).click();
  await expect(cell(page,0,0)).toBeVisible();await expect(cell(page,0,0)).toHaveText('Pinned');await expect(cell(page,1048575,16383)).toBeVisible();
  await expect(cell(page,0,16383)).toBeVisible();await expect(cell(page,1048575,0)).toBeVisible();
- await page.getByRole('button',{name:'Save locally'}).click();
+ await page.getByRole('button',{name:'Save locally'}).click();await expect(page.locator('#result')).toContainText('saved locally');
  await page.reload();await ready(page);await page.getByLabel('Go to cell').fill('L300');await page.getByRole('button',{name:'Go',exact:true}).click();await expect(cell(page,0,0)).toBeVisible();await expect(cell(page,299,11)).toBeVisible();
  await ribbon(page,'Data');await page.getByRole('button',{name:'Unfreeze',exact:true}).click();await expect(cell(page,0,0)).toHaveCount(0);
 });
@@ -355,7 +366,7 @@ test('validation dropdown rejects invalid direct entry and roundtrips',async({pa
  await cell(page,0,0).click();await page.getByLabel('Allowed value').selectOption('Yes');await expect(cell(page,0,0)).toHaveText('Yes');
  await cell(page,1,0).click();await page.getByLabel('Cell input or formula').fill('invalid');await page.getByRole('button',{name:'Apply',exact:true}).click();await expect(cell(page,1,0)).toHaveText('');
  await page.getByLabel('Allowed value').selectOption('No');await expect(cell(page,1,0)).toHaveText('No');
- await page.getByRole('button',{name:'Save locally'}).click();await page.reload();await ready(page);await cell(page,1,0).click();await expect(page.getByLabel('Allowed value')).toHaveValue('No');
+ await page.getByRole('button',{name:'Save locally'}).click();await expect(page.locator('#result')).toContainText('saved locally');await page.reload();await ready(page);await cell(page,1,0).click();await expect(page.getByLabel('Allowed value')).toHaveValue('No');
  await ribbon(page,'Data');await page.getByRole('button',{name:'Clear validation',exact:true}).click();await expect(page.getByLabel('Allowed value')).not.toBeVisible();
 });
 
@@ -375,7 +386,7 @@ test('all six chart types stay live, editable and stored with the workbook',asyn
  await expect(chart.locator('path[data-area="true"]')).toHaveCount(1);
  await edit(page,1,1,'7');await expect(chart.locator('circle[data-value="14"]')).toHaveCount(1);
  await chart.getByText('View chart data').click();await expect(chart.locator('table')).toContainText('14');
- await page.getByRole('button',{name:'Save locally'}).click();await expect(page.locator('#runtime')).toHaveText('Offline ready',{timeout:20000});
+ await page.getByRole('button',{name:'Save locally'}).click();await expect(page.locator('#result')).toContainText('saved locally');await expect(page.locator('#runtime')).toHaveText('Offline ready',{timeout:20000});
  await context.setOffline(true);await page.reload();await expect(chart.locator('circle[data-value="14"]')).toHaveCount(1);
  await chart.getByRole('button',{name:'Edit chart'}).click();await page.getByRole('button',{name:'Remove chart',exact:true}).click();await expect(chart).toHaveCount(0);
  await page.getByRole('button',{name:'Undo',exact:true}).click();await expect(chart).toHaveCount(1);
@@ -463,7 +474,7 @@ test('advanced formulas and named ranges persist across save, reload and XLSX in
  await edit(page,0,2,'=LET(total,SUM(Revenue),total*2)');await expect(cell(page,0,2)).toHaveText('20');
  await edit(page,1,2,'=SUMIFS(Revenue,A1:A2,"West")');await expect(cell(page,1,2)).toHaveText('4');
  await edit(page,2,2,'=INDEX(Revenue,MATCH("East",A1:A2,0))');await expect(cell(page,2,2)).toHaveText('6');
- await page.getByRole('button',{name:'Save locally'}).click();await page.reload();await ready(page);
+ await page.getByRole('button',{name:'Save locally'}).click();await expect(page.locator('#result')).toContainText('saved locally');await page.reload();await ready(page);
  await expect(cell(page,0,2)).toHaveText('20');
  await ribbon(page,'File');
  const [download]=await Promise.all([page.waitForEvent('download'),page.getByRole('button',{name:'Download XLSX',exact:true}).click()]);
@@ -488,7 +499,7 @@ test('structured tables support expansion totals styling and XLSX round trip',as
  await expect(cell(page,3,1)).toHaveText('20');
  await ribbon(page,'File');const [download]=await Promise.all([page.waitForEvent('download'),page.getByRole('button',{name:'Download XLSX',exact:true}).click()]);
  await page.locator('#xlsx-import').setInputFiles(await download.path());await expect(cell(page,3,1)).toHaveText('20');
- await page.getByRole('button',{name:'Save locally'}).click();await page.reload();await ready(page);await expect(cell(page,0,3)).toHaveText('20');
+ await page.getByRole('button',{name:'Save locally'}).click();await expect(page.locator('#result')).toContainText('saved locally');await page.reload();await ready(page);await expect(cell(page,0,3)).toHaveText('20');
  await ribbon(page,'Data');await page.getByRole('button',{name:'Tables',exact:true}).click();await expect(page.getByRole('dialog').getByText('Sheet1!A1:B3 + totals')).toBeVisible();
  await page.getByRole('button',{name:'Add row Sales'}).click();await page.getByRole('button',{name:'Close',exact:true}).click();
  await edit(page,3,1,'5');await expect(cell(page,4,1)).toHaveText('25');await expect(cell(page,0,3)).toHaveText('25');
@@ -510,7 +521,7 @@ test('pivot worksheet groups and filters recalculate with live chart and save',a
  await page.getByLabel('Filter column (optional)').fill('B');await page.getByLabel('Filter value',{exact:true}).fill('Jan');await page.locator('#pivot-save').click();
  await expect(page.locator('#pivot-result tfoot')).toContainText('12');
  await edit(page,2,2,'10');await expect(page.locator('#pivot-result tfoot')).toContainText('14');
- await page.getByRole('button',{name:'Save locally'}).click();await page.reload();await ready(page);
+ await page.getByRole('button',{name:'Save locally'}).click();await expect(page.locator('#result')).toContainText('saved locally');await page.reload();await ready(page);
  await page.locator('#pivot-workspace summary').click();await expect(page.locator('#pivot-result tfoot')).toContainText('14');
  await page.getByLabel('Go to cell').fill('E1');await page.getByRole('button',{name:'Go',exact:true}).click();
  await page.locator('#pivot-materialize').click();await expect(cell(page,1,4)).toHaveText('East');
@@ -542,7 +553,7 @@ test('dynamic FILTER spill tracks table expansion collisions undo and offline sa
  await page.getByRole('button',{name:'Undo',exact:true}).click();await page.getByRole('button',{name:'Undo',exact:true}).click();await expect(cell(page,2,4)).toHaveText('40');
  await page.getByRole('button',{name:'Redo',exact:true}).click();await page.getByRole('button',{name:'Redo',exact:true}).click();
  await edit(page,3,4,'');await expect(cell(page,3,4)).toHaveText('19');
- await page.getByRole('button',{name:'Save locally'}).click();await expect(page.locator('#runtime')).toHaveText('Offline ready',{timeout:20000});await context.setOffline(true);await page.reload();await ready(page);
+ await page.getByRole('button',{name:'Save locally'}).click();await expect(page.locator('#result')).toContainText('saved locally');await expect(page.locator('#runtime')).toHaveText('Offline ready',{timeout:20000});await context.setOffline(true);await page.reload();await ready(page);
  await expect(cell(page,3,4)).toHaveText('19');await cell(page,3,4).click();await expect(page.getByLabel('Cell input or formula',{exact:true})).toHaveAttribute('readonly','');
 });
 
@@ -558,7 +569,7 @@ test('advanced data tools sort, compact, split and filter with undo and XLSX per
  await range('A1:B4');await advanced();await page.getByLabel('Filter criteria').fill('A=West\nB>=20');await page.getByRole('button',{name:'Apply all criteria'}).click();
  await expect(cell(page,1,0)).toHaveCount(0);await expect(cell(page,2,0)).toHaveText('West');await expect(cell(page,3,0)).toHaveCount(0);
  await expect(page.locator('#filter-count')).toHaveText('2 hidden');
- await page.getByRole('button',{name:'Save locally'}).click();await page.reload();await expect(page.locator('#filter-count')).toHaveText('2 hidden');await expect(cell(page,2,1)).toHaveText('30');
+ await page.getByRole('button',{name:'Save locally'}).click();await expect(page.locator('#result')).toContainText('saved locally');await page.reload();await expect(page.locator('#filter-count')).toHaveText('2 hidden');await expect(cell(page,2,1)).toHaveText('30');
  await ribbon(page,'File');const pending=page.waitForEvent('download');await page.getByRole('button',{name:'Download XLSX'}).click();const path=await (await pending).path();
  page.on('dialog',d=>d.accept());await page.locator('#xlsx-import').setInputFiles(path);await expect(page.locator('#filter-count')).toHaveText('2 hidden');
  await ribbon(page,'Data');await page.getByRole('button',{name:'Clear filter',exact:true}).click();
@@ -585,7 +596,7 @@ test('print layout previews physical pages and exports PDF with persisted XLSX s
  const pdf=await page.pdf({path:info.outputPath('print-preview.pdf'),preferCSSPageSize:true,printBackground:true});
  expect(pdf.subarray(0,5).toString()).toBe('%PDF-');expect((pdf.toString('latin1').match(/\/Type\s*\/Page\b/g)||[]).length).toBe(4);
  await page.emulateMedia({media:'screen'});await page.evaluate(()=>{window.print=()=>{document.body.dataset.printInvoked='yes';};});await page.getByRole('button',{name:'Print / Save as PDF'}).click();await expect(page.locator('body')).toHaveAttribute('data-print-invoked','yes');
- await page.getByRole('button',{name:'Close preview'}).click();await page.getByRole('button',{name:'Save locally'}).click();await page.reload();await ready(page);await ribbon(page,'File');
+ await page.getByRole('button',{name:'Close preview'}).click();await page.getByRole('button',{name:'Save locally'}).click();await expect(page.locator('#result')).toContainText('saved locally');await page.reload();await ready(page);await ribbon(page,'File');
  await page.getByRole('button',{name:'Page layout / print'}).click();await expect(page.getByLabel('Print area')).toHaveValue('A1:C5');await expect(page.getByLabel('Left margin (in)')).toHaveValue('0.6');await expect(page.getByLabel('Row breaks before')).toHaveValue('3');await page.getByRole('button',{name:'Close',exact:true}).click();
  const dl=page.waitForEvent('download');await page.getByRole('button',{name:'Download XLSX'}).click();await page.locator('#xlsx-import').setInputFiles(await (await dl).path());await page.getByRole('button',{name:'Page layout / print'}).click();await expect(page.getByLabel('Column breaks before')).toHaveValue('B');await expect(page.getByLabel('Orientation')).toHaveValue('1');
  await page.getByLabel('Print area').fill('A1:XFD1048576');await page.getByRole('button',{name:'Apply and preview'}).click();await expect(page.locator('#print-status')).toContainText('exceeds');await page.getByRole('button',{name:'Reset layout'}).click();await expect(page.getByLabel('Print area')).toHaveValue('');
@@ -600,7 +611,7 @@ test('print scale shrinks or enlarges pagination and persists through XLSX',asyn
  await expect(page.locator('.print-paper')).toHaveCount(1);await expect(page.locator('.print-paper')).toContainText('Last cell');
  await expect(page.locator('.print-table')).toHaveCSS('zoom','0.5');await expect(page.locator('.print-header')).toHaveText('Revenue & expenses | 雪');await expect(page.locator('.print-footer')).toContainText('Internal');await expect(page.locator('.print-page-number')).toHaveText('Page 1 of 1');
  await page.getByRole('button',{name:'Close preview'}).click();
- await page.getByRole('button',{name:'Save locally'}).click();await page.reload();await ready(page);await ribbon(page,'File');
+ await page.getByRole('button',{name:'Save locally'}).click();await expect(page.locator('#result')).toContainText('saved locally');await page.reload();await ready(page);await ribbon(page,'File');
  await page.getByRole('button',{name:'Page layout / print'}).click();await expect(page.getByLabel('Print scale (%)')).toHaveValue('50');await expect(page.getByLabel('Page header')).toHaveValue('Revenue & expenses | 雪');
  await page.getByRole('button',{name:'Close',exact:true}).click();
  const dl=page.waitForEvent('download');await page.getByRole('button',{name:'Download XLSX'}).click();await page.locator('#xlsx-import').setInputFiles(await (await dl).path());
@@ -623,7 +634,7 @@ test('print titles repeat across vertical pages and survive local and XLSX round
  for(let i=0;i<count;i++){await expect(pages.nth(i)).toContainText('REPORT TITLE');await expect(pages.nth(i)).toContainText('Item heading');}
  await expect(pages.first()).toContainText('Body first');await expect(pages.last()).toContainText('Body last');await expect(pages.last()).not.toContainText('Body first');
  const pdf=await page.pdf({path:info.outputPath('repeat-report.pdf'),preferCSSPageSize:true,printBackground:true});expect((pdf.toString('latin1').match(/\/Type\s*\/Page\b/g)||[]).length).toBe(count);
- await page.getByRole('button',{name:'Close preview'}).click();await page.getByRole('button',{name:'Save locally'}).click();await page.reload();await ready(page);await ribbon(page,'File');
+ await page.getByRole('button',{name:'Close preview'}).click();await page.getByRole('button',{name:'Save locally'}).click();await expect(page.locator('#result')).toContainText('saved locally');await page.reload();await ready(page);await ribbon(page,'File');
  await page.getByRole('button',{name:'Page layout / print'}).click();await expect(page.getByLabel('Repeat title rows')).toHaveValue('1:2');await page.getByRole('button',{name:'Close',exact:true}).click();
  const dl=page.waitForEvent('download');await page.getByRole('button',{name:'Download XLSX'}).click();await page.locator('#xlsx-import').setInputFiles(await (await dl).path());await page.getByRole('button',{name:'Page layout / print'}).click();await expect(page.getByLabel('Repeat title rows')).toHaveValue('1:2');
  await page.getByLabel('Row breaks before').fill('2');await page.getByRole('button',{name:'Apply and preview'}).click();await expect(page.locator('#print-status')).toContainText('Repeat titles');
@@ -654,7 +665,7 @@ test('Northstar analytics 2400-order workbook updates charts, filtered detail an
  await cell(page,1,1).click();await page.getByLabel('Allowed value').selectOption('East');await expect(cell(page,1,6)).toHaveText('$132678.00');await expect(cell(page,5,1)).toHaveText('$11454.00');
  await expect(page.locator('#pivot-result')).toContainText('West');await expect(page.locator('#pivot-result')).toContainText('East');
  await page.getByRole('button',{name:'Region detail',exact:true}).click();await expect(cell(page,2,0)).toHaveAttribute('data-spill-child','');
- await page.getByRole('button',{name:'Save locally'}).click();await page.reload();await ready(page);await page.getByRole('button',{name:'Dashboard',exact:true}).click();await expect(cell(page,1,6)).toHaveText('$132678.00');
+ await page.getByRole('button',{name:'Save locally'}).click();await expect(page.locator('#result')).toContainText('saved locally');await page.reload();await ready(page);await page.getByRole('button',{name:'Dashboard',exact:true}).click();await expect(cell(page,1,6)).toHaveText('$132678.00');
 });
 
 test('professional functions, dotted autocomplete, error fallback and XLSX round trip',async({page})=>{
@@ -697,7 +708,7 @@ test('service analysis example updates regional metrics and stacked data offline
  await expect(page.locator('.chart-card[data-kind="6"]')).toHaveCount(1);await expect(page.locator('.chart-card[data-kind="7"]')).toHaveCount(1);
  await cell(page,1,1).click();await page.getByLabel('Allowed value').selectOption('South');await expect(cell(page,3,1)).toHaveText('8');
  await page.getByRole('button',{name:'Tickets',exact:true}).click();await edit(page,2,2,'15');await page.getByRole('button',{name:'Overview',exact:true}).click();await expect(cell(page,3,1)).toHaveText('10');await expect(cell(page,11,1)).toHaveText('Review');
- await page.getByRole('button',{name:'Save locally'}).click();await expect(page.locator('#runtime')).toHaveText('Offline ready',{timeout:20000});await context.setOffline(true);await page.reload();await expect(cell(page,3,1)).toHaveText('10');await expect(page.locator('.chart-card[data-kind="7"]')).toHaveCount(1);
+ await page.getByRole('button',{name:'Save locally'}).click();await expect(page.locator('#result')).toContainText('saved locally');await expect(page.locator('#runtime')).toHaveText('Offline ready',{timeout:20000});await context.setOffline(true);await page.reload();await expect(cell(page,3,1)).toHaveText('10');await expect(page.locator('.chart-card[data-kind="7"]')).toHaveCount(1);
 });
 
 test('worksheet layout hides, groups, resizes, navigates and saves original logical cells',async({page,context})=>{
@@ -711,7 +722,7 @@ test('worksheet layout hides, groups, resizes, navigates and saves original logi
  await axis.selectOption('1');await first.fill('B');await last.fill('B');await dialog.getByRole('button',{name:'Hide',exact:true}).click();await expect(cell(page,1,1)).toHaveCount(0);
  await dialog.getByRole('button',{name:'Close',exact:true}).click();await expect(cell(page,0,2)).toHaveText('40');
  await cell(page,0,0).click();await page.keyboard.press('ArrowRight');await expect(page.getByLabel('Cell input or formula')).toHaveValue('=SUM(B1:B4)');await page.keyboard.press('ArrowDown');await page.keyboard.press('ArrowDown');await expect(page.getByLabel('Go to cell')).toHaveValue('C5');
- await page.getByRole('button',{name:'Save locally'}).click();await expect(page.locator('#runtime')).toHaveText('Offline ready',{timeout:20000});
+ await page.getByRole('button',{name:'Save locally'}).click();await expect(page.locator('#result')).toContainText('saved locally');await expect(page.locator('#runtime')).toHaveText('Offline ready',{timeout:20000});
  await context.setOffline(true);await page.reload();await ready(page);await expect(cell(page,2,0)).toHaveCount(0);await expect(cell(page,1,1)).toHaveCount(0);
  await ribbon(page,'Format');await page.getByRole('button',{name:'Worksheet layout'}).click();
  await dialog.getByRole('button',{name:'Expand Rows 3:4',exact:true}).click();await axis.selectOption('1');await first.fill('B');await last.fill('B');await dialog.getByRole('button',{name:'Show',exact:true}).click();await dialog.getByRole('button',{name:'Close',exact:true}).click();
@@ -747,7 +758,7 @@ test('conditional color scales, duplicate highlights and data bars update on rec
  await expect(cell(page,0,0)).toHaveCSS('background-image',/50%/);await edit(page,0,0,'25');await expect(cell(page,0,0)).toHaveCSS('background-image',/25%/);
  await edit(page,0,1,'West');await edit(page,1,1,'west');await page.getByLabel('Go to cell').fill('B1:B2');await page.getByRole('button',{name:'Go',exact:true}).click();await ribbon(page,'Format');await page.getByRole('button',{name:'Color scales / data bars'}).click();await d.getByLabel('Rule type').selectOption('1');await d.getByLabel('Highlight / high color').fill('#ff0000');await d.getByRole('button',{name:'Apply rule'}).click();await expect(cell(page,0,1)).toHaveCSS('background-color','rgb(255, 0, 0)');
  await edit(page,1,1,'North');await expect(cell(page,0,1)).not.toHaveCSS('background-color','rgb(255, 0, 0)');
- await page.getByRole('button',{name:'Save locally'}).click();await page.reload();await ready(page);await expect(cell(page,0,0)).toHaveCSS('background-image',/25%/);
+ await page.getByRole('button',{name:'Save locally'}).click();await expect(page.locator('#result')).toContainText('saved locally');await page.reload();await ready(page);await expect(cell(page,0,0)).toHaveCSS('background-image',/25%/);
 });
 
 test('table manager header picker sorts records and filters appended rows without moving totals',async({page})=>{
@@ -766,7 +777,7 @@ test('Harborlight planner offline example links cash, validated assumptions and 
  await expect(cell(page,3,1)).toHaveText('$173100.00');await expect(cell(page,7,1)).toHaveText('$7523.00');await expect(cell(page,8,1)).toHaveText('18');
  const payment=await cell(page,6,1).textContent();await page.getByRole('button',{name:'Assumptions',exact:true}).click();await edit(page,2,1,'1');await expect(page.locator('#result')).toContainText('rejected by validation');await edit(page,2,1,'0.08');
  await page.getByRole('button',{name:'Overview',exact:true}).click();await expect(cell(page,6,1)).not.toHaveText(payment);
- await page.getByRole('button',{name:'Inventory',exact:true}).click();await expect(cell(page,1,7)).toHaveText('$157.50');await expect(cell(page,1,10)).toHaveCount(0);await page.getByRole('button',{name:'Save locally'}).click();
+ await page.getByRole('button',{name:'Inventory',exact:true}).click();await expect(cell(page,1,7)).toHaveText('$157.50');await expect(cell(page,1,10)).toHaveCount(0);await page.getByRole('button',{name:'Save locally'}).click();await expect(page.locator('#result')).toContainText('saved locally');
  await expect(page.locator('#runtime')).toHaveText('Offline ready',{timeout:20000});await context.setOffline(true);await page.reload();await ready(page);
  await page.getByRole('button',{name:'Overview',exact:true}).click();await expect(cell(page,3,1)).toHaveText('$173100.00');await expect(cell(page,6,1)).not.toHaveText(payment);
  await ribbon(page,'File');const [dl]=await Promise.all([page.waitForEvent('download'),page.getByRole('button',{name:'Download XLSX',exact:true}).click()]);await page.locator('#xlsx-import').setInputFiles(await dl.path());await expect(cell(page,3,1)).toHaveText('$173100.00');
@@ -852,8 +863,41 @@ test('large sparse workbook navigation, page shortcuts and offline persistence',
  await edit(page,0,0,'=Sheet1!B1*2');await expect(cell(page,0,0)).toHaveText('16386');
  await page.keyboard.press('Control+PageUp');await expect(page.getByRole('grid')).toHaveAttribute('aria-label','Sheet1');await expect(cell(page,0,0)).toBeFocused();
  await page.keyboard.press('Control+PageDown');await expect(page.getByRole('grid')).toHaveAttribute('aria-label','Summary');await expect(cell(page,0,0)).toBeFocused();
- await page.getByRole('button',{name:'Save locally'}).click();await expect(page.locator('#runtime')).toHaveText('Offline ready',{timeout:20000});
+ await page.getByRole('button',{name:'Save locally'}).click();await expect(page.locator('#result')).toContainText('saved locally');await expect(page.locator('#runtime')).toHaveText('Offline ready',{timeout:20000});
  await context.setOffline(true);await page.reload();await readyOffline();
  async function readyOffline(){await expect(page.locator('#runtime')).toHaveText('Offline ready',{timeout:20000});}
  await page.getByRole('button',{name:'Summary',exact:true}).click();await expect(cell(page,0,0)).toHaveText('16386');
+});
+
+test('professional number formats persist and roundtrip XLSX without changing formulas',async({page})=>{
+ await ready(page);
+ await edit(page,0,0,'-1234.5');await edit(page,1,0,'1234.5');await edit(page,2,0,'1.5');await edit(page,3,0,'=A2/100');
+ await ribbon(page,'Format');
+ for(const [r,kind,value] of [[0,'5','($1,234.50)'],[1,'6','1.23E+03'],[2,'7','12:00:00'],[3,'23','12.345']]){
+  await cell(page,r,0).click();await page.getByLabel('Number format',{exact:true}).selectOption(kind);
+  await expect(cell(page,r,0)).toHaveText(value);
+ }
+ await page.getByRole('button',{name:'Save locally'}).click();await expect(page.locator('#result')).toContainText('saved locally');
+ await page.reload();await expect(cell(page,0,0)).toHaveText('($1,234.50)');
+ await ribbon(page,'File');const pending=page.waitForEvent('download');await page.getByRole('button',{name:'Download XLSX'}).click();
+ await page.locator('#xlsx-import').setInputFiles(await (await pending).path());
+ await expect(page.locator('#result')).toContainText('Imported');
+ await expect(cell(page,0,0)).toHaveText('($1,234.50)');await expect(cell(page,1,0)).toHaveText('1.23E+03');await expect(cell(page,2,0)).toHaveText('12:00:00');await expect(cell(page,3,0)).toHaveText('12.345');
+ await cell(page,3,0).click();await expect(page.getByLabel('Cell input or formula')).toHaveValue('=A2/100');
+});
+
+test('workbook-wide finding follows sheet order and replace undoes across sheets',async({page})=>{
+ await ready(page);await edit(page,0,0,'Cat');
+ await page.getByLabel('Worksheet name').fill('Other');await page.getByRole('button',{name:'Add sheet'}).click();
+ await edit(page,1,1,'cathedral');
+ await page.getByRole('button',{name:'Sheet1',exact:true}).click();await cell(page,0,0).click();
+ await ribbon(page,'Data');await page.getByLabel('All worksheets').check();await page.locator('#data-find').fill('cat');
+ await page.getByRole('button',{name:'Find next'}).click();await expect(cell(page,1,1)).toHaveAttribute('data-active','');
+ await expect(page.getByRole('button',{name:'Other',exact:true})).toHaveAttribute('aria-pressed','true');
+ await page.locator('#data-replace').fill('dog');await page.getByRole('button',{name:'Replace all'}).click();
+ await expect(page.locator('#result')).toContainText('Replaced in 2 cell(s)');
+ await expect(cell(page,1,1)).toHaveText('doghedral');
+ await page.getByRole('button',{name:'Sheet1',exact:true}).click();await expect(cell(page,0,0)).toHaveText('dog');
+ await page.getByRole('button',{name:'Undo',exact:true}).click();await expect(cell(page,0,0)).toHaveText('Cat');
+ await page.getByRole('button',{name:'Other',exact:true}).click();await expect(cell(page,1,1)).toHaveText('cathedral');
 });

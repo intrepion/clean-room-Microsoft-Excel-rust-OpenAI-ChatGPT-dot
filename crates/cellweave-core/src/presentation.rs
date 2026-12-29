@@ -25,8 +25,8 @@ impl CellStyle {
             && words[3] <= 0xffffff
             && words[4] <= DEFAULT_BACKGROUND
             && words[5] <= 3
-            && words[6] <= 4)
-            .then_some(Self(words))
+            && matches!(words[6], 0..=8 | 10..=16 | 20..=26 | 30..=36 | 40..=46))
+        .then_some(Self(words))
     }
     pub fn words(self) -> [u32; 7] {
         self.0
@@ -44,9 +44,75 @@ impl CellStyle {
             2 => format!("${number:.2}"),
             3 => format!("{:.2}%", number * 100.),
             4 => date_label(*number).unwrap_or_else(|| value.to_string()),
+            5 if *number == 0. => "$ —".into(),
+            5 if *number < 0. => format!("(${})", grouped(number.abs(), 2)),
+            5 => format!("${}", grouped(*number, 2)),
+            6 => scientific(*number),
+            7 | 8 => time_label(*number, self.0[6] == 8).unwrap_or_else(|| value.to_string()),
+            10..=16 => format!(
+                "{number:.precision$}",
+                precision = (self.0[6] - 10) as usize
+            ),
+            20..=26 => grouped(*number, (self.0[6] - 20) as usize),
+            30..=36 => format!(
+                "{:.precision$}%",
+                number * 100.,
+                precision = (self.0[6] - 30) as usize
+            ),
+            40..=46 => format!(
+                "${number:.precision$}",
+                precision = (self.0[6] - 40) as usize
+            ),
             _ => value.to_string(),
         }
     }
+}
+
+// Group the already-rounded ASCII integer component. Formatting cannot
+// alter the underlying numeric value or its evaluation.
+fn grouped(number: f64, precision: usize) -> String {
+    let raw = format!("{number:.precision$}");
+    let (sign, rest) = raw
+        .strip_prefix('-')
+        .map_or(("", raw.as_str()), |v| ("-", v));
+    let (integer, fraction) = rest
+        .split_once('.')
+        .map_or((rest, None), |(a, b)| (a, Some(b)));
+    let mut result = String::from(sign);
+    for (index, c) in integer.chars().enumerate() {
+        if index != 0 && (integer.len() - index).is_multiple_of(3) {
+            result.push(',');
+        }
+        result.push(c);
+    }
+    if let Some(fraction) = fraction {
+        result.push('.');
+        result.push_str(fraction);
+    }
+    result
+}
+fn scientific(number: f64) -> String {
+    let raw = format!("{number:.2E}");
+    let Some((mantissa, exponent)) = raw.split_once('E') else {
+        return raw;
+    };
+    let Ok(exponent) = exponent.parse::<i32>() else {
+        return raw;
+    };
+    format!("{mantissa}E{exponent:+03}")
+}
+fn time_label(serial: f64, elapsed: bool) -> Option<String> {
+    if !serial.is_finite() || !(0. ..=2_958_465.).contains(&serial) {
+        return None;
+    }
+    let seconds = (if elapsed { serial } else { serial.fract() } * 86_400.).round() as u64;
+    let seconds = if elapsed { seconds } else { seconds % 86_400 };
+    Some(format!(
+        "{:02}:{:02}:{:02}",
+        seconds / 3600,
+        seconds / 60 % 60,
+        seconds % 60
+    ))
 }
 
 /// Excel-compatible 1900 date serial display (including serial 60).

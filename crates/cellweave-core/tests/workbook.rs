@@ -582,7 +582,7 @@ fn style_numbers_dates_and_limits() {
         (3, 0x1000000),
         (4, 0x1000001),
         (5, 4),
-        (6, 5),
+        (6, 9),
         (7, 0),
     ] {
         assert!(plain.with_field(field, value).is_none());
@@ -2795,4 +2795,80 @@ fn selection_summary_unique_numeric_cells_and_errors() {
         w.selection_summary(id, &[range("A1", "A1")]).unwrap().sum,
         Some(1e308)
     );
+}
+
+#[test]
+fn professional_number_formats_are_bounded_and_display_only() {
+    use cellweave_core::{CellStyle, Value};
+    let plain = CellStyle::default();
+    for (kind, number, expected) in [
+        (5, -1234.5, "($1,234.50)"),
+        (5, 0.0, "$ —"),
+        (6, 1234.5, "1.23E+03"),
+        (6, -0.000123, "-1.23E-04"),
+        (7, 1.5, "12:00:00"),
+        (7, 0.99999999, "00:00:00"),
+        (7, -0.25, "-0.25"),
+        (8, 2.5, "60:00:00"),
+        (8, -2.5, "-2.5"),
+        (10, 1.25, "1"),
+        (13, 1.25, "1.250"),
+        (20, -1234.5, "-1,234"),
+        (23, -1234.5, "-1,234.500"),
+        (32, 0.125, "12.50%"),
+        (44, 12.345, "$12.3450"),
+    ] {
+        let style = plain.with_field(6, kind).unwrap();
+        assert_eq!(style.display(&Value::Number(number)), expected);
+        assert_eq!(style.display(&Value::Text("text".into())), "text");
+    }
+    for invalid in [9, 17, 19, 27, 37, 47, u32::MAX] {
+        assert!(plain.with_field(6, invalid).is_none());
+    }
+}
+
+#[test]
+fn workbook_find_replace_wraps_and_is_one_atomic_undo() {
+    use cellweave_core::{CellRange, ValidationRule, Workbook};
+    let mut book = Workbook::default();
+    let first = book.sheets().next().unwrap().0;
+    let second = book.add_sheet("Other").unwrap();
+    book.set(first, a("A1"), "Cat").unwrap();
+    book.set(second, a("B2"), "cathedral").unwrap();
+    book.set(second, a("C3"), "CAT").unwrap();
+    assert_eq!(
+        book.find_next_workbook(first, "cat", a("A1"), false)
+            .unwrap(),
+        Some((second, a("B2")))
+    );
+    assert_eq!(
+        book.find_next_workbook(second, "cat", a("C3"), false)
+            .unwrap(),
+        Some((first, a("A1")))
+    );
+    assert_eq!(
+        book.find_next_workbook(first, "cat", a("A1"), true)
+            .unwrap(),
+        Some((second, a("B2")))
+    );
+    assert_eq!(
+        book.find_next_workbook(first, "none", a("A1"), false)
+            .unwrap(),
+        None
+    );
+    assert_eq!(book.replace_all_workbook("cat", "dog", false).unwrap(), 3);
+    assert_eq!(book.sheet(first).unwrap().input(a("A1")), "dog");
+    assert_eq!(book.sheet(second).unwrap().input(a("B2")), "doghedral");
+    book.undo().unwrap();
+    assert_eq!(book.sheet(first).unwrap().input(a("A1")), "Cat");
+    assert_eq!(book.sheet(second).unwrap().input(a("B2")), "cathedral");
+    book.redo().unwrap();
+    assert_eq!(book.sheet(second).unwrap().input(a("C3")), "dog");
+    let rule = ValidationRule::new(CellRange::new(a("C3"), a("C3")), vec!["dog".into()]).unwrap();
+    book.add_validation(second, rule).unwrap();
+    assert!(book.replace_all_workbook("dog", "bird", false).is_err());
+    assert_eq!(book.sheet(first).unwrap().input(a("A1")), "dog");
+    assert_eq!(book.sheet(second).unwrap().input(a("C3")), "dog");
+    assert!(book.replace_all_workbook("", "x", false).is_err());
+    assert_eq!(book.replace_all_workbook("none", "x", true).unwrap(), 0);
 }
