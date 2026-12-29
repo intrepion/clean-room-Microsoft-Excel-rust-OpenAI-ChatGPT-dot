@@ -16,6 +16,8 @@ mutants=[
  ('lib.rs','validation_bypass','is_some_and(|rule| !rule.allows(input))','is_some_and(|rule| false && !rule.allows(input))'),
  ('advanced_formulas.rs','multi_criteria','if !criterion.matches(&v) {','if criterion.matches(&v) {'),
  ('arrays.rs','spill_collision','!self.source.input(cell).is_empty() || state.children.contains_key(&cell)','state.children.contains_key(&cell)'),
+ ('selection.rs','selection_wrong_sum','sum += n;','sum -= n;'),
+ ('selection.rs','selection_error_count','Value::Error(_) => summary.errors += 1,','Value::Error(_) => summary.errors += 0,'),
  ('pivot.rs','pivot_sum','self.sum += n;','self.sum -= n;'),
  ('lib.rs','boolean_function_inversion','return Ok(Value::Bool(name == "TRUE"));','return Ok(Value::Bool(name == "FALSE"));'),
  ('advanced_formulas.rs','conditional_minimum','self.total.min(number)','self.total.max(number)'),

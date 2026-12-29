@@ -16,7 +16,9 @@ pub use pivot::{MAX_PIVOT_COLUMNS, MAX_PIVOT_ROWS, MAX_PIVOTS, PivotData, PivotS
 pub use printing::{MAX_PRINT_BREAKS, MAX_PRINT_CELLS, MAX_PRINT_PAGES, PrintPlan, PrintSettings};
 mod references;
 mod rich_conditions;
+mod selection;
 pub use rich_conditions::{MAX_DUPLICATE_CELLS, MAX_RICH_CONDITIONS, RichCondition};
+pub use selection::{MAX_SUMMARY_CELLS, SelectionSummary};
 mod workbook;
 pub use presentation::{
     CellStyle, ChartData, ChartSeries, ChartSpec, ConditionalRule, DEFAULT_BACKGROUND,

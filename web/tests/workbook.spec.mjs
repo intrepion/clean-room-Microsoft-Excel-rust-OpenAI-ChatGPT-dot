@@ -762,7 +762,7 @@ test('table manager header picker sorts records and filters appended rows withou
 });
 
 test('Harborlight planner offline example links cash, validated assumptions and inventory',async({page,context})=>{
- await ready(page);await expect(page.locator('.sub')).toContainText('v0.8');await ribbon(page,'File');await page.getByRole('button',{name:'Operations planner'}).click();
+ await ready(page);await expect(page.locator('.sub')).toContainText('v0.9');await ribbon(page,'File');await page.getByRole('button',{name:'Operations planner'}).click();
  await expect(cell(page,3,1)).toHaveText('$173100.00');await expect(cell(page,7,1)).toHaveText('$7523.00');await expect(cell(page,8,1)).toHaveText('18');
  const payment=await cell(page,6,1).textContent();await page.getByRole('button',{name:'Assumptions',exact:true}).click();await edit(page,2,1,'1');await expect(page.locator('#result')).toContainText('rejected by validation');await edit(page,2,1,'0.08');
  await page.getByRole('button',{name:'Overview',exact:true}).click();await expect(cell(page,6,1)).not.toHaveText(payment);
@@ -787,4 +787,73 @@ test('reusable templates work offline and are fresh independently editable workb
  await edit(page,1,0,'Design');await edit(page,1,3,'8');await edit(page,1,4,'3');await page.getByRole('button',{name:'Progress',exact:true}).click();await expect(cell(page,3,1)).toHaveText('5');
  await ribbon(page,'File');await page.getByRole('button',{name:'Templates',exact:true}).click();await page.getByRole('button',{name:'Use cash flow template'}).click();
  await expect(cell(page,1,1)).toHaveText('0');
+});
+
+test('formula combobox maintains active option, escape and cell focus',async({page})=>{
+ await ready(page);await edit(page,0,0,'3');await edit(page,1,0,'5');
+ await cell(page,0,1).click();await page.keyboard.press('F2');
+ const f=page.getByRole('combobox',{name:'Cell input or formula'});
+ await f.fill('=SUM');
+ await expect(f).toHaveAttribute('aria-autocomplete','list');await expect(f).toHaveAttribute('aria-expanded','true');
+ await expect(f).toBeFocused();
+ const active=()=>f.getAttribute('aria-activedescendant');
+ const initial=await active();expect(initial).toBeTruthy();
+ await expect(page.locator('#'+initial)).toHaveAttribute('aria-selected','true');
+ await f.press('ArrowDown');const next=await active();expect(next).not.toBe(initial);
+ await expect(page.locator('#'+next)).toHaveAttribute('aria-selected','true');
+ await f.press('Escape');await expect(f).toHaveValue('=SUM');await expect(f).toBeFocused();
+ await expect(f).toHaveAttribute('aria-expanded','false');await expect(f).not.toHaveAttribute('aria-activedescendant',/./);
+ await f.fill('=SU');await f.press('Tab');await expect(f).toHaveValue('=SUM(');
+ await f.pressSequentially('A1:A2)');await f.press('Enter');
+ await expect(cell(page,0,1)).toHaveText('8');await expect(cell(page,0,1)).toBeFocused();
+});
+
+test('selection status aggregates overlapping ranges and rejects expensive selections',async({page})=>{
+ await ready(page);
+ for(const [r,c,v] of [[0,0,'4'],[1,0,'=A1*2'],[2,0,"'11"],[3,0,'TRUE'],[4,0,'=1/0']])await edit(page,r,c,v);
+ const go=async(value)=>{await page.getByLabel('Go to cell').fill(value);await page.getByRole('button',{name:'Go',exact:true}).click();};
+ await go('A1:A3,A2:A6');
+ const status=page.locator('#selection-summary');
+ await expect(status).toHaveText('Cells: 6 · Count: 5 · Numbers: 2 · Errors: 1 · Sum: 12 · Average: 6 · Min: 4 · Max: 8');
+ await go('A1:A4097');await expect(status).toHaveText('Statistics unavailable: selection exceeds 4,096 cells.');
+ expect(await page.locator('td[data-r]').count()).toBeLessThan(1500);
+ await go('A3:A6');await expect(status).toHaveText('Cells: 4 · Count: 3 · Numbers: 0 · Errors: 1');
+ await go('XFD1048576');await expect(cell(page,1048575,16383)).toBeFocused();
+ await expect(status).toHaveText('');
+});
+
+test('keyboard fill down and right are atomic and translate references',async({page})=>{
+ await ready(page);await edit(page,0,0,'3');await edit(page,1,0,'5');await edit(page,2,0,'7');await edit(page,0,1,'=A1*2');
+ await page.getByLabel('Go to cell').fill('B1:B3');await page.getByRole('button',{name:'Go',exact:true}).click();
+ await page.keyboard.press('Control+d');await expect(cell(page,1,1)).toHaveText('10');await expect(cell(page,2,1)).toHaveText('14');
+ await page.keyboard.press('Control+z');await expect(cell(page,1,1)).toHaveText('');await expect(cell(page,2,1)).toHaveText('');
+ await page.keyboard.press('Control+y');await expect(cell(page,2,1)).toHaveText('14');
+ await page.getByLabel('Go to cell').fill('D1:F1');await page.getByRole('button',{name:'Go',exact:true}).click();
+ await edit(page,0,3,'=A1+$A$2');await page.getByLabel('Go to cell').fill('D1:F1');await page.getByRole('button',{name:'Go',exact:true}).click();
+ await page.keyboard.press('Control+r');await expect(cell(page,0,4)).toHaveText('11');await expect(cell(page,0,5)).toHaveText('5');
+ await page.keyboard.press('Control+z');await expect(cell(page,0,4)).toHaveText('');await expect(cell(page,0,5)).toHaveText('');
+});
+
+test('large sparse workbook navigation, page shortcuts and offline persistence',async({page,context})=>{
+ await ready(page);
+ const cells=Array.from({length:8192},(_,i)=>['A'+(i*100+1),String(i+1)]);
+ cells.push(['XFD1048576','far'],['B1','=A1+A819101']);
+ const fixture={version:1,title:'Sparse inventory',cells};
+ await ribbon(page,'File');await page.locator('#import').setInputFiles({name:'sparse.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(fixture))});
+ await expect(cell(page,0,1)).toHaveText('8193');
+ await cell(page,0,1).click();await page.keyboard.press('PageDown');
+ expect(Number(await page.locator('[data-active]').getAttribute('data-r'))).toBeGreaterThan(0);
+ await page.keyboard.press('Control+Home');await expect(cell(page,0,0)).toBeFocused();
+ await page.getByLabel('Go to cell').fill('XFD1048576');await page.getByRole('button',{name:'Go',exact:true}).click();
+ await expect(cell(page,1048575,16383)).toHaveText('far');
+ expect(await page.locator('td[data-r]').count()).toBeLessThan(1500);
+ await page.keyboard.press('Control+Home');await expect(cell(page,0,0)).toBeFocused();
+ await page.getByLabel('Worksheet name').fill('Summary');await page.getByRole('button',{name:'Add sheet'}).click();
+ await edit(page,0,0,'=Sheet1!B1*2');await expect(cell(page,0,0)).toHaveText('16386');
+ await page.keyboard.press('Control+PageUp');await expect(page.getByRole('grid')).toHaveAttribute('aria-label','Sheet1');await expect(cell(page,0,0)).toBeFocused();
+ await page.keyboard.press('Control+PageDown');await expect(page.getByRole('grid')).toHaveAttribute('aria-label','Summary');await expect(cell(page,0,0)).toBeFocused();
+ await page.getByRole('button',{name:'Save locally'}).click();await expect(page.locator('#runtime')).toHaveText('Offline ready',{timeout:20000});
+ await context.setOffline(true);await page.reload();await readyOffline();
+ async function readyOffline(){await expect(page.locator('#runtime')).toHaveText('Offline ready',{timeout:20000});}
+ await page.getByRole('button',{name:'Summary',exact:true}).click();await expect(cell(page,0,0)).toHaveText('16386');
 });

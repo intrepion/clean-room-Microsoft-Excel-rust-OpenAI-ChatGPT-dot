@@ -5,7 +5,7 @@ const base = import.meta.env.BASE_URL;
 <html lang="en">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="description" content="An original offline-first spreadsheet workspace."><meta name="theme-color" content="#163842"><link rel="manifest" href={`${base.replace(/\/$/,'')}/manifest.webmanifest`}><link rel="apple-touch-icon" href={`${base.replace(/\/$/,'')}/icons/cellweave-192.png`}><title>Cellweave | Spreadsheet</title></head>
 <body data-base={base}>
-<header class="top"><div class="mark" aria-hidden="true">▦</div><div><strong>Cellweave</strong><span class="sub">Workbook workspace · v0.8</span></div><span id="runtime" role="status">Loading calculation engine…</span></header>
+<header class="top"><div class="mark" aria-hidden="true">▦</div><div><strong>Cellweave</strong><span class="sub">Workbook workspace · v0.9</span></div><span id="runtime" role="status">Loading calculation engine…</span></header>
 <main>
 <div class="ribbon-header">
   <div id="ribbon-tabs" class="ribbon-tabs" role="tablist" aria-label="Worksheet ribbon">
@@ -29,7 +29,7 @@ const base = import.meta.env.BASE_URL;
 
 <section id="ribbon-edit" class="toolbar ribbon-panel" role="tabpanel" aria-labelledby="ribbon-edit-tab" hidden>
   <button id="copy-range" title="Copy selection within Cellweave" disabled>Copy range</button><button id="cut-range" title="Move selection on paste" disabled>Cut range</button><button id="paste-range" title="Paste the last copied or cut Cellweave range" disabled>Paste copied range</button><button id="paste-special" disabled>Paste special</button><button id="clear-range" disabled>Clear contents</button>
-  <button id="fill-down" disabled>Fill down</button><button id="fill-right" disabled>Fill right</button><button id="insert-row" disabled>Insert row</button><button id="delete-row" disabled>Delete row</button><button id="insert-col" disabled>Insert column</button><button id="delete-col" disabled>Delete column</button>
+  <button id="fill-down" title="Fill down (Ctrl/Command+D)" disabled>Fill down</button><button id="fill-right" title="Fill right (Ctrl/Command+R)" disabled>Fill right</button><button id="insert-row" disabled>Insert row</button><button id="delete-row" disabled>Delete row</button><button id="insert-col" disabled>Insert column</button><button id="delete-col" disabled>Delete column</button>
 </section>
 <section id="ribbon-format" class="format-tools ribbon-panel" role="tabpanel" aria-labelledby="ribbon-format-tab" hidden>
   <button id="format-bold" aria-pressed="false" aria-label="Bold" title="Bold" disabled><strong>B</strong></button>
@@ -182,12 +182,12 @@ const base = import.meta.env.BASE_URL;
 </dialog>
 <section class="formula-row" aria-label="Formula bar">
   <label>Go to cell <input id="address" value="A1" maxlength="512" title="Cell or ranges, for example A1:B5,D2:D4" disabled></label><button id="go" disabled>Go</button>
-  <label class="formula">fx <input id="formula" aria-label="Cell input or formula" placeholder="Type a value or =SUM(A1:A4)" maxlength="16384" disabled></label>
+  <label class="formula">fx <input id="formula" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="formula-suggestions" aria-label="Cell input or formula" placeholder="Type a value or =SUM(A1:A4)" maxlength="16384" disabled></label>
   <button id="apply" class="primary" disabled>Apply</button><label id="validation-picker" hidden>Allowed value <select id="validation-choice" disabled></select></label>
   <span id="numeric-hint" role="status" hidden></span><div id="formula-audit" hidden><output id="formula-hint" aria-live="polite"></output><div id="formula-refs" aria-label="Formula references"></div></div>
   <div id="formula-suggestions" role="listbox" aria-label="Formula suggestions" hidden></div>
 </section>
-<div class="bottom"><span id="selection">A1</span><span id="result" aria-live="polite" role="status"></span></div>
+<div class="bottom"><span id="selection">A1</span><span id="selection-summary" role="status" aria-label="Selection statistics"></span><span id="result" aria-live="polite" role="status"></span></div>
 <div class="workspace"><div class="sheet-scroll" tabindex="0" aria-label="Worksheet viewport"><div class="sheet-track"><table id="grid" role="grid" aria-label="Sheet 1" aria-rowcount="1048576" aria-colcount="16384" aria-multiselectable="true"><thead></thead><tbody></tbody></table></div></div></div>
 <section class="sheet-tools" aria-label="Worksheet tools">
   <div id="sheet-tabs" class="sheet-tabs" aria-label="Worksheets"></div>
@@ -265,7 +265,7 @@ type Engine={
   cw_style:(r:number,c:number)=>number;cw_display_style:(r:number,c:number)=>number;cw_condition:(r1:number,c1:number,r2:number,c2:number,op:number,threshold:number,bg:number)=>number;cw_conditions_clear:(r1:number,c1:number,r2:number,c2:number)=>number;cw_format_range:(r1:number,c1:number,r2:number,c2:number,field:number,value:number)=>number;cw_column_widths:()=>number;cw_row_heights:()=>number;cw_resize_column:(c:number,width:number)=>number;cw_axis_edit:(axis:number,first:number,last:number,action:number,value:number)=>number;cw_axis_hidden:(axis:number)=>number;cw_axis_groups:(axis:number)=>number;cw_numeric_validation:(r1:number,c1:number,r2:number,c2:number,kind:number,min:number,max:number)=>number;cw_numeric_bounds:(r:number,c:number)=>number;cw_rich_condition:(r1:number,c1:number,r2:number,c2:number,kind:number,min:number,max:number,low:number,high:number)=>number;cw_data_bar:(r:number,c:number)=>number;
   cw_chart_count:()=>number;cw_chart_edit:(index:number,r1:number,c1:number,r2:number,c2:number,kind:number)=>number;cw_chart_remove:(index:number)=>number;cw_chart_snapshot:(index:number)=>number;
   cw_xlsx_import:()=>number;cw_xlsx_export:()=>number;cw_xlsx_error:()=>number;
-  cw_undo:()=>number;cw_redo:()=>number;cw_can_undo:()=>number;cw_can_redo:()=>number;cw_book_import:()=>number;cw_book_export:()=>number;
+  cw_selection_summary:()=>number;cw_undo:()=>number;cw_redo:()=>number;cw_can_undo:()=>number;cw_can_redo:()=>number;cw_book_import:()=>number;cw_book_export:()=>number;
 };
 const byId=<T extends HTMLElement=HTMLElement>(id:string)=>document.getElementById(id) as T;
 const formula=byId<HTMLInputElement>('formula'), address=byId<HTMLInputElement>('address'), grid=byId<HTMLTableElement>('grid');
@@ -297,6 +297,29 @@ function selectedRange():Range{
   return range;
 }
 function selectedRanges(){const primary=selectedRange();return [...extraRanges.filter((r,i)=>!sameRange(r,primary)&&extraRanges.findIndex(v=>sameRange(v,r))===i),primary];}
+let summaryTimer=0;
+function scheduleSummary(){
+  clearTimeout(summaryTimer);
+  const status=byId('selection-summary');
+  status.textContent='';
+  const ranges=selectedRanges();
+  if(ranges.length===1&&rangeArea(ranges[0])===1)return;
+  if(ranges.reduce((n,r)=>n+rangeArea(r),0)>4096){status.textContent='Statistics unavailable: selection exceeds 4,096 cells.';return;}
+  // Defer calculation until the selection settles. No summary scan per drag event.
+  summaryTimer=window.setTimeout(()=>{
+    wireWords(ranges.map(r=>[r.top,r.left,r.bottom,r.right]));
+    const ptr=engine.cw_selection_summary();
+    if(!ptr){status.textContent='Statistics unavailable for this selection.';return;}
+    const [cells,count,numeric,errors,sum,average,min,max]=decoder.decode(output(ptr)).split('\t');
+    const parts=['Cells: '+cells,'Count: '+count,'Numbers: '+numeric];
+    if(Number(errors)>0)parts.push('Errors: '+errors);
+    if(Number(numeric)>0){
+      const display=(v:string)=>v===''?'unavailable':String(Number(v));
+      parts.push('Sum: '+display(sum),'Average: '+display(average),'Min: '+display(min),'Max: '+display(max));
+    }
+    status.textContent=parts.join(' · ');
+  },120);
+}
 function singleRange(){if(selectedRanges().length>1)throw Error('This operation requires one contiguous range. Choose a single range first.');return selectedRange();}
 function rangeArea(r:Range){return (r.bottom-r.top+1)*(r.right-r.left+1);}
 function checkSelection(ranges:Range[]){for(const r of ranges)checkRange(r);if(ranges.length>16||ranges.reduce((n,r)=>n+rangeArea(r),0)>RANGE_MAX)throw Error('Selection exceeds 16 ranges or 100,000 cells.');}
@@ -626,7 +649,7 @@ function select(r:number,c:number,focus=false,extend=false,add=false){
   if(!g.rowList.includes(row))viewport.scrollTop=rowScroll(row);
   if(!g.colList.includes(col))viewport.scrollLeft=Math.max(0,colOffsets[col]-colOffsets[g.frozen.cols]);
   render(false);paintSelection(focus);
-  address.value=label(row,col);const range=selectedRange(),ranges=selectedRanges();selection.textContent=range.top===range.bottom&&range.left===range.right?address.value:rangeText(range);if(ranges.length>1){address.value=ranges.map(rangeText).join(', ');selection.textContent=ranges.length+' ranges · '+address.value;}formula.value=cell(row,col,true);const child=spillChild(row,col);formula.readOnly=Boolean(child);formula.placeholder=child?'Spill from '+label(child.top,child.left):'Type a value or =SUM(A1:A4)';hideSuggestions();updateFormulaAudit();updateFormatting();updateDataSelection();if(chartSelection<0)byId<HTMLInputElement>('chart-range').value=rangeText(range);
+  address.value=label(row,col);const range=selectedRange(),ranges=selectedRanges();selection.textContent=range.top===range.bottom&&range.left===range.right?address.value:rangeText(range);if(ranges.length>1){address.value=ranges.map(rangeText).join(', ');selection.textContent=ranges.length+' ranges · '+address.value;}formula.value=cell(row,col,true);const child=spillChild(row,col);formula.readOnly=Boolean(child);formula.placeholder=child?'Spill from '+label(child.top,child.left):'Type a value or =SUM(A1:A4)';hideSuggestions();updateFormulaAudit();updateFormatting();updateDataSelection();scheduleSummary();if(chartSelection<0)byId<HTMLInputElement>('chart-range').value=rangeText(range);
 }
 let chartSheet=-1,chartSelection=-1,chartSnapshots:ChartSnapshot[]=[];
 function rangeText(range:Range){return label(range.top,range.left)+':'+label(range.bottom,range.right);}
@@ -659,7 +682,7 @@ function chartSave(update:boolean){
   }catch(err){report(String(err));}
 }
 function render(force=true){
-  if(force){loadWidths();merges=readMerges();loadSpills();renderCharts();renderPivots();}
+  if(force){loadWidths();merges=readMerges();loadSpills();renderCharts();renderPivots();scheduleSummary();}
   const g=geometry(),signature=g.rowList.join(',')+'|'+g.colList.join(',')+'|'+g.frozen.rows+','+g.frozen.cols;
   grid.style.top=viewport.scrollTop+'px';grid.style.left=viewport.scrollLeft+'px';
   if(!force&&signature===viewSignature&&grid.tBodies[0].children.length)return;
@@ -689,7 +712,7 @@ function render(force=true){
   grid.tBodies[0].replaceChildren(rows);paintSelection(hadFocus);
 }
 function scheduleRender(){if(!scrollFrame)scrollFrame=requestAnimationFrame(()=>{scrollFrame=0;render(false);});}
-function renderValues(){if(engine.cw_filter_active()){render();return;}loadSpills();for(const td of grid.querySelectorAll<HTMLTableCellElement>('td[data-r]')){const r=Number(td.dataset.r),c=Number(td.dataset.c);cellContents(td,r,c);}renderCharts();renderPivots();}
+function renderValues(){if(engine.cw_filter_active()){render();return;}loadSpills();for(const td of grid.querySelectorAll<HTMLTableCellElement>('td[data-r]')){const r=Number(td.dataset.r),c=Number(td.dataset.c);cellContents(td,r,c);}renderCharts();renderPivots();scheduleSummary();}
 function apply(){try{set(row,col,formula.value);renderValues();select(row,col,true);report('Updated '+label(row,col));}catch(e){report(String(e));}}
 function goto(){
   try{
@@ -721,7 +744,13 @@ function sample(){if(!replaceAllowed())return;engine.cw_clear();copied=null;for(
 const formulaFunctions=Object.keys(signatures);
 const suggestions=byId('formula-suggestions');
 let suggested:string[]=[],suggestionIndex=0;
-function hideSuggestions(){suggestions.hidden=true;suggestions.replaceChildren();suggested=[];formula.setAttribute('aria-expanded','false');}
+function hideSuggestions(){suggestions.hidden=true;suggestions.replaceChildren();suggested=[];formula.setAttribute('aria-expanded','false');formula.removeAttribute('aria-activedescendant');}
+function markSuggestion(index:number,scroll=false){
+  suggestionIndex=index;
+  for(const [i,option] of [...suggestions.children].entries())option.setAttribute('aria-selected',String(i===index));
+  const active=suggestions.children[index];formula.setAttribute('aria-activedescendant',active.id);
+  if(scroll)active.scrollIntoView({block:'nearest',inline:'nearest'});
+}
 function updateSuggestions(){
   const caret=formula.selectionStart??formula.value.length;
   const before=formula.value.slice(0,caret),match=/[=,(+\-*/&<>]\s*([a-z_][a-z0-9_.]*)$/i.exec(before);
@@ -731,9 +760,9 @@ function updateSuggestions(){
   const tables=decoder.decode(output(engine.cw_tables())).split('\n').filter(Boolean).map(v=>v.split('\t')[0]+'[');
   suggested=[...new Set([...formulaFunctions.map(n=>n+'('),...names,...tables])].filter(n=>n.toUpperCase().startsWith(prefix)).slice(0,32);suggestionIndex=0;
   if(!suggested.length){hideSuggestions();return;}
-  suggestions.hidden=false;formula.setAttribute('aria-expanded','true');formula.setAttribute('aria-controls','formula-suggestions');
-  suggestions.replaceChildren(...suggested.map((name,i)=>{const option=document.createElement('button');option.type='button';option.setAttribute('role','option');option.setAttribute('aria-selected',String(i===0));option.textContent=name;option.tabIndex=-1;
-  option.addEventListener('pointerdown',e=>e.preventDefault());option.addEventListener('click',()=>acceptSuggestion(i));return option;}));
+  suggestions.hidden=false;formula.setAttribute('aria-expanded','true');
+  suggestions.replaceChildren(...suggested.map((name,i)=>{const option=document.createElement('button');option.type='button';option.id='formula-option-'+i;option.setAttribute('role','option');option.setAttribute('aria-selected',String(i===0));option.textContent=name;option.tabIndex=-1;
+  option.addEventListener('pointerdown',e=>e.preventDefault());option.addEventListener('click',()=>acceptSuggestion(i));return option;}));markSuggestion(0);
 }
 function acceptSuggestion(i:number){
   const caret=formula.selectionStart??formula.value.length,match=/[a-z_][a-z0-9_.]*$/i.exec(formula.value.slice(0,caret));if(!match||!suggested[i])return;
@@ -1098,6 +1127,12 @@ function wire(){
     if(e.target!==viewport&&!(e.target instanceof HTMLTableCellElement))return;
     const moves:Record<string,[number,number]>={ArrowUp:[-1,0],ArrowDown:[1,0],ArrowLeft:[0,-1],ArrowRight:[0,1],Tab:[0,e.shiftKey?-1:1]};
     if(moves[e.key]){if(e.key==='Tab')return;e.preventDefault();const [dr,dc]=moves[e.key],m=mergedAt(row,col);select(visibleRow(dr>0&&m?m.bottom+1:row+dr,dr<0?-1:1),visibleCol(dc>0&&m?m.right+1:col+dc,dc<0?-1:1),true,e.shiftKey);}
+    else if((e.ctrlKey||e.metaKey)&&['PageUp','PageDown'].includes(e.key)){
+      e.preventDefault();const sheets=sheetNames(),index=sheets.findIndex(s=>s.id===engine.cw_sheet_active()),next=sheets[index+(e.key==='PageUp'?-1:1)];
+      if(next&&engine.cw_sheet_select(next.id)){render();select(0,0,true);updateSheetTools();report('Selected '+next.name);}
+    }
+    else if(e.key==='Home'){e.preventDefault();select(e.ctrlKey||e.metaKey?0:row,0,true,e.shiftKey);}
+    else if(['PageUp','PageDown'].includes(e.key)){e.preventDefault();const g=geometry(),delta=Math.max(1,g.rowList.length-g.frozen.rows-1);select(visibleRow(row+(e.key==='PageUp'?-delta:delta),e.key==='PageUp'?-1:1),col,true,e.shiftKey);}
     else if(e.key==='Enter'||e.key==='F2'){e.preventDefault();formula.focus();formula.select();}
     else if(e.key==='Delete'||e.key==='Backspace'){e.preventDefault();try{clearRange();}catch(err){report(String(err));}}
     else if(e.key.length===1&&!e.metaKey&&!e.ctrlKey&&!e.altKey){e.preventDefault();formula.value=e.key;formula.focus();formula.setSelectionRange(1,1);updateSuggestions();}
@@ -1108,9 +1143,9 @@ function wire(){
   formula.addEventListener('click',()=>{if(!dependentMessage)updateFormulaAudit();});
   formula.addEventListener('blur',()=>hideSuggestions());
   formula.addEventListener('keydown',e=>{
-    if(suggested.length&&['ArrowDown','ArrowUp'].includes(e.key)){e.preventDefault();suggestionIndex=(suggestionIndex+(e.key==='ArrowDown'?1:-1)+suggested.length)%suggested.length;[...suggestions.children].forEach((el,i)=>el.setAttribute('aria-selected',String(i===suggestionIndex)));return;}
+    if(suggested.length&&['ArrowDown','ArrowUp'].includes(e.key)){e.preventDefault();markSuggestion((suggestionIndex+(e.key==='ArrowDown'?1:-1)+suggested.length)%suggested.length,true);return;}
     if(suggested.length&&e.key==='Tab'){e.preventDefault();acceptSuggestion(suggestionIndex);return;}
-    if(e.key==='Enter'){e.preventDefault();apply();}else if(e.key==='Escape'){if(suggested.length)hideSuggestions();else select(row,col,true);}
+    if(e.key==='Enter'){e.preventDefault();apply();}else if(e.key==='Escape'){e.preventDefault();if(suggested.length)hideSuggestions();else select(row,col,true);}
   });
   address.addEventListener('keydown',e=>{if(e.key==='Enter')goto();});
   byId('apply').addEventListener('click',apply);byId('go').addEventListener('click',goto);
@@ -1190,6 +1225,7 @@ function wire(){
     else if(key==='f'||key==='h'){e.preventDefault();activateRibbon(ribbonTabs.findIndex(t=>t.id==='ribbon-data-tab'));byId<HTMLInputElement>(key==='f'?'data-find':'data-replace').focus();}
     else if(key==='v'&&e.shiftKey&&isGridTarget(e.target)){e.preventDefault();openSpecial();}
     else if(key==='g'){e.preventDefault();address.focus();address.select();}
+    else if(isGridTarget(e.target)&&!e.shiftKey&&!e.altKey&&['d','r'].includes(key)){e.preventDefault();fillButton(key==='d'?'row':'col');}
     else if(isGridTarget(e.target)&&['b','i','u'].includes(key)){e.preventDefault();const flag=key==='b'?1:key==='i'?2:4;formatting(styleWords(row,col)[0]&flag?9:8,flag);}
     else if((key==='z'||key==='y')&&!(e.target instanceof HTMLInputElement)){e.preventDefault();history(key==='y'||e.shiftKey);}
   });
@@ -1238,7 +1274,7 @@ void start();
 td[data-spill-child]{box-shadow:inset 0 -2px #88abc1;}#pivot-workspace summary{cursor:pointer;font-size:16px}#pivot-workspace p{color:#52665d;font-size:13px}#pivot-result{max-height:420px}#pivot-result tfoot{font-weight:bold;background:#d6e9e3}#pivot-chart{max-width:850px}#names-dialog,#tables-dialog,#data-dialog{max-width:min(680px,calc(100% - 24px));border:1px solid #9ab6a7;border-radius:8px;color:#213a37;padding:20px}#names-dialog::backdrop,#tables-dialog::backdrop,#data-dialog::backdrop{background:#183d3588}#names-dialog h2,#tables-dialog h2{margin-top:0}.name-entry{display:flex;flex-wrap:wrap;align-items:end;gap:8px}.name-entry label{display:flex;flex-direction:column;gap:4px}.name-entry input,.name-entry select{padding:8px;max-width:200px}.name-list{overflow:auto;max-height:50vh;margin-bottom:12px}.name-list table{border-collapse:collapse;width:100%}.name-list td,.name-list th{padding:8px;border-bottom:1px solid #c6dbd1;text-align:left}.name-list button{margin:2px}
 
 *{box-sizing:border-box}body{margin:0;font-family:system-ui,sans-serif;color:#213a37;background:#f0f5f2}
-.top{display:flex;align-items:center;gap:12px;padding:14px 24px;background:#133b35;color:#fff}.mark{font-size:32px;color:#a8d8bf}.top strong{font-size:20px;letter-spacing:.03em}.sub{display:block;font-size:12px;color:#b5d8d0}#runtime{margin-left:auto;font-size:13px;color:#d4eae2}.toolbar,.formula-row{display:flex;gap:8px;flex-wrap:wrap;align-items:end;padding:12px 16px;background:white;border-bottom:1px solid #c6dbd1}.formula-row{align-items:center}.formula-row label{display:flex;gap:8px;align-items:center;font-size:13px}.formula-row input{padding:8px;border:1px solid #b6ccc2;border-radius:5px;min-width:0}.formula-row #address{width:92px}.formula{flex:1;min-width:220px}.formula input{flex:1;width:100%}button,.file{font:inherit;font-size:13px;color:#21433a;border:1px solid #b6ccc2;background:#fff;border-radius:5px;padding:8px 12px;cursor:pointer;min-height:36px}button:disabled{opacity:.45}.primary{background:#236751;color:white;font-weight:650}.file{position:relative;overflow:hidden}.file input{position:absolute;width:100%;height:100%;inset:0;opacity:0;cursor:pointer}.file:focus-within,button:focus-visible,input:focus-visible,td:focus-visible{outline:3px solid #277dbe;outline-offset:-2px}.workspace{padding:12px 16px}.sheet-scroll{overflow:auto;height:62vh;border:1px solid #a9bbb3;background:white;min-height:240px;position:relative;overscroll-behavior:contain;overflow-anchor:none;scrollbar-color:#829b91 #e7eeea;scrollbar-width:auto}.sheet-scroll::-webkit-scrollbar{width:14px;height:14px}.sheet-scroll::-webkit-scrollbar-track,.sheet-scroll::-webkit-scrollbar-corner{background:#e7eeea}.sheet-scroll::-webkit-scrollbar-thumb{background:#829b91;border:3px solid #e7eeea;border-radius:8px}.sheet-track{position:relative;overflow:hidden}table#grid{position:absolute;border-collapse:separate;border-spacing:0;table-layout:fixed;background:white;margin:0}#grid th,#grid td{border-bottom:1px solid #b4c2bb;border-right:1px solid #b4c2bb;height:28px;padding:3px 8px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;width:128px;min-width:128px;max-width:128px;text-align:left;font-size:14px;line-height:20px;font-weight:400;color:#213a37}#grid thead th{background:#e1ebe6;text-align:center;font-weight:600;color:#36574b}#grid tr th:first-child{width:66px;min-width:66px;max-width:66px;background:#e1ebe6;text-align:right;font-weight:600;color:#36574b}#grid td[aria-selected=true]{background:#e7f4e9;position:relative}#grid td[data-active]{outline:2px solid #236751;outline-offset:-2px}#grid td[data-fill-handle]::after{content:'';position:absolute;width:8px;height:8px;right:0;bottom:0;background:#236751;cursor:crosshair}#grid td[aria-selected=true]:focus-visible{outline:3px solid #236751;outline-offset:-3px}#grid td{cursor:cell}.sheet-tools{display:flex;flex-wrap:wrap;gap:6px;padding:8px 16px;align-items:center}.sheet-tabs{display:flex;gap:4px;max-width:100%;overflow:auto}.sheet-tabs button[aria-pressed=true]{border-bottom:3px solid #236751;font-weight:650}.sheet-tools label{display:flex;gap:6px;align-items:center;font-size:13px}.sheet-tools input{width:150px;max-width:100%;padding:8px;border:1px solid #b6ccc2;border-radius:5px}.bottom{display:flex;align-items:center;gap:15px;padding:3px 16px 10px;font-size:13px;flex-wrap:wrap}.tab{padding:8px 20px;background:white;border-bottom:3px solid #236751;font-weight:650}#result{margin-left:auto}.format-tools{display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:8px 16px;border-bottom:1px solid #c6dbd1;background:#f9fcfa}.format-tools label{display:flex;align-items:center;gap:4px;font-size:12px}.format-tools input,.format-tools select{min-height:32px;border:1px solid #b6ccc2;border-radius:4px;max-width:140px;background:white;color:inherit}.format-tools input[type=number]{width:64px;padding:4px}.format-tools input[type=color]{width:32px;padding:2px}.format-tools button[aria-pressed=true]{background:#d7ecd9;border-color:#236751}#grid th[data-column]{position:relative}#grid th[data-column]::after{content:'';position:absolute;right:0;top:0;bottom:0;width:8px;cursor:col-resize}#grid td[aria-selected=true]{box-shadow:inset 0 0 0 1px #77a58e}#grid td .cell-value{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#grid td[data-wrap] .cell-value{white-space:pre-wrap;overflow-wrap:anywhere}#grid [data-frozen-row]{border-bottom-color:#54947c}#grid [data-frozen-col]{border-right-color:#54947c}#validation-picker[hidden]{display:none}.chart-workspace{margin:8px 16px 20px;padding:16px;background:#fff;border:1px solid #c6dbd1;border-radius:8px}.chart-heading{display:flex;justify-content:space-between;align-items:center;gap:10px}.chart-heading h2{font-size:18px;margin:0}.chart-heading p{font-size:13px;color:#52675d;margin:4px 0 10px}.chart-tools{padding:8px 0 12px}.chart-tools input{padding:6px 8px;width:144px}.chart-gallery{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,440px),1fr));gap:14px;padding-top:12px}.chart-card{min-width:0;padding:14px;border:1px solid #d9e4de;border-radius:6px;background:#fcfdfc}.chart-card header{display:grid;grid-template-columns:1fr auto;gap:4px 12px;align-items:start}.chart-card h3{font-size:17px;margin:0;overflow-wrap:anywhere;grid-column:1}.chart-card header span{font-size:12px;color:#52675d;grid-column:1}.chart-card header button{grid-column:2;grid-row:1/3}.chart-card svg{display:block;width:100%;height:auto;min-height:160px}.chart-legend{list-style:none;display:flex;gap:8px 14px;flex-wrap:wrap;margin:0;padding:0;font-size:12px}.chart-legend li{display:flex;align-items:center;gap:5px;overflow-wrap:anywhere}.chart-legend li span{display:inline-block;width:10px;height:10px;border-radius:2px;flex:none}.chart-data-table{width:100%;border-collapse:collapse;margin-top:8px;font-size:12px}.chart-data-table th,.chart-data-table td{border:1px solid #c6dbd1;padding:4px 8px;overflow-wrap:anywhere}.chart-card details{overflow:auto;max-height:300px;padding:10px 0}.chart-empty,.chart-note{font-size:13px;color:#52675d}.chart-workspace #chart-count{font-size:12px;color:#52675d}.data-tools input:not([type=checkbox]){width:110px}#formula-suggestions{flex-basis:100%;display:flex;gap:4px;flex-wrap:wrap;padding:4px;background:#f0f5f2;border-radius:5px}#formula-suggestions[hidden]{display:none}#formula-suggestions [aria-selected=true]{background:#d7ecd9;border-color:#236751}details,footer{padding:12px 20px;font-size:13px}footer{color:#557168}a{color:#165c49}@media(max-width:640px){.top{padding:12px}.toolbar,.formula-row{padding:8px}.formula{flex-basis:100%}.workspace{padding:8px}.sheet-scroll{height:58vh}}
+.top{display:flex;align-items:center;gap:12px;padding:14px 24px;background:#133b35;color:#fff}.mark{font-size:32px;color:#a8d8bf}.top strong{font-size:20px;letter-spacing:.03em}.sub{display:block;font-size:12px;color:#b5d8d0}#runtime{margin-left:auto;font-size:13px;color:#d4eae2}.toolbar,.formula-row{display:flex;gap:8px;flex-wrap:wrap;align-items:end;padding:12px 16px;background:white;border-bottom:1px solid #c6dbd1}.formula-row{align-items:center}.formula-row label{display:flex;gap:8px;align-items:center;font-size:13px}.formula-row input{padding:8px;border:1px solid #b6ccc2;border-radius:5px;min-width:0}.formula-row #address{width:92px}.formula{flex:1;min-width:220px}.formula input{flex:1;width:100%}button,.file{font:inherit;font-size:13px;color:#21433a;border:1px solid #b6ccc2;background:#fff;border-radius:5px;padding:8px 12px;cursor:pointer;min-height:36px}button:disabled{opacity:.45}.primary{background:#236751;color:white;font-weight:650}.file{position:relative;overflow:hidden}.file input{position:absolute;width:100%;height:100%;inset:0;opacity:0;cursor:pointer}.file:focus-within,button:focus-visible,input:focus-visible,td:focus-visible{outline:3px solid #277dbe;outline-offset:-2px}.workspace{padding:12px 16px}.sheet-scroll{overflow:auto;height:62vh;border:1px solid #a9bbb3;background:white;min-height:240px;position:relative;overscroll-behavior:contain;overflow-anchor:none;scrollbar-color:#829b91 #e7eeea;scrollbar-width:auto}.sheet-scroll::-webkit-scrollbar{width:14px;height:14px}.sheet-scroll::-webkit-scrollbar-track,.sheet-scroll::-webkit-scrollbar-corner{background:#e7eeea}.sheet-scroll::-webkit-scrollbar-thumb{background:#829b91;border:3px solid #e7eeea;border-radius:8px}.sheet-track{position:relative;overflow:hidden}table#grid{position:absolute;border-collapse:separate;border-spacing:0;table-layout:fixed;background:white;margin:0}#grid th,#grid td{border-bottom:1px solid #b4c2bb;border-right:1px solid #b4c2bb;height:28px;padding:3px 8px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;width:128px;min-width:128px;max-width:128px;text-align:left;font-size:14px;line-height:20px;font-weight:400;color:#213a37}#grid thead th{background:#e1ebe6;text-align:center;font-weight:600;color:#36574b}#grid tr th:first-child{width:66px;min-width:66px;max-width:66px;background:#e1ebe6;text-align:right;font-weight:600;color:#36574b}#grid td[aria-selected=true]{background:#e7f4e9;position:relative}#grid td[data-active]{outline:2px solid #236751;outline-offset:-2px}#grid td[data-fill-handle]::after{content:'';position:absolute;width:8px;height:8px;right:0;bottom:0;background:#236751;cursor:crosshair}#grid td[aria-selected=true]:focus-visible{outline:3px solid #236751;outline-offset:-3px}#grid td{cursor:cell}.sheet-tools{display:flex;flex-wrap:wrap;gap:6px;padding:8px 16px;align-items:center}.sheet-tabs{display:flex;gap:4px;max-width:100%;overflow:auto}.sheet-tabs button[aria-pressed=true]{border-bottom:3px solid #236751;font-weight:650}.sheet-tools label{display:flex;gap:6px;align-items:center;font-size:13px}.sheet-tools input{width:150px;max-width:100%;padding:8px;border:1px solid #b6ccc2;border-radius:5px}.bottom{display:flex;align-items:center;gap:15px;padding:3px 16px 10px;font-size:13px;flex-wrap:wrap}.tab{padding:8px 20px;background:white;border-bottom:3px solid #236751;font-weight:650}#selection-summary{color:#36574b;font-variant-numeric:tabular-nums}#result{margin-left:auto}.format-tools{display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:8px 16px;border-bottom:1px solid #c6dbd1;background:#f9fcfa}.format-tools label{display:flex;align-items:center;gap:4px;font-size:12px}.format-tools input,.format-tools select{min-height:32px;border:1px solid #b6ccc2;border-radius:4px;max-width:140px;background:white;color:inherit}.format-tools input[type=number]{width:64px;padding:4px}.format-tools input[type=color]{width:32px;padding:2px}.format-tools button[aria-pressed=true]{background:#d7ecd9;border-color:#236751}#grid th[data-column]{position:relative}#grid th[data-column]::after{content:'';position:absolute;right:0;top:0;bottom:0;width:8px;cursor:col-resize}#grid td[aria-selected=true]{box-shadow:inset 0 0 0 1px #77a58e}#grid td .cell-value{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#grid td[data-wrap] .cell-value{white-space:pre-wrap;overflow-wrap:anywhere}#grid [data-frozen-row]{border-bottom-color:#54947c}#grid [data-frozen-col]{border-right-color:#54947c}#validation-picker[hidden]{display:none}.chart-workspace{margin:8px 16px 20px;padding:16px;background:#fff;border:1px solid #c6dbd1;border-radius:8px}.chart-heading{display:flex;justify-content:space-between;align-items:center;gap:10px}.chart-heading h2{font-size:18px;margin:0}.chart-heading p{font-size:13px;color:#52675d;margin:4px 0 10px}.chart-tools{padding:8px 0 12px}.chart-tools input{padding:6px 8px;width:144px}.chart-gallery{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,440px),1fr));gap:14px;padding-top:12px}.chart-card{min-width:0;padding:14px;border:1px solid #d9e4de;border-radius:6px;background:#fcfdfc}.chart-card header{display:grid;grid-template-columns:1fr auto;gap:4px 12px;align-items:start}.chart-card h3{font-size:17px;margin:0;overflow-wrap:anywhere;grid-column:1}.chart-card header span{font-size:12px;color:#52675d;grid-column:1}.chart-card header button{grid-column:2;grid-row:1/3}.chart-card svg{display:block;width:100%;height:auto;min-height:160px}.chart-legend{list-style:none;display:flex;gap:8px 14px;flex-wrap:wrap;margin:0;padding:0;font-size:12px}.chart-legend li{display:flex;align-items:center;gap:5px;overflow-wrap:anywhere}.chart-legend li span{display:inline-block;width:10px;height:10px;border-radius:2px;flex:none}.chart-data-table{width:100%;border-collapse:collapse;margin-top:8px;font-size:12px}.chart-data-table th,.chart-data-table td{border:1px solid #c6dbd1;padding:4px 8px;overflow-wrap:anywhere}.chart-card details{overflow:auto;max-height:300px;padding:10px 0}.chart-empty,.chart-note{font-size:13px;color:#52675d}.chart-workspace #chart-count{font-size:12px;color:#52675d}.data-tools input:not([type=checkbox]){width:110px}#formula-suggestions{flex-basis:100%;display:flex;gap:4px;flex-wrap:wrap;padding:4px;background:#f0f5f2;border-radius:5px}#formula-suggestions[hidden]{display:none}#formula-suggestions [aria-selected=true]{background:#d7ecd9;border-color:#236751}details,footer{padding:12px 20px;font-size:13px}footer{color:#557168}a{color:#165c49}@media(max-width:640px){.top{padding:12px}.toolbar,.formula-row{padding:8px}.formula{flex-basis:100%}.workspace{padding:8px}.sheet-scroll{height:58vh}}
 
 /* A single ribbon panel keeps the spreadsheet above the fold. Keep the
    current cell/selection in the engine when switching tools. */
