@@ -26,9 +26,9 @@ pub fn cell_position(id: NodeId) -> Option<Position> {
 pub fn toolbar() -> Vec<(NodeId, &'static str, f32, f32, f32)> {
     let mut entries = Vec::new();
     for (group, y, buttons) in [
-        (10, 54., render::toolbar()),
-        (30, 145., render::sheet_toolbar()),
-        (50, 188., render::format_toolbar()),
+        (10, 54., render::toolbar().to_vec()),
+        (30, 145., render::sheet_toolbar().to_vec()),
+        (50, 188., render::format_toolbar().to_vec()),
     ] {
         for (index, (label, x, width)) in buttons.into_iter().enumerate() {
             entries.push((NodeId(group + index as u64), label, x, y, width));

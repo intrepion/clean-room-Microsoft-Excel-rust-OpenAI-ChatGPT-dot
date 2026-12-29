@@ -23,14 +23,15 @@ Headless `--smoke-test` runs the native editor model through formula editing, un
 
 Native range editing: drag across cells or use Shift+arrow keys/Shift-click.
 Ctrl/Cmd+C/X/V exchanges bounded raw-cell TSV with the operating-system clipboard.
-When the copied text still matches Cellweave's internal snapshot, the richer
-in-application copy/cut preserves relative formulas, styles and supported
-merged/validation metadata. Cut moves cells and their references only when
-pasted back inside Cellweave. Text from external apps is parsed atomically;
-blank cells clear the corresponding destination. Clipboard unavailability is
-reported without discarding the internal snapshot. The text-only arboard
+Use **Paste rich** (Ctrl/Cmd+Alt+V) for the explicit internal snapshot preserving
+relative formulas, styles and supported merged/validation metadata. Cut stages a
+move until Paste rich is chosen; ordinary Paste always treats OS text as
+external, even when byte-identical, and never clears a pending cut source.
+External TSV paste is atomic. Blank cells clear their destination. If the
+system clipboard is unavailable, the internal snapshot remains accessible
+only via explicit Paste rich. The text-only arboard
 adapter supports Windows, macOS, X11 and compatible Wayland compositors.
-The native format ribbon provides copy/cut/paste, bold, currency, percent,
+The native format ribbon provides copy/cut/paste/rich paste, bold, currency, percent,
 general and fill; the Tools dialog has clickable command presets that do
 not execute until confirmed. AccessKit exposes visible grid cells, values,
 selection, formula field, toolbar actions and modal controls to the platform
