@@ -563,3 +563,14 @@ test('disjoint selections format and clear atomically, and paste special retains
  await special('D4','formulas');await expect(cell(page,3,4)).toHaveText('4');await cell(page,3,4).click();await expect(page.getByLabel('Cell input or formula')).toHaveValue('=D4*2');await expect(cell(page,3,3)).toHaveCSS('font-weight','400');
  await special('A5','transpose-values');await expect(cell(page,4,1)).toHaveText('001');await expect(cell(page,5,0)).toHaveText('4');
 });
+
+test('Northstar analytics 2400-order workbook updates charts, filtered detail and live pivot offline',async({page,context})=>{
+ await ready(page);await expect(page.locator('#runtime')).toHaveText('Offline ready',{timeout:20000});await page.evaluate(async()=>{await navigator.serviceWorker.ready;if(!navigator.serviceWorker.controller)await new Promise(r=>navigator.serviceWorker.addEventListener('controllerchange',r,{once:true}));});
+ await context.setOffline(true);await ribbon(page,'File');await page.getByRole('button',{name:'Business analytics (2,400 orders)',exact:true}).click();
+ await expect(page.locator('#result')).toContainText('Northstar business analytics loaded.',{timeout:20000});
+ await expect(cell(page,1,6)).toHaveText('$138970.00');await expect(cell(page,5,1)).toHaveText('$14240.00');await expect(page.locator('.chart-card')).toHaveCount(3); // two worksheet charts and one live pivot
+ await cell(page,1,1).click();await page.getByLabel('Allowed value').selectOption('East');await expect(cell(page,1,6)).toHaveText('$132678.00');await expect(cell(page,5,1)).toHaveText('$11454.00');
+ await expect(page.locator('#pivot-result')).toContainText('West');await expect(page.locator('#pivot-result')).toContainText('East');
+ await page.getByRole('button',{name:'Region detail',exact:true}).click();await expect(cell(page,2,0)).toHaveAttribute('data-spill-child','');
+ await page.getByRole('button',{name:'Save locally'}).click();await page.reload();await ready(page);await page.getByRole('button',{name:'Dashboard',exact:true}).click();await expect(cell(page,1,6)).toHaveText('$132678.00');
+});

@@ -5,7 +5,7 @@ const base = import.meta.env.BASE_URL;
 <html lang="en">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="description" content="An original offline-first spreadsheet workspace."><meta name="theme-color" content="#163842"><link rel="manifest" href={`${base.replace(/\/$/,'')}/manifest.webmanifest`}><link rel="apple-touch-icon" href={`${base.replace(/\/$/,'')}/icons/cellweave-192.png`}><title>Cellweave | Spreadsheet</title></head>
 <body data-base={base}>
-<header class="top"><div class="mark" aria-hidden="true">▦</div><div><strong>Cellweave</strong><span class="sub">Workbook workspace</span></div><span id="runtime" role="status">Loading calculation engine…</span></header>
+<header class="top"><div class="mark" aria-hidden="true">▦</div><div><strong>Cellweave</strong><span class="sub">Workbook workspace · v0.4</span></div><span id="runtime" role="status">Loading calculation engine…</span></header>
 <main>
 <div class="ribbon-header">
   <div id="ribbon-tabs" class="ribbon-tabs" role="tablist" aria-label="Worksheet ribbon">
@@ -20,7 +20,7 @@ const base = import.meta.env.BASE_URL;
   </div>
 </div>
 <section id="ribbon-file" class="toolbar ribbon-panel" role="tabpanel" aria-labelledby="ribbon-file-tab">
-  <button id="new" type="button" disabled>New</button><button id="sample" type="button" disabled>Example</button><button id="budget-example" type="button" disabled>Household budget</button><button id="sales-example" type="button" disabled>Sales dashboard</button>
+  <button id="new" type="button" disabled>New</button><button id="sample" type="button" disabled>Example</button><button id="budget-example" type="button" disabled>Household budget</button><button id="sales-example" type="button" disabled>Sales dashboard</button><button id="analytics-example" type="button" disabled>Business analytics (2,400 orders)</button>
   <button id="page-setup" type="button" disabled>Page layout / print</button><button id="export" type="button" disabled>Download workbook</button>
   <label class="file" for="import">Open workbook<input type="file" id="import" accept=".json,application/json" disabled></label>
   <label class="file" for="csv-import">Import CSV<input type="file" id="csv-import" accept=".csv,text/csv" disabled></label>
@@ -975,6 +975,12 @@ function wire(){
   byId('new').addEventListener('click',()=>{if(replaceAllowed()){engine.cw_clear();copied=null;dirty=true;render();select(0,0);updateSheetTools();report('New workbook.');}});
   byId('sample').addEventListener('click',sample);
   for(const [id,example] of [['budget-example',budgetExample],['sales-example',salesExample]] as const)byId(id).addEventListener('click',()=>{if(!replaceAllowed())return;try{restore(JSON.stringify(example));dirty=true;render();select(0,0);updateSheetTools();report(example.title+' loaded.');}catch(err){report(String(err));}});
+  byId('analytics-example').addEventListener('click',async()=>{
+    if(!replaceAllowed())return;
+    try{const response=await fetch(document.body.dataset.base!.replace(/\/?$/,'/')+'examples/northstar-analytics.json');if(!response.ok)throw Error('Could not load analytics example.');
+      restore(await response.text());dirty=true;render();select(0,0);updateSheetTools();byId<HTMLDetailsElement>('pivot-workspace').open=true;report('Northstar business analytics loaded. Change the region on Dashboard.');}
+    catch(err){report(String(err));}
+  });
   byId('save').addEventListener('click',save);
   byId('export').addEventListener('click',()=>{try{download('workbook.cellweave.json',workbook(),'application/json');}catch(e){report(String(e));}});
   byId('sheet-add').addEventListener('click',()=>sheetChange(()=>{input(sheetName.value);return engine.cw_sheet_add();},'Added worksheet.'));
