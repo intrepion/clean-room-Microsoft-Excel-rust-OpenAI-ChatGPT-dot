@@ -1953,6 +1953,25 @@ mod audit_abi {
     }
 }
 
+fn print_label_hex(text: &str) -> String {
+    use std::fmt::Write;
+    let mut output = String::new();
+    for b in text.as_bytes() {
+        write!(output, "{b:02x}").expect("string write");
+    }
+    output
+}
+fn print_label_decode(hex: &str) -> Option<String> {
+    let (pairs, trailing) = hex.as_bytes().as_chunks::<2>();
+    if !trailing.is_empty() {
+        return None;
+    }
+    let raw = pairs
+        .iter()
+        .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok())
+        .collect::<Option<Vec<_>>>()?;
+    String::from_utf8(raw).ok()
+}
 #[unsafe(no_mangle)]
 pub extern "C" fn cw_print_settings() -> *const u8 {
     STATE.with_borrow_mut(|s| {
@@ -1968,7 +1987,7 @@ pub extern "C" fn cw_print_settings() -> *const u8 {
             .map_or_else(String::new, |r| format!("{}:{}", r.first(), r.last()));
         let list = |v: &[u32]| v.iter().map(u32::to_string).collect::<Vec<_>>().join(",");
         s.output = format!(
-            "{}|{}|{}|{}|{}|{}|{}|{}",
+            "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
             p.paper,
             u8::from(p.landscape),
             u8::from(p.gridlines),
@@ -1976,7 +1995,10 @@ pub extern "C" fn cw_print_settings() -> *const u8 {
             area,
             list(&p.row_breaks),
             list(&p.column_breaks),
-            p.scale
+            p.scale,
+            print_label_hex(&p.header),
+            print_label_hex(&p.footer),
+            u8::from(p.page_numbers)
         )
         .into_bytes();
         s.output.as_ptr()
@@ -1990,32 +2012,71 @@ pub extern "C" fn cw_print_configure(mode: u32) -> u32 {
             return None;
         }
         let fields: Vec<_> = text.split('|').collect();
-        let (paper, landscape, gridlines, margins, area, rows, cols, scale) =
-            match fields.as_slice() {
-                [paper, landscape, gridlines, margins, area, rows, cols] => (
-                    *paper, *landscape, *gridlines, *margins, *area, *rows, *cols, 100,
-                ),
-                [
-                    paper,
-                    landscape,
-                    gridlines,
-                    margins,
-                    area,
-                    rows,
-                    cols,
-                    scale,
-                ] => (
-                    *paper,
-                    *landscape,
-                    *gridlines,
-                    *margins,
-                    *area,
-                    *rows,
-                    *cols,
-                    scale.parse().ok()?,
-                ),
-                _ => return None,
-            };
+        let (
+            paper,
+            landscape,
+            gridlines,
+            margins,
+            area,
+            rows,
+            cols,
+            scale,
+            header,
+            footer,
+            page_numbers,
+        ) = match fields.as_slice() {
+            [paper, landscape, gridlines, margins, area, rows, cols] => (
+                *paper, *landscape, *gridlines, *margins, *area, *rows, *cols, 100, "", "", "0",
+            ),
+            [
+                paper,
+                landscape,
+                gridlines,
+                margins,
+                area,
+                rows,
+                cols,
+                scale,
+            ] => (
+                *paper,
+                *landscape,
+                *gridlines,
+                *margins,
+                *area,
+                *rows,
+                *cols,
+                scale.parse().ok()?,
+                "",
+                "",
+                "0",
+            ),
+            [
+                paper,
+                landscape,
+                gridlines,
+                margins,
+                area,
+                rows,
+                cols,
+                scale,
+                header,
+                footer,
+                numbers,
+            ] => (
+                *paper,
+                *landscape,
+                *gridlines,
+                *margins,
+                *area,
+                *rows,
+                *cols,
+                scale.parse().ok()?,
+                *header,
+                *footer,
+                *numbers,
+            ),
+            _ => return None,
+        };
         let flag = |s: &str| match s {
             "0" => Some(false),
             "1" => Some(true),
@@ -2053,6 +2114,9 @@ pub extern "C" fn cw_print_configure(mode: u32) -> u32 {
             row_breaks: breaks(rows)?,
             column_breaks: breaks(cols)?,
             scale,
+            header: print_label_decode(header)?,
+            footer: print_label_decode(footer)?,
+            page_numbers: flag(page_numbers)?,
         })
     }
     STATE.with_borrow_mut(|s| {
@@ -2100,19 +2164,27 @@ mod print_abi {
     fn print_layout_wire_and_bounds() {
         cw_clear();
         assert!(!cw_print_settings().is_null());
-        STATE.with_borrow(|s| assert_eq!(s.output, b"0|0|1|500,500,500,500||||100"));
+        STATE.with_borrow(|s| assert_eq!(s.output, b"0|0|1|500,500,500,500||||100|||0"));
         input(b"1|1|0|100,200,300,400|A1:C40|20|1");
         assert_eq!(cw_print_configure(1), 1);
         assert!(!cw_print_plan().is_null());
         assert_eq!(cw_output_len(), 80);
         assert!(!cw_print_settings().is_null());
-        STATE.with_borrow(|s| assert_eq!(s.output, b"1|1|0|100,200,300,400|A1:C40|20|1|100"));
+        STATE.with_borrow(|s| assert_eq!(s.output, b"1|1|0|100,200,300,400|A1:C40|20|1|100|||0"));
         input(b"0|0|1|500,500,500,500||||50");
         assert_eq!(cw_print_configure(1), 1);
         assert!(!cw_print_settings().is_null());
-        STATE.with_borrow(|s| assert_eq!(s.output, b"0|0|1|500,500,500,500||||50"));
+        STATE.with_borrow(|s| assert_eq!(s.output, b"0|0|1|500,500,500,500||||50|||0"));
+        input(b"0|0|1|500,500,500,500||||50|e99baa7c|6162|1");
+        assert_eq!(cw_print_configure(1), 1);
+        assert!(!cw_print_settings().is_null());
+        STATE.with_borrow(|s| assert_eq!(s.output, b"0|0|1|500,500,500,500||||50|e99baa7c|6162|1"));
         for raw in [
             &b"bad"[..],
+            b"0|0|1|500,500,500,500||||50|a||0",
+            b"0|0|1|500,500,500,500||||50|zz||0",
+            b"0|0|1|500,500,500,500||||50|ff||0",
+            b"0|0|1|500,500,500,500||||50|||2",
             b"0|0|1|500,500,500,500||||9",
             b"0|0|1|500,500,500,500||||bad",
             b"0|2|0|500,500,500,500|||",

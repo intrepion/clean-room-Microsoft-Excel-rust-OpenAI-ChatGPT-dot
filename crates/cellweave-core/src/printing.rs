@@ -21,6 +21,9 @@ pub struct PrintSettings {
     pub gridlines: bool,
     /// Print percentage (10–400). Does not change worksheet geometry.
     pub scale: u16,
+    pub header: String,
+    pub footer: String,
+    pub page_numbers: bool,
     pub row_breaks: Vec<u32>,
     pub column_breaks: Vec<u32>,
 }
@@ -33,6 +36,9 @@ impl Default for PrintSettings {
             margins: [500; 4],
             gridlines: true,
             scale: 100,
+            header: String::new(),
+            footer: String::new(),
+            page_numbers: false,
             row_breaks: Vec::new(),
             column_breaks: Vec::new(),
         }
@@ -50,7 +56,18 @@ impl PrintSettings {
     }
     pub fn validate(&self) -> Result<(), CellError> {
         let (w, h) = self.dimensions().ok_or(CellError::Value)?;
-        if !(10..=400).contains(&self.scale)
+        let invalid_label =
+            |label: &str| label.encode_utf16().count() > 128 || label.chars().any(char::is_control);
+        let encoded_len = |label: &str| {
+            label.encode_utf16().count() + label.bytes().filter(|&v| v == b'&').count() + 2
+        };
+        if invalid_label(&self.header)
+            || invalid_label(&self.footer)
+            || encoded_len(&self.header) > 255
+            || encoded_len(&self.footer) + if self.page_numbers { 15 } else { 0 } > 255
+            || (!self.header.is_empty() && self.margins[2] < 300)
+            || ((!self.footer.is_empty() || self.page_numbers) && self.margins[3] < 300)
+            || !(10..=400).contains(&self.scale)
             || self.margins.iter().any(|&m| m > 3000)
             || u32::from(self.margins[0]) + u32::from(self.margins[1]) + 1000 > w
             || u32::from(self.margins[2]) + u32::from(self.margins[3]) + 1000 > h
@@ -337,6 +354,37 @@ mod tests {
         );
         w.set_print_settings(id, None).unwrap();
         assert!(w.sheet(id).unwrap().print_settings().is_none());
+    }
+    #[test]
+    fn report_labels_are_bounded_and_require_space_in_margins() {
+        let mut w = Workbook::default();
+        let id = w.first_sheet();
+        let mut p = PrintSettings {
+            header: "Revenue & expenses | Q1".into(),
+            footer: "Internal report".into(),
+            page_numbers: true,
+            ..PrintSettings::default()
+        };
+        w.set_print_settings(id, Some(p.clone())).unwrap();
+        assert_eq!(w.sheet(id).unwrap().print_settings(), Some(&p));
+        p.header = "bad\nline".into();
+        assert!(p.validate().is_err());
+        p.header = "a".repeat(129);
+        assert!(p.validate().is_err());
+        p.header = "&".repeat(128);
+        assert!(p.validate().is_err());
+        p.header = "Report".into();
+        p.footer = "&".repeat(120);
+        assert!(p.validate().is_err());
+        p.footer = "Internal".into();
+        p.margins[2] = 299;
+        assert!(p.validate().is_err());
+        p.header.clear();
+        p.margins[3] = 299;
+        assert!(p.validate().is_err());
+        p.footer.clear();
+        p.page_numbers = false;
+        assert!(p.validate().is_ok());
     }
     #[test]
     fn percent_scale_changes_page_capacity_and_rejects_invalid_values() {
