@@ -54,6 +54,23 @@ fn print_breaks(root: &Node, name: &str, full: u32) -> Result<Vec<u32>> {
     result.sort_unstable();
     Ok(result)
 }
+const PAGE_NUMBER_FOOTER: &str = "&RPage &P of &N";
+
+/// Narrow plain centered label subset; doubled ampersands are literal.
+fn centered_label(text: &str) -> Option<String> {
+    if text.is_empty() {
+        return Some(String::new());
+    }
+    let mut chars = text.strip_prefix("&C")?.chars();
+    let mut value = String::new();
+    while let Some(c) = chars.next() {
+        if c == '&' && chars.next() != Some('&') {
+            return None;
+        }
+        value.push(c);
+    }
+    Some(value)
+}
 fn read_print(root: &Node, sheet: &mut Sheet) -> Result<()> {
     let mut p = cellweave_core::PrintSettings::default();
     let mut present = false;
@@ -92,6 +109,30 @@ fn read_print(root: &Node, sheet: &mut Sheet) -> Result<()> {
             _ => return Err(XlsxError::Unsupported),
         };
     }
+    if let Some(hf) = root.child("headerFooter") {
+        // Preserve only ordinary centered labels and our right page counter.
+        // Other formatting/sections, images and first/even-page overrides are outside this subset.
+        if !matches!(hf.attr("differentFirst"), Some("1" | "true"))
+            && !matches!(hf.attr("differentOddEven"), Some("1" | "true"))
+        {
+            let mut candidate = p.clone();
+            candidate.header = hf
+                .child("oddHeader")
+                .and_then(|n| centered_label(&n.text))
+                .unwrap_or_default();
+            if let Some(footer) = hf.child("oddFooter") {
+                let content = footer.text.strip_suffix(PAGE_NUMBER_FOOTER);
+                if let Some(label) = centered_label(content.unwrap_or(&footer.text)) {
+                    candidate.footer = label;
+                    candidate.page_numbers = content.is_some();
+                }
+            }
+            if candidate.validate().is_ok() {
+                p = candidate;
+                present = true;
+            }
+        }
+    }
     p.row_breaks = print_breaks(root, "rowBreaks", cellweave_core::COLS - 1)?;
     p.column_breaks = print_breaks(root, "colBreaks", cellweave_core::ROWS - 1)?;
     if present || !p.row_breaks.is_empty() || !p.column_breaks.is_empty() {
@@ -101,12 +142,33 @@ fn read_print(root: &Node, sheet: &mut Sheet) -> Result<()> {
     }
     Ok(())
 }
-fn write_print(xml: &mut String, sheet: &Sheet) {
+fn write_print(xml: &mut String, sheet: &Sheet) -> Result<()> {
     if let Some(p) = sheet.print_settings() {
         let [l, r, t, b] = p.margins.map(|m| f64::from(m) / 1000.);
         let paper = [1, 9, 5][p.paper as usize];
         let orientation = if p.landscape { "landscape" } else { "portrait" };
         write!(xml,r#"<printOptions gridLines="{}"/><pageMargins left="{l:.3}" right="{r:.3}" top="{t:.3}" bottom="{b:.3}" header="0.25" footer="0.25"/><pageSetup paperSize="{paper}" orientation="{orientation}" scale="{}"/>"#,u8::from(p.gridlines),p.scale).unwrap();
+        if !p.header.is_empty() || !p.footer.is_empty() || p.page_numbers {
+            let label = |text: &str| {
+                if text.is_empty() {
+                    String::new()
+                } else {
+                    format!("&C{}", text.replace('&', "&&"))
+                }
+            };
+            let header = label(&p.header);
+            let mut footer = label(&p.footer);
+            if p.page_numbers {
+                footer.push_str(PAGE_NUMBER_FOOTER);
+            }
+            write!(
+                xml,
+                "<headerFooter><oddHeader>{}</oddHeader><oddFooter>{}</oddFooter></headerFooter>",
+                xml_text(&header)?,
+                xml_text(&footer)?
+            )
+            .unwrap();
+        }
         for (name, breaks, full) in [
             ("rowBreaks", &p.row_breaks, cellweave_core::COLS - 1),
             ("colBreaks", &p.column_breaks, cellweave_core::ROWS - 1),
@@ -127,6 +189,7 @@ fn write_print(xml: &mut String, sheet: &Sheet) {
             write!(xml, "</{name}>").unwrap();
         }
     }
+    Ok(())
 }
 fn flag(n: &Node, key: &str) -> Result<bool> {
     match n.attr(key) {
@@ -616,7 +679,7 @@ pub(super) fn write_after_data(
         }
         xml.push_str("</dataValidations>");
     }
-    write_print(xml, sheet);
+    write_print(xml, sheet)?;
     Ok(())
 }
 
@@ -729,6 +792,22 @@ mod multiple_filter_tests {
 mod print_layout_tests {
     use super::*;
     #[test]
+    fn centered_header_subset_does_not_turn_formatting_into_text() {
+        assert_eq!(centered_label(""), Some(String::new()));
+        assert_eq!(centered_label("&C A && B "), Some(" A & B ".into()));
+        assert!(centered_label("&C&Page").is_none());
+        assert!(centered_label("&LLeft").is_none());
+        let mut sheet = Sheet::default();
+        let xml = crate::parse_xml("<worksheet><headerFooter><oddHeader>&amp;C&amp;G</oddHeader><oddFooter>&amp;RPage &amp;P of &amp;N</oddFooter></headerFooter></worksheet>").unwrap();
+        read_options(&xml, &mut sheet, &[]).unwrap();
+        let settings = sheet.print_settings().unwrap();
+        assert!(settings.header.is_empty());
+        assert!(settings.page_numbers);
+        let xml = crate::parse_xml("<worksheet><pageMargins top=\"0.1\"/><headerFooter><oddHeader>&amp;CReport</oddHeader></headerFooter></worksheet>").unwrap();
+        read_options(&xml, &mut sheet, &[]).unwrap();
+        assert!(sheet.print_settings().unwrap().header.is_empty());
+    }
+    #[test]
     fn standard_print_options_and_area_round_trip() {
         let mut book = cellweave_core::Workbook::default();
         let id = book.first_sheet();
@@ -741,6 +820,9 @@ mod print_layout_tests {
             row_breaks: vec![8, 19],
             column_breaks: vec![3],
             scale: 75,
+            header: "Revenue & expenses | 2026".into(),
+            footer: "Report <A>".into(),
+            page_numbers: true,
         };
         book.rename_sheet(id, "O'Brien").unwrap();
         book.set_print_settings(id, Some(p.clone())).unwrap();

@@ -163,6 +163,9 @@ const base = import.meta.env.BASE_URL;
     <label>Paper <select id="print-paper" aria-label="Paper"><option value="0">US Letter</option><option value="1">A4</option><option value="2">US Legal</option></select></label>
     <label>Orientation <select id="print-orientation" aria-label="Orientation"><option value="0">Portrait</option><option value="1">Landscape</option></select></label>
     <label>Print scale (%) <input id="print-scale" type="number" min="10" max="400" step="1"></label>
+    <label>Page header <input id="print-header" maxlength="128" placeholder="Report title"></label>
+    <label>Page footer <input id="print-footer" maxlength="128" placeholder="Report note"></label>
+    <label><input type="checkbox" id="print-numbers"> Page numbers</label>
     <label>Left margin (in) <input id="margin-left" type="number" min="0" max="3" step=".001"></label>
     <label>Right margin (in) <input id="margin-right" type="number" min="0" max="3" step=".001"></label>
     <label>Top margin (in) <input id="margin-top" type="number" min="0" max="3" step=".001"></label>
@@ -745,9 +748,11 @@ const printDocument=byId('print-document');
 const printInput=(id:string)=>byId<HTMLInputElement>('print-'+id);
 const marginNames=['left','right','top','bottom'];
 const readPrint=()=>decoder.decode(output(engine.cw_print_settings())).split('|');
+const printHex=(text:string)=>Array.from(new TextEncoder().encode(text),v=>v.toString(16).padStart(2,'0')).join('');
+const printLabel=(hex:string)=>decoder.decode(Uint8Array.from(hex.match(/../g)??[],v=>parseInt(v,16)));
 function showPrintSettings(){
-  const [paper,orientation,gridlines,margins,area,rows,cols,scale]=readPrint();
-  printInput('scale').value=scale;
+  const [paper,orientation,gridlines,margins,area,rows,cols,scale,header,footer,numbers]=readPrint();
+  printInput('scale').value=scale;printInput('header').value=printLabel(header);printInput('footer').value=printLabel(footer);printInput('numbers').checked=numbers==='1';
   printInput('paper').value=paper;printInput('orientation').value=orientation;printInput('gridlines').checked=gridlines==='1';
   margins.split(',').forEach((v,i)=>byId<HTMLInputElement>('margin-'+marginNames[i]).value=String(Number(v)/1000));
   printInput('area').value=area;
@@ -762,7 +767,7 @@ function printPayload(){
   const breaks=(id:string,parse:(v:string)=>number)=>{const t=printInput(id).value.trim();return t?[...new Set(t.split(',').map(v=>parse(v.trim())))].sort((a,b)=>a-b).join(','):'';};
   const rows=breaks('row-breaks',v=>{if(!/^\d+$/.test(v))throw Error('Enter row numbers separated by commas.');return Number(v)-1;});
   const cols=breaks('col-breaks',v=>parseAddress(v+'1')[1]);
-  return [printInput('paper').value,printInput('orientation').value,Number(printInput('gridlines').checked),margins.join(','),area,rows,cols,printInput('scale').value].join('|');
+  return [printInput('paper').value,printInput('orientation').value,Number(printInput('gridlines').checked),margins.join(','),area,rows,cols,printInput('scale').value,printHex(printInput('header').value),printHex(printInput('footer').value),Number(printInput('numbers').checked)].join('|');
 }
 function closePrint(){
   printDocument.hidden=true;delete document.body.dataset.printing;byId('print-pages').replaceChildren();document.getElementById('print-page-style')?.remove();
@@ -770,7 +775,8 @@ function closePrint(){
 function printPreview(){
   const ptr=engine.cw_print_plan();if(!ptr)throw Error('Print area exceeds the page or cell limit, or a cell is wider than the page. Choose a smaller area, landscape paper or narrower columns.');
   const [area,...pages]=readRecords(ptr,4);if(!pages.length)throw Error('No visible rows to print.');
-  const [paper,orientation,gridlines,margins,,,,scale]=readPrint();
+  const [paper,orientation,gridlines,margins,,,,scale,headerHex,footerHex,numbers]=readPrint();
+  const header=printLabel(headerHex),footer=printLabel(footerHex);
   const dimensions=[[8.5,11],[8.268,11.693],[8.5,14]][Number(paper)];
   const [w,h]=orientation==='1'?[dimensions[1],dimensions[0]]:dimensions;
   const [l,r,t,b]=margins.split(',').map(v=>Number(v)/1000);
@@ -779,6 +785,16 @@ function printPreview(){
   const fragment=document.createDocumentFragment();let contentBytes=0;
   pages.forEach(([top,left,bottom,right],index)=>{
     const page=document.createElement('article');page.className='print-paper';page.setAttribute('aria-label','Print page '+(index+1));page.style.width=w+'in';page.style.height='calc('+h+'in - 1px)';page.style.padding=t+'in '+r+'in '+b+'in '+l+'in';
+    const labelLine=(name:string,text:string,offset:number)=>{
+      const line=document.createElement('div');line.className='print-label print-'+name;line.style.left=l+'in';line.style.right=r+'in';line.style[name==='header'?'top':'bottom']=Math.max(0.05,offset/2-0.09)+'in';
+      const title=document.createElement('span');title.className='print-label-text';title.textContent=text;line.append(title);return line;
+    };
+    if(header)page.append(labelLine('header',header,t));
+    if(footer||numbers==='1'){
+      const line=labelLine('footer',footer,b);
+      if(numbers==='1'){const counter=document.createElement('span');counter.className='print-page-number';counter.textContent='Page '+(index+1)+' of '+pages.length;line.append(counter);}
+      page.append(line);
+    }
     const table=document.createElement('table');table.className='print-table';table.classList.toggle('print-gridlines',gridlines==='1');table.style.zoom=String(Number(scale)/100);
     table.style.width=Array.from({length:right-left+1},(_,i)=>hiddenCols.has(left+i)?0:widthPixels[left+i]).reduce((a,b)=>a+b,0)+'px';
     const cg=document.createElement('colgroup');for(let c=left;c<=right;c++){if(hiddenCols.has(c))continue;const col=document.createElement('col');col.style.width=widthPixels[c]+'px';cg.append(col);}table.append(cg);
@@ -804,7 +820,7 @@ function printPreview(){
   printDocument.hidden=false;document.body.dataset.printing='true';printDialog.close();printDocument.scrollTop=0;byId('print-now').focus();
 }
 function configurePrint(){
-  try{input(printPayload());if(!engine.cw_print_configure(1))throw Error('Invalid paper, margins, scale, area or page break. A break must start after the first row/column.');dirty=true;updateHistory();printPreview();}catch(err){closePrint();byId('print-status').textContent=String(err);}
+  try{input(printPayload());if(!engine.cw_print_configure(1))throw Error('Invalid paper, margins, scale, label or page break. Headers and footers require at least 0.3-inch margins; breaks start after the first row/column.');dirty=true;updateHistory();printPreview();}catch(err){closePrint();byId('print-status').textContent=String(err);}
 }
 function dataResult(message:string){dirty=true;render();select(row,col,true);updateHistory();report(message);}
 function keyColumn(){return parseAddress(byId<HTMLInputElement>('data-key').value.trim()+'1')[1];}
@@ -1204,7 +1220,7 @@ void start();
 </script>
 <style is:global>
 #paste-dialog,#print-dialog{max-width:min(660px,calc(100% - 24px));max-height:90vh;overflow:auto;border:1px solid #9ab6a7;border-radius:8px;padding:20px;color:#213a37}#print-dialog::backdrop{background:#183d3588}.print-form{display:grid;grid-template-columns:repeat(auto-fit,minmax(165px,1fr));gap:10px;align-items:end}.print-form label{display:flex;flex-direction:column;gap:4px;font-size:13px}.print-form input,.print-form select{min-height:36px;min-width:0;border:1px solid #b6ccc2;border-radius:4px;padding:6px}.print-form label:has(input[type=checkbox]){flex-direction:row;align-items:center}.print-actions{display:flex;gap:8px;align-items:center;margin:12px 0}.print-actions form{margin:0}
-#print-document{position:fixed;inset:0;z-index:50;padding:16px;background:#dce6e1;overflow:auto}#print-document[hidden]{display:none}.print-screen{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:12px}.print-screen h2{margin:0;font-size:20px}.print-paper{box-sizing:border-box;overflow:hidden;background:white;box-shadow:0 2px 8px #46635255;margin:12px auto;color:#10251d;print-color-adjust:exact;-webkit-print-color-adjust:exact}.print-table{border-collapse:collapse;table-layout:fixed}.print-table td{box-sizing:border-box;border:1px solid transparent;padding:3px 7px;overflow:hidden;vertical-align:middle;white-space:nowrap}.print-table.print-gridlines td{border-color:#bcc7c1}.print-table .cell-value{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.print-table [data-wrap] .cell-value{white-space:pre-wrap;overflow-wrap:anywhere}
+#print-document{position:fixed;inset:0;z-index:50;padding:16px;background:#dce6e1;overflow:auto}#print-document[hidden]{display:none}.print-screen{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:12px}.print-screen h2{margin:0;font-size:20px}.print-paper{position:relative;box-sizing:border-box;overflow:hidden;background:white;box-shadow:0 2px 8px #46635255;margin:12px auto;color:#10251d;print-color-adjust:exact;-webkit-print-color-adjust:exact}.print-label{position:absolute;display:flex;align-items:center;gap:8px;font-size:10pt;line-height:1.1;white-space:nowrap;color:#10251d}.print-label-text{flex:1;min-width:0;text-align:center;text-overflow:ellipsis;overflow:hidden}.print-page-number{flex:none}.print-table{border-collapse:collapse;table-layout:fixed}.print-table td{box-sizing:border-box;border:1px solid transparent;padding:3px 7px;overflow:hidden;vertical-align:middle;white-space:nowrap}.print-table.print-gridlines td{border-color:#bcc7c1}.print-table .cell-value{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.print-table [data-wrap] .cell-value{white-space:pre-wrap;overflow-wrap:anywhere}
 @media print{body[data-printing]{background:white!important;margin:0!important;padding:0!important;overflow:visible!important}body[data-printing]>:not(#print-document){display:none!important}body[data-printing] #print-document{position:static!important;display:block!important;background:white!important;margin:0!important;padding:0!important;overflow:visible!important}body[data-printing] .print-screen{display:none!important}body[data-printing] .print-paper{margin:0!important;box-shadow:none!important;break-after:page;break-inside:avoid}body[data-printing] .print-paper:last-child{break-after:auto}}
 
 td[data-spill-child]{box-shadow:inset 0 -2px #88abc1;}#pivot-workspace summary{cursor:pointer;font-size:16px}#pivot-workspace p{color:#52665d;font-size:13px}#pivot-result{max-height:420px}#pivot-result tfoot{font-weight:bold;background:#d6e9e3}#pivot-chart{max-width:850px}#names-dialog,#tables-dialog,#data-dialog{max-width:min(680px,calc(100% - 24px));border:1px solid #9ab6a7;border-radius:8px;color:#213a37;padding:20px}#names-dialog::backdrop,#tables-dialog::backdrop,#data-dialog::backdrop{background:#183d3588}#names-dialog h2,#tables-dialog h2{margin-top:0}.name-entry{display:flex;flex-wrap:wrap;align-items:end;gap:8px}.name-entry label{display:flex;flex-direction:column;gap:4px}.name-entry input,.name-entry select{padding:8px;max-width:200px}.name-list{overflow:auto;max-height:50vh;margin-bottom:12px}.name-list table{border-collapse:collapse;width:100%}.name-list td,.name-list th{padding:8px;border-bottom:1px solid #c6dbd1;text-align:left}.name-list button{margin:2px}

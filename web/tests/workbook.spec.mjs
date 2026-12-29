@@ -582,18 +582,18 @@ test('print scale shrinks or enlarges pagination and persists through XLSX',asyn
  await ready(page);await edit(page,0,0,'Print report');await page.getByLabel('Go to cell').fill('J20');await page.getByRole('button',{name:'Go',exact:true}).click();await page.getByLabel('Cell input or formula').fill('Last cell');await page.getByRole('button',{name:'Apply'}).click();
  await ribbon(page,'File');await page.getByRole('button',{name:'Page layout / print'}).click();
  await page.getByLabel('Print area').fill('A1:J20');
- await page.getByLabel('Print scale (%)').fill('50');
+ await page.getByLabel('Print scale (%)').fill('50');await page.getByLabel('Page header').fill('Revenue & expenses | 雪');await page.getByLabel('Page footer').fill('Internal');await page.getByLabel('Page numbers').check();
  await page.getByRole('button',{name:'Apply and preview'}).click();
  await expect(page.locator('.print-paper')).toHaveCount(1);await expect(page.locator('.print-paper')).toContainText('Last cell');
- await expect(page.locator('.print-table')).toHaveCSS('zoom','0.5');
+ await expect(page.locator('.print-table')).toHaveCSS('zoom','0.5');await expect(page.locator('.print-header')).toHaveText('Revenue & expenses | 雪');await expect(page.locator('.print-footer')).toContainText('Internal');await expect(page.locator('.print-page-number')).toHaveText('Page 1 of 1');
  await page.getByRole('button',{name:'Close preview'}).click();
  await page.getByRole('button',{name:'Save locally'}).click();await page.reload();await ready(page);await ribbon(page,'File');
- await page.getByRole('button',{name:'Page layout / print'}).click();await expect(page.getByLabel('Print scale (%)')).toHaveValue('50');
+ await page.getByRole('button',{name:'Page layout / print'}).click();await expect(page.getByLabel('Print scale (%)')).toHaveValue('50');await expect(page.getByLabel('Page header')).toHaveValue('Revenue & expenses | 雪');
  await page.getByRole('button',{name:'Close',exact:true}).click();
  const dl=page.waitForEvent('download');await page.getByRole('button',{name:'Download XLSX'}).click();await page.locator('#xlsx-import').setInputFiles(await (await dl).path());
- await page.getByRole('button',{name:'Page layout / print'}).click();await expect(page.getByLabel('Print scale (%)')).toHaveValue('50');
+ await page.getByRole('button',{name:'Page layout / print'}).click();await expect(page.getByLabel('Print scale (%)')).toHaveValue('50');await expect(page.getByLabel('Page footer')).toHaveValue('Internal');await expect(page.getByLabel('Page numbers')).toBeChecked();
  await page.getByLabel('Print scale (%)').fill('200');await page.getByRole('button',{name:'Apply and preview'}).click();
- expect(await page.locator('.print-paper').count()).toBeGreaterThan(2);
+ const count=await page.locator('.print-paper').count();expect(count).toBeGreaterThan(2);await expect(page.locator('.print-page-number').last()).toHaveText('Page '+count+' of '+count);
 });
 
 test('disjoint selections format and clear atomically, and paste special retains chosen properties',async({page})=>{

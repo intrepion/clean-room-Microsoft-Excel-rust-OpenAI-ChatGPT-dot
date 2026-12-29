@@ -140,6 +140,12 @@ struct PrintRecord {
     column_breaks: Vec<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     scale: Option<u16>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    header: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    footer: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    page_numbers: bool,
 }
 impl From<&cellweave_core::PrintSettings> for PrintRecord {
     fn from(p: &cellweave_core::PrintSettings) -> Self {
@@ -154,6 +160,9 @@ impl From<&cellweave_core::PrintSettings> for PrintRecord {
             row_breaks: p.row_breaks.clone(),
             column_breaks: p.column_breaks.clone(),
             scale: (p.scale != 100).then_some(p.scale),
+            header: p.header.clone(),
+            footer: p.footer.clone(),
+            page_numbers: p.page_numbers,
         }
     }
 }
@@ -177,6 +186,9 @@ impl PrintRecord {
             row_breaks: self.row_breaks,
             column_breaks: self.column_breaks,
             scale: self.scale.unwrap_or(100),
+            header: self.header,
+            footer: self.footer,
+            page_numbers: self.page_numbers,
         };
         p.validate().map_err(|_| WorkbookError::Format)?;
         Ok(p)
@@ -1500,6 +1512,9 @@ mod print_codec_tests {
             row_breaks: vec![4],
             column_breaks: vec![2],
             scale: 75,
+            header: "Revenue | Q1".into(),
+            footer: "2026".into(),
+            page_numbers: true,
         };
         book.set_print_settings(id, Some(p.clone())).unwrap();
         let text = encode_workbook(&book).unwrap();
