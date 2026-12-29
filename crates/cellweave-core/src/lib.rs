@@ -15,6 +15,8 @@ mod text_search;
 pub use pivot::{MAX_PIVOT_COLUMNS, MAX_PIVOT_ROWS, MAX_PIVOTS, PivotData, PivotSpec};
 pub use printing::{MAX_PRINT_BREAKS, MAX_PRINT_CELLS, MAX_PRINT_PAGES, PrintPlan, PrintSettings};
 mod references;
+mod rich_conditions;
+pub use rich_conditions::{MAX_DUPLICATE_CELLS, MAX_RICH_CONDITIONS, RichCondition};
 mod workbook;
 pub use presentation::{
     CellStyle, ChartData, ChartSeries, ChartSpec, ConditionalRule, DEFAULT_BACKGROUND,
@@ -303,6 +305,12 @@ impl Sheet {
     }
     pub fn add_conditional_rule(&mut self, rule: ConditionalRule) -> Result<(), CellError> {
         self.presentation.add_condition(rule)
+    }
+    pub fn rich_conditions(&self) -> impl DoubleEndedIterator<Item = &RichCondition> + '_ {
+        self.presentation.rich_conditions.iter()
+    }
+    pub fn add_rich_condition(&mut self, rule: RichCondition) -> Result<(), CellError> {
+        self.presentation.add_rich_condition(rule)
     }
     pub fn row_heights(&self) -> BTreeMap<u32, u16> {
         self.presentation.row_heights()

@@ -439,6 +439,9 @@ pub(super) fn write_after_data(
     sheet: &Sheet,
     colors: &std::collections::BTreeMap<u32, usize>,
 ) -> Result<()> {
+    if sheet.rich_conditions().next().is_some() {
+        return Err(XlsxError::Unsupported);
+    }
     if let Some(f) = sheet.filter() {
         let r = range_text(f.range());
         write!(xml, r#"<autoFilter ref="{r}">"#).unwrap();
@@ -782,5 +785,31 @@ mod numeric_validation_tests {
             .unwrap();
             assert!(read_options(&root, &mut Sheet::default(), &[]).is_err());
         }
+    }
+}
+
+#[cfg(test)]
+mod rich_pending_interop_tests {
+    use super::*;
+    #[test]
+    fn no_silent_drop_for_rich_conditions() {
+        let mut s = Sheet::default();
+        s.add_rich_condition(
+            cellweave_core::RichCondition::new(
+                CellRange::new(Address::new(0, 0).unwrap(), Address::new(2, 0).unwrap()),
+                3,
+                String::new(),
+                0.,
+                100.,
+                0,
+                0xaa5500,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            write_after_data(&mut String::new(), &s, &BTreeMap::new()),
+            Err(XlsxError::Unsupported)
+        );
     }
 }

@@ -242,6 +242,7 @@ impl AxisRecord {
         Ok(())
     }
 }
+type RichConditionRecord = (String, String, u8, String, f64, f64, u32, u32);
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct V3SheetInput {
@@ -254,6 +255,8 @@ struct V3SheetInput {
     axes: Option<AxisRecord>,
     #[serde(default)]
     conditions: Vec<(String, String, u8, f64, u32)>,
+    #[serde(default)]
+    rich_conditions: Vec<RichConditionRecord>,
     #[serde(default)]
     merges: Vec<(String, String)>,
     #[serde(default)]
@@ -395,10 +398,9 @@ fn decode_v4(json: &str) -> Result<Workbook, WorkbookError> {
     let doc: V4Input = serde_json::from_str(json).map_err(|_| WorkbookError::Format)?;
     debug_assert!(matches!(doc.version, 4 | 5));
     if doc.version == 4
-        && doc
-            .sheets
-            .iter()
-            .any(|s| s.axes.is_some() || !s.numeric_validations.is_empty())
+        && doc.sheets.iter().any(|s| {
+            s.axes.is_some() || !s.numeric_validations.is_empty() || !s.rich_conditions.is_empty()
+        })
     {
         return Err(WorkbookError::Version);
     }
@@ -446,6 +448,8 @@ struct V3SheetOutput<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     axes: Option<AxisRecord>,
     conditions: Vec<(String, String, u8, f64, u32)>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    rich_conditions: Vec<RichConditionRecord>,
     merges: Vec<(String, String)>,
     validations: Vec<(String, String, Vec<String>)>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -462,6 +466,7 @@ fn decode_presentation(source: V3SheetInput) -> Result<(SheetId, String, Sheet),
     if source.styles.len()
         + source.widths.len()
         + source.conditions.len()
+        + source.rich_conditions.len()
         + source.merges.len()
         + source.validations.len()
         + source.numeric_validations.len()
@@ -501,6 +506,23 @@ fn decode_presentation(source: V3SheetInput) -> Result<(SheetId, String, Sheet),
             .ok_or(WorkbookError::Format)?;
         sheet
             .add_conditional_rule(rule)
+            .map_err(|_| WorkbookError::Limit)?;
+    }
+    for (a, b, kind, text, min, max, low, high) in source.rich_conditions {
+        let a = Address::parse(&a).ok_or(WorkbookError::Address)?;
+        let b = Address::parse(&b).ok_or(WorkbookError::Address)?;
+        let rule = cellweave_core::RichCondition::new(
+            CellRange::new(a, b),
+            kind,
+            text,
+            min,
+            max,
+            low,
+            high,
+        )
+        .ok_or(WorkbookError::Format)?;
+        sheet
+            .add_rich_condition(rule)
             .map_err(|_| WorkbookError::Limit)?;
     }
     for (a, b) in source.merges {
@@ -576,11 +598,9 @@ fn decode_presentation(source: V3SheetInput) -> Result<(SheetId, String, Sheet),
 fn decode_v3(json: &str) -> Result<Workbook, WorkbookError> {
     let document: V3Input = serde_json::from_str(json).map_err(|_| WorkbookError::Format)?;
     debug_assert_eq!(document.version, 3);
-    if document
-        .sheets
-        .iter()
-        .any(|s| s.axes.is_some() || !s.numeric_validations.is_empty())
-    {
+    if document.sheets.iter().any(|s| {
+        s.axes.is_some() || !s.numeric_validations.is_empty() || !s.rich_conditions.is_empty()
+    }) {
         return Err(WorkbookError::Version);
     }
     let _ = document.title;
@@ -602,6 +622,7 @@ fn encode_v3(book: &Workbook) -> Result<String, WorkbookError> {
         version: if book.sheets().any(|(_, _, s)| {
             AxisRecord::for_sheet(s).is_some()
                 || s.validations().any(|r| r.numeric_bounds().is_some())
+                || s.rich_conditions().next().is_some()
         }) {
             5
         } else if book.named_ranges().next().is_some()
@@ -656,6 +677,23 @@ fn encode_v3(book: &Workbook) -> Result<String, WorkbookError> {
                     .map(|r| {
                         let (a, b, c, t, bg) = r.parts();
                         (a.to_string(), b.to_string(), c, t, bg)
+                    })
+                    .collect(),
+                rich_conditions: sheet
+                    .rich_conditions()
+                    .map(|rule| {
+                        let r = rule.range();
+                        let (kind, text, min, max, low, high) = rule.parts();
+                        (
+                            r.first().to_string(),
+                            r.last().to_string(),
+                            kind,
+                            text.to_owned(),
+                            min,
+                            max,
+                            low,
+                            high,
+                        )
                     })
                     .collect(),
                 merges: sheet
@@ -1590,6 +1628,40 @@ mod numeric_codec_tests {
         );
         doc["version"] = 5.into();
         doc["sheets"][0]["numeric_validations"][0][4] = 0.into();
+        assert_eq!(
+            decode_workbook(&doc.to_string()).err(),
+            Some(WorkbookError::Format)
+        );
+    }
+}
+
+#[cfg(test)]
+mod rich_codec_tests {
+    use super::*;
+    #[test]
+    fn rich_condition_json_roundtrip() {
+        let mut b = Workbook::default();
+        let id = b.first_sheet();
+        let a = Address::new(0, 0).unwrap();
+        let range = CellRange::new(a, Address::new(2, 0).unwrap());
+        b.set(id, a, "50").unwrap();
+        let rule =
+            cellweave_core::RichCondition::new(range, 3, String::new(), 0., 100., 0, 0xabcdef)
+                .unwrap();
+        b.rich_condition(id, rule).unwrap();
+        let data = encode_workbook(&b).unwrap();
+        let mut doc: serde_json::Value = serde_json::from_str(&data).unwrap();
+        assert_eq!(doc["version"], 5);
+        let loaded = decode_workbook(&data).unwrap();
+        assert_eq!(loaded.data_bar(id, a), Some((0xabcdef, 500)));
+        assert_eq!(encode_workbook(&loaded).unwrap(), data);
+        doc["version"] = 4.into();
+        assert_eq!(
+            decode_workbook(&doc.to_string()).err(),
+            Some(WorkbookError::Version)
+        );
+        doc["version"] = 5.into();
+        doc["sheets"][0]["rich_conditions"][0][2] = 9.into();
         assert_eq!(
             decode_workbook(&doc.to_string()).err(),
             Some(WorkbookError::Format)

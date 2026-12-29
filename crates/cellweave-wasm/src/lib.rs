@@ -2370,3 +2370,80 @@ mod numeric_validation_abi {
         assert_eq!(cw_validation(0, 0, 1, 0, 0), 1);
     }
 }
+
+#[unsafe(no_mangle)]
+pub extern "C" fn cw_rich_condition(
+    r1: u32,
+    c1: u32,
+    r2: u32,
+    c2: u32,
+    kind: u32,
+    min: f64,
+    max: f64,
+    low: u32,
+    high: u32,
+) -> u32 {
+    let (Some(a), Some(b), Ok(kind)) = (
+        Address::new(r1, c1),
+        Address::new(r2, c2),
+        u8::try_from(kind),
+    ) else {
+        return 0;
+    };
+    STATE.with_borrow_mut(|s| {
+        let Ok(text) = std::str::from_utf8(&s.input) else {
+            return 0;
+        };
+        let Some(rule) = cellweave_core::RichCondition::new(
+            cellweave_core::CellRange::new(a, b),
+            kind,
+            text.to_owned(),
+            min,
+            max,
+            low,
+            high,
+        ) else {
+            return 0;
+        };
+        u32::from(s.book.rich_condition(s.active, rule).is_ok())
+    })
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn cw_data_bar(row: u32, col: u32) -> *const u8 {
+    let Some(address) = Address::new(row, col) else {
+        return std::ptr::null();
+    };
+    STATE.with_borrow_mut(|s| {
+        s.output.clear();
+        if let Some((color, amount)) = s.book.data_bar(s.active, address) {
+            s.output.extend(color.to_le_bytes());
+            s.output.extend(u32::from(amount).to_le_bytes());
+        }
+        s.output.as_ptr()
+    })
+}
+#[cfg(test)]
+mod rich_conditions_abi {
+    use super::*;
+    #[test]
+    fn rich_condition_and_bar_buffers() {
+        cw_clear();
+        assert!(cw_data_bar(u32::MAX, 0).is_null());
+        cw_data_bar(0, 0);
+        assert_eq!(cw_output_len(), 0);
+        cw_input(1);
+        STATE.with_borrow_mut(|s| s.input[0] = 255);
+        assert_eq!(cw_rich_condition(0, 0, 0, 0, 0, 0., 1., 0, 0), 0);
+        cw_input(0);
+        assert_eq!(cw_rich_condition(u32::MAX, 0, 0, 0, 3, 0., 100., 0, 0), 0);
+        assert_eq!(cw_rich_condition(0, 0, u32::MAX, 0, 3, 0., 100., 0, 0), 0);
+        assert_eq!(cw_rich_condition(0, 0, 0, 0, u32::MAX, 0., 100., 0, 0), 0);
+        assert_eq!(cw_rich_condition(0, 0, 0, 0, 3, 100., 0., 0, 0), 0);
+        assert_eq!(cw_rich_condition(0, 0, 1, 0, 3, 0., 100., 0, 0x112233), 1);
+        cw_input(2);
+        STATE.with_borrow_mut(|s| s.input.copy_from_slice(b"50"));
+        assert_eq!(cw_set(0, 0), 1);
+        cw_data_bar(0, 0);
+        STATE.with_borrow(|s| assert_eq!(s.output, [0x33, 0x22, 0x11, 0, 244, 1, 0, 0]));
+    }
+}

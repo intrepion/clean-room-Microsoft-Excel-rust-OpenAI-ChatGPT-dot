@@ -61,7 +61,7 @@ Contiguous expanded groups may coalesce on XLSX import; a collapsed group's
 individual manual hides and manually hidden rows inside an auto-filter's data
 range cannot always be distinguished from group/filter visibility in standard
 worksheet metadata. JSON preserves these distinctions. Nested Excel outlines
-are not supported. 
+are not supported.
 
 ## Numeric and date validation
 
