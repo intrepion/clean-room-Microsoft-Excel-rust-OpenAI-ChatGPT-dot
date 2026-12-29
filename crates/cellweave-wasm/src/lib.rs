@@ -1538,3 +1538,109 @@ mod table_abi_tests {
         assert_eq!(cw_table_edit(1), 0);
     }
 }
+
+#[unsafe(no_mangle)]
+pub extern "C" fn cw_pivot_define() -> u32 {
+    STATE.with_borrow_mut(|s| {
+        let Ok(json) = std::str::from_utf8(&s.input) else {
+            return 0;
+        };
+        let Ok(pivot) = cellweave_workbook::decode_pivot(json) else {
+            return 0;
+        };
+        u32::from(s.book.define_pivot(pivot).is_ok())
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn cw_pivots() -> *const u8 {
+    STATE.with_borrow_mut(|s| {
+        s.output.clear();
+        let Ok(json) = cellweave_workbook::pivot_list(&s.book) else {
+            return std::ptr::null();
+        };
+        s.output = json.into_bytes();
+        s.output.as_ptr()
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn cw_pivot_snapshot() -> *const u8 {
+    STATE.with_borrow_mut(|s| {
+        s.output.clear();
+        let Ok(name) = std::str::from_utf8(&s.input) else {
+            return std::ptr::null();
+        };
+        let Ok(json) = cellweave_workbook::pivot_snapshot(&s.book, name) else {
+            return std::ptr::null();
+        };
+        s.output = json.into_bytes();
+        s.output.as_ptr()
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn cw_pivot_action(mode: u32, row: u32, col: u32) -> u32 {
+    STATE.with_borrow_mut(|s| {
+        let Ok(name) = std::str::from_utf8(&s.input) else {
+            return 0;
+        };
+        let result = match mode {
+            0 => s.book.remove_pivot(name),
+            1 => {
+                let Some(target) = Address::new(row, col) else {
+                    return 0;
+                };
+                s.book.materialize_pivot(name, s.active, target)
+            }
+            _ => return 0,
+        };
+        u32::from(result.is_ok())
+    })
+}
+
+#[cfg(test)]
+mod pivot_abi_tests {
+    use super::*;
+    fn input(text: &[u8]) {
+        cw_input(text.len());
+        STATE.with_borrow_mut(|s| s.input.copy_from_slice(text));
+    }
+    #[test]
+    fn pivot_host_roundtrip() {
+        cw_clear();
+        input(b"Region");
+        cw_set(0, 0);
+        input(b"Amount");
+        cw_set(0, 1);
+        input(b"East");
+        cw_set(1, 0);
+        input(b"6");
+        cw_set(1, 1);
+        input(br#"{"name":"Pivot","sheet":1,"first":"A1","last":"B2","row_group":0,"column_group":null,"value":1,"aggregate":0,"filter":null,"table":null}"#);
+        assert_eq!(cw_pivot_define(), 1);
+        assert!(!cw_pivots().is_null());
+        input(b"Pivot");
+        assert!(!cw_pivot_snapshot().is_null());
+        STATE.with_borrow(|s| {
+            assert!(
+                std::str::from_utf8(&s.output)
+                    .unwrap()
+                    .contains("\"grand_total\":6.0")
+            )
+        });
+        assert_eq!(cw_pivot_action(1, 0, 4), 1);
+        assert_eq!(cw_pivot_action(1, 0, 4), 0);
+        assert_eq!(cw_pivot_action(1, u32::MAX, 0), 0);
+        assert_eq!(cw_pivot_action(2, 0, 0), 0);
+        assert_eq!(cw_pivot_action(0, 0, 0), 1);
+        assert!(cw_pivot_snapshot().is_null());
+        assert_eq!(cw_pivot_action(0, 0, 0), 0);
+        input(b"bad");
+        assert_eq!(cw_pivot_define(), 0);
+        input(&[255]);
+        assert_eq!(cw_pivot_define(), 0);
+        assert_eq!(cw_pivot_action(0, 0, 0), 0);
+        assert!(cw_pivot_snapshot().is_null());
+    }
+}

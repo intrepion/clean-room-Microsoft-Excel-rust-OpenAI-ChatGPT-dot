@@ -1,8 +1,8 @@
-# XLSX interoperability (development milestone v0.3)
+# XLSX interoperability (development milestone v0.4)
 
 Cellweave reads/writes standard Office Open XML ZIP workbooks from public
 format descriptions using the same Rust codec on native desktop and WASM.
-It is not a complete implementation of Microsoft Excel. Native JSON v3
+It is not a complete implementation of Microsoft Excel. Native JSON v4
 remains the lossless format for Cellweave documents.
 
 Supported: multiple visible worksheets, text (inline/shared/rich runs flattened),
@@ -14,19 +14,27 @@ widths, merges, frozen rows/columns, numeric conditional fills, one exact-value
 filter per table range, explicit inline validation lists and five chart types
 based on contiguous same-sheet tables. Exported chart series contain standard
 cell formulas and calculated caches, with original palette and automatic placement.
-Known newer formula function identifiers (XLOOKUP, CONCAT) are normalized at
-function boundaries without modifying quoted text/sheet names.
+Known newer formula function identifiers (XLOOKUP, CONCAT, LET) are normalized at
+function boundaries without modifying quoted text/sheet names. Scoped defined
+names targeting simple absolute rectangles and worksheet tables with one header
+row, optional totals, simple named column/current-row formula references and
+a standard banded style round trip. Imported table column formulas may fill
+empty calculated cells. Complex table filters and external data connections
+are unsupported. Original sheet styling remains editable.
 
 Limitations: exact visual layout, font brand, digit-based column widths, default
 row heights, print settings, chart anchors/layout and arbitrary external chart
 styling are not guaranteed to match another application. Arbitrary theme colors,
 complex number formats, nonuniform borders, array/shared formulas, non-contiguous
-chart sources, pivot tables, macros, external workbooks, structured tables,
+chart sources, Excel-native pivot caches, macros, external workbooks,
 and complex validation/filter/conditional rules are outside this subset.
 Unsupported cell types/styles and recognized unsupported worksheet features
 are rejected; other presentation-only attributes may be ignored. Validation
 lists must fit the XLSX inline-list limit and cannot contain commas or quotes.
-New formula types are deliberately not evaluated outside the supported
+Cellweave live pivot definitions are preserved in JSON. XLSX export creates
+separate ordinary values-only pivot report worksheets with column charts when
+the result fits the chart limits; importing those reports does not recreate
+live pivot definitions. New formula types are deliberately not evaluated outside the supported
 deterministic engine. Import uses original formulas, never trusts stale caches.
 Neither imports nor exports fetch external resources or execute macros.
 

@@ -104,6 +104,27 @@ const base = import.meta.env.BASE_URL;
   </div>
   <div id="charts" class="chart-gallery"></div>
 </section>
+<details id="pivot-workspace" class="chart-workspace"><summary><strong>Pivot tables &amp; charts</strong></summary>
+  <p>Summarize a source range by row and optional column groups. Pivots follow a structured table when its full data range is selected. Changes recalculate the live report. XLSX exports include values-only pivot report sheets and standard charts where supported; save a Workbook JSON to retain live pivot definitions.</p>
+  <div class="format-tools chart-tools">
+    <label>Pivot <select id="pivot-selected"><option value="">New pivot</option></select></label>
+    <label>Pivot name <input id="pivot-name" maxlength="128" placeholder="Revenue by region"></label>
+    <label>Source worksheet <select id="pivot-sheet"></select></label>
+    <label>Pivot source <input id="pivot-range" value="A1:B2" maxlength="24"></label><button id="pivot-use-selection" type="button">Use selection</button>
+    <label>Row group column <input id="pivot-row" value="A" maxlength="3"></label>
+    <label>Column group (optional) <input id="pivot-col" maxlength="3"></label>
+    <label>Value column <input id="pivot-value" value="B" maxlength="3"></label>
+    <label>Aggregate <select id="pivot-aggregate"><option value="0">Sum</option><option value="1">Count</option><option value="2">Average</option><option value="3">Minimum</option><option value="4">Maximum</option></select></label>
+    <label>Filter column (optional) <input id="pivot-filter-col" maxlength="3"></label>
+    <label>Filter value <input id="pivot-filter-value" maxlength="128"></label>
+    <button id="pivot-save" class="primary" type="button">Create / update pivot</button><button id="pivot-remove" type="button">Remove pivot</button>
+    <label>Pivot chart <select id="pivot-chart-kind"><option value="0">Column</option><option value="1">Bar</option><option value="2">Line</option><option value="3">Pie</option></select></label>
+    <button id="pivot-materialize" type="button" title="Insert current values into empty cells beginning at the active cell">Insert values snapshot</button>
+  </div>
+  <p id="pivot-status" role="status"></p>
+  <div id="pivot-result" class="name-list"></div>
+  <div id="pivot-chart"></div>
+</details>
 <details><summary>Formula reference</summary><p>Start a formula with =. Arithmetic (+, −, ×, ÷), comparisons, text concatenation (&amp;), cell references, SUM, AVERAGE, MIN, MAX, COUNT, IF, SUMIF, COUNTIF, SUMIFS, COUNTIFS, INDEX, MATCH, LET, XLOOKUP, LEN, UPPER, LOWER, TRIM, LEFT, RIGHT, MID, CONCAT, DATE, YEAR, MONTH, DAY and DAYS are supported. XLOOKUP uses exact matching; SUMIF and COUNTIF support text/number comparisons. Examples: <code>=SUM(B2:B5)</code>, <code>=Sheet2!A1</code>, <code>=SUM('Sales data'!A1:A10)</code>. Double apostrophes inside quoted names. Worksheet names are matched without ASCII letter case. CSV is per worksheet; workbook files preserve all worksheets. A workbook download preserves formulas; CSV export contains calculated values.</p><p>Use the arrow keys to move, Shift+arrows or drag to select a range, Ctrl/Command+C/X/V to copy, cut or paste, Enter to edit, Escape to cancel, and Delete to clear. Use dollar signs to anchor a formula reference, for example $A$1. Scroll through all 1,048,576 rows and 16,384 columns (A–XFD), or go directly to a cell by typing its address. Type a range such as A1:B5 to select it without dragging, then use the Edit ribbon for in-app copy, cut, paste, fill or axis operations. Workbooks stay in this browser unless downloaded.</p></details>
 </main>
 <footer>Original clean-room spreadsheet project · Multiple worksheets · <a href="https://github.com/intrepion/clean-room-Microsoft-Excel-rust-OpenAI-ChatGPT-dot">Source</a></footer>
@@ -117,6 +138,7 @@ type Engine={
   cw_sheet_count:()=>number;cw_sheet_id:(i:number)=>number;cw_sheet_active:()=>number;cw_sheet_name:(id:number)=>number;cw_sheet_select:(id:number)=>number;cw_sheet_add:()=>number;cw_sheet_rename:()=>number;cw_sheet_delete:()=>number;cw_sheet_move:(i:number)=>number;
   cw_set_many:()=>number;cw_set_many_styled:()=>number;cw_translate:(rows:number,cols:number)=>number;cw_copy_range:(r1:number,c1:number,r2:number,c2:number,r:number,c:number)=>number;
   cw_edit_axis:(axis:number,index:number,insert:number)=>number;
+  cw_pivot_define:()=>number;cw_pivots:()=>number;cw_pivot_snapshot:()=>number;cw_pivot_action:(mode:number,r:number,c:number)=>number;
   cw_define_table:(r1:number,c1:number,r2:number,c2:number)=>number;cw_table_edit:(mode:number)=>number;cw_tables:()=>number;
   cw_define_name:(r1:number,c1:number,r2:number,c2:number,scope:number)=>number;cw_remove_name:(scope:number)=>number;cw_names:()=>number;
   cw_sort:(r1:number,c1:number,r2:number,c2:number,key:number,descending:number)=>number;cw_find:(r:number,c:number,caseSensitive:number)=>number;cw_replace:(caseSensitive:number)=>number;
@@ -412,7 +434,7 @@ function chartSave(update:boolean){
   }catch(err){report(String(err));}
 }
 function render(force=true){
-  if(force){loadWidths();merges=readMerges();renderCharts();}
+  if(force){loadWidths();merges=readMerges();renderCharts();renderPivots();}
   const g=geometry(),signature=g.rowList.join(',')+'|'+g.colList.join(',')+'|'+g.frozen.rows+','+g.frozen.cols;
   grid.style.top=viewport.scrollTop+'px';grid.style.left=viewport.scrollLeft+'px';
   if(!force&&signature===viewSignature&&grid.tBodies[0].children.length)return;
@@ -442,7 +464,7 @@ function render(force=true){
   grid.tBodies[0].replaceChildren(rows);paintSelection(hadFocus);
 }
 function scheduleRender(){if(!scrollFrame)scrollFrame=requestAnimationFrame(()=>{scrollFrame=0;render(false);});}
-function renderValues(){if(engine.cw_filter_active()){render();return;}for(const td of grid.querySelectorAll<HTMLTableCellElement>('td[data-r]')){const r=Number(td.dataset.r),c=Number(td.dataset.c);cellContents(td,r,c);}renderCharts();}
+function renderValues(){if(engine.cw_filter_active()){render();return;}for(const td of grid.querySelectorAll<HTMLTableCellElement>('td[data-r]')){const r=Number(td.dataset.r),c=Number(td.dataset.c);cellContents(td,r,c);}renderCharts();renderPivots();}
 function apply(){try{set(row,col,formula.value);renderValues();select(row,col,true);report('Updated '+label(row,col));}catch(e){report(String(e));}}
 function goto(){
   try{
@@ -534,7 +556,63 @@ function updateTableManager(){
     tr.append(actions);return tr;
   }));
 }
+type PivotSpec={name:string;sheet:number;first:string;last:string;row_group:number;column_group:number|null;value:number;aggregate:number;filter:[number,string]|null;table:string|null};
+type PivotData={rows:string[];columns:string[];values:(number|null)[][];row_totals:(number|null)[];column_totals:(number|null)[];grand_total:number|null};
+let pivotSpecs:PivotSpec[]=[],selectedPivot='';
+const pivotInput=(id:string)=>byId<HTMLInputElement>('pivot-'+id);
+function setPivotOptions(){
+  const list=byId<HTMLSelectElement>('pivot-selected'),source=byId<HTMLSelectElement>('pivot-sheet');
+  const sheet=source.value||String(engine.cw_sheet_active());
+  source.replaceChildren(...sheetNames().map(s=>{const o=document.createElement('option');o.value=String(s.id);o.textContent=s.name;return o;}));
+  source.value=sheet; if(!source.value)source.value=String(engine.cw_sheet_active());
+  const ptr=engine.cw_pivots();pivotSpecs=ptr?JSON.parse(decoder.decode(output(ptr))):[];
+  list.replaceChildren(new Option('New pivot',''),...pivotSpecs.map(p=>new Option(p.name,p.name)));
+  if(!pivotSpecs.some(p=>p.name===selectedPivot))selectedPivot=pivotSpecs[0]?.name??'';
+  list.value=selectedPivot;
+}
+function fillPivot(p:PivotSpec|undefined){
+  if(!p){pivotInput('name').value='';return;}
+  pivotInput('name').value=p.name;byId<HTMLSelectElement>('pivot-sheet').value=String(p.sheet);pivotInput('range').value=p.first+':'+p.last;
+  const [,left]=parseAddress(p.first);
+  pivotInput('row').value=column(left+p.row_group);pivotInput('col').value=p.column_group===null?'':column(left+p.column_group);pivotInput('value').value=column(left+p.value);
+  byId<HTMLSelectElement>('pivot-aggregate').value=String(p.aggregate);pivotInput('filter-col').value=p.filter?column(left+p.filter[0]):'';pivotInput('filter-value').value=p.filter?.[1]??'';
+}
+function renderPivots(){
+  if(!byId<HTMLDetailsElement>('pivot-workspace').open)return;
+  setPivotOptions();
+  const result=byId('pivot-result'),chart=byId('pivot-chart');
+  result.replaceChildren();chart.replaceChildren();
+  byId<HTMLButtonElement>('pivot-remove').disabled=!selectedPivot;byId<HTMLButtonElement>('pivot-materialize').disabled=!selectedPivot;
+  if(!selectedPivot)return;
+  input(selectedPivot);const ptr=engine.cw_pivot_snapshot();if(!ptr){byId('pivot-status').textContent='Pivot unavailable: check source or calculation limits.';return;}
+  const data:PivotData=JSON.parse(decoder.decode(output(ptr)));
+  const table=document.createElement('table');table.className='chart-data-table';table.setAttribute('aria-label','Pivot summary');
+  const header=table.createTHead().insertRow();for(const text of ['Group',...data.columns,'Total']){const th=document.createElement('th');th.scope='col';th.textContent=text;header.append(th);}
+  const body=table.createTBody(),format=(n:number|null)=>n===null?'—':String(Number(n.toPrecision(12)));
+  for(let i=0;i<data.rows.length;i++){const tr=body.insertRow();const th=document.createElement('th');th.scope='row';th.textContent=data.rows[i];tr.append(th);for(const v of [...data.values[i],data.row_totals[i]])tr.insertCell().textContent=format(v);}
+  const total=table.createTFoot().insertRow();const th=document.createElement('th');th.scope='row';th.textContent='Grand total';total.append(th);for(const v of [...data.column_totals,data.grand_total])total.insertCell().textContent=format(v);
+  result.append(table);const kind=Number(byId<HTMLSelectElement>('pivot-chart-kind').value);
+  chart.append(chartCard({index:0,kind,title:selectedPivot,range:[0,0,0,0],data:{labels:data.rows,x:data.rows.map(()=>null),series:data.columns.map((name,j)=>({name,values:data.values.map(row=>row[j])}))}},'Live pivot',()=>byId('pivot-chart-kind').focus()));
+  chart.querySelector('button')?.remove();
+}
+function wirePivots(){
+  byId('pivot-workspace').addEventListener('toggle',()=>{renderPivots();fillPivot(pivotSpecs.find(p=>p.name===selectedPivot));});
+  byId('pivot-selected').addEventListener('change',()=>{selectedPivot=byId<HTMLSelectElement>('pivot-selected').value;fillPivot(pivotSpecs.find(p=>p.name===selectedPivot));if(selectedPivot)renderPivots();else{byId('pivot-result').replaceChildren();byId('pivot-chart').replaceChildren();}});
+  byId('pivot-use-selection').addEventListener('click',()=>{const r=selectedRange();byId<HTMLSelectElement>('pivot-sheet').value=String(engine.cw_sheet_active());pivotInput('range').value=rangeText(r);pivotInput('row').value=column(r.left);pivotInput('value').value=column(r.right);});
+  byId('pivot-save').addEventListener('click',()=>{try{
+    const parts=pivotInput('range').value.trim().split(':');if(parts.length!==2)throw Error('Enter a source range with headers.');
+    const left=Math.min(parseAddress(parts[0])[1],parseAddress(parts[1])[1]);
+    const offset=(value:string)=>parseAddress(value.trim()+'1')[1]-left;
+    const p:PivotSpec={name:pivotInput('name').value.trim(),sheet:Number(byId<HTMLSelectElement>('pivot-sheet').value),first:parts[0].trim(),last:parts[1].trim(),row_group:offset(pivotInput('row').value),column_group:pivotInput('col').value.trim()?offset(pivotInput('col').value):null,value:offset(pivotInput('value').value),aggregate:Number(byId<HTMLSelectElement>('pivot-aggregate').value),filter:pivotInput('filter-col').value.trim()?[offset(pivotInput('filter-col').value),pivotInput('filter-value').value]:null,table:null};
+    input(JSON.stringify(p));if(!engine.cw_pivot_define())throw Error('Invalid pivot name, source or column.');
+    selectedPivot=p.name;dirty=true;updateHistory();renderPivots();byId('pivot-status').textContent='Saved '+p.name+'.';
+  }catch(e){byId('pivot-status').textContent=String(e);}});
+  byId('pivot-chart-kind').addEventListener('change',renderPivots);
+  byId('pivot-remove').addEventListener('click',()=>{if(!selectedPivot)return;input(selectedPivot);if(engine.cw_pivot_action(0,0,0)){selectedPivot='';dirty=true;updateHistory();renderPivots();fillPivot(pivotSpecs.find(p=>p.name===selectedPivot));byId('pivot-status').textContent='Removed pivot.';}});
+  byId('pivot-materialize').addEventListener('click',()=>{if(!selectedPivot)return;input(selectedPivot);if(engine.cw_pivot_action(1,row,col)){dataResult('Inserted pivot values snapshot.');byId('pivot-status').textContent='Inserted snapshot.';}else byId('pivot-status').textContent='Choose an empty destination rectangle.';});
+}
 function wire(){
+  wirePivots();
   byId('table-manager').addEventListener('click',()=>{updateTableManager();byId('table-status').textContent='';byId<HTMLDialogElement>('tables-dialog').showModal();});
   byId('table-add').addEventListener('click',()=>{try{
     const r=selectedRange(),name=byId<HTMLInputElement>('table-input').value.trim();input(name);
@@ -650,7 +728,7 @@ function wire(){
   xlsxInput.addEventListener('change',async()=>{const file=xlsxInput.files?.[0];xlsxInput.value='';if(!file||!replaceAllowed())return;
     try{if(file.size>JSON_MAX)throw Error('XLSX file exceeds import limit.');inputBytes(new Uint8Array(await file.arrayBuffer()));if(!engine.cw_xlsx_import())throw Error(decoder.decode(output(engine.cw_xlsx_error())));copied=null;dirty=true;render();select(0,0);updateSheetTools();report('Imported '+file.name);}catch(err){report(String(err));}
   });
-  byId('xlsx-export').addEventListener('click',()=>{try{const ptr=engine.cw_xlsx_export();if(!ptr)throw Error(decoder.decode(output(engine.cw_xlsx_error())));download('workbook.xlsx',output(ptr).slice(),'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');report('XLSX exported.');}catch(err){report(String(err));}});
+  byId('xlsx-export').addEventListener('click',()=>{try{const ptr=engine.cw_xlsx_export();if(!ptr)throw Error(decoder.decode(output(engine.cw_xlsx_error())));download('workbook.xlsx',output(ptr).slice(),'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');report(JSON.parse(decoder.decode(output(engine.cw_pivots()))).length?'XLSX exported with static pivot report sheets; save Workbook JSON to preserve live pivots.':'XLSX exported.');}catch(err){report(String(err));}});
   byId('csv-export').addEventListener('click',()=>{const ptr=engine.cw_csv_export();if(!ptr){report('CSV exceeds export limits.');return;}download('worksheet.csv',decoder.decode(output(ptr)),'text/csv');});
   for(const [id,isCsv] of [['import',false],['csv-import',true]] as const){
     const fileInput=byId<HTMLInputElement>(id);
@@ -706,7 +784,7 @@ async function start(){
 void start();
 </script>
 <style is:global>
-#names-dialog,#tables-dialog{max-width:min(680px,calc(100% - 24px));border:1px solid #9ab6a7;border-radius:8px;color:#213a37;padding:20px}#names-dialog::backdrop,#tables-dialog::backdrop{background:#183d3588}#names-dialog h2,#tables-dialog h2{margin-top:0}.name-entry{display:flex;flex-wrap:wrap;align-items:end;gap:8px}.name-entry label{display:flex;flex-direction:column;gap:4px}.name-entry input,.name-entry select{padding:8px;max-width:200px}.name-list{overflow:auto;max-height:50vh;margin-bottom:12px}.name-list table{border-collapse:collapse;width:100%}.name-list td,.name-list th{padding:8px;border-bottom:1px solid #c6dbd1;text-align:left}.name-list button{margin:2px}
+#pivot-workspace summary{cursor:pointer;font-size:16px}#pivot-workspace p{color:#52665d;font-size:13px}#pivot-result{max-height:420px}#pivot-result tfoot{font-weight:bold;background:#d6e9e3}#pivot-chart{max-width:850px}#names-dialog,#tables-dialog{max-width:min(680px,calc(100% - 24px));border:1px solid #9ab6a7;border-radius:8px;color:#213a37;padding:20px}#names-dialog::backdrop,#tables-dialog::backdrop{background:#183d3588}#names-dialog h2,#tables-dialog h2{margin-top:0}.name-entry{display:flex;flex-wrap:wrap;align-items:end;gap:8px}.name-entry label{display:flex;flex-direction:column;gap:4px}.name-entry input,.name-entry select{padding:8px;max-width:200px}.name-list{overflow:auto;max-height:50vh;margin-bottom:12px}.name-list table{border-collapse:collapse;width:100%}.name-list td,.name-list th{padding:8px;border-bottom:1px solid #c6dbd1;text-align:left}.name-list button{margin:2px}
 
 *{box-sizing:border-box}body{margin:0;font-family:system-ui,sans-serif;color:#213a37;background:#f0f5f2}
 .top{display:flex;align-items:center;gap:12px;padding:14px 24px;background:#133b35;color:#fff}.mark{font-size:32px;color:#a8d8bf}.top strong{font-size:20px;letter-spacing:.03em}.sub{display:block;font-size:12px;color:#b5d8d0}#runtime{margin-left:auto;font-size:13px;color:#d4eae2}.toolbar,.formula-row{display:flex;gap:8px;flex-wrap:wrap;align-items:end;padding:12px 16px;background:white;border-bottom:1px solid #c6dbd1}.formula-row{align-items:center}.formula-row label{display:flex;gap:8px;align-items:center;font-size:13px}.formula-row input{padding:8px;border:1px solid #b6ccc2;border-radius:5px;min-width:0}.formula-row #address{width:92px}.formula{flex:1;min-width:220px}.formula input{flex:1;width:100%}button,.file{font:inherit;font-size:13px;color:#21433a;border:1px solid #b6ccc2;background:#fff;border-radius:5px;padding:8px 12px;cursor:pointer;min-height:36px}button:disabled{opacity:.45}.primary{background:#236751;color:white;font-weight:650}.file{position:relative;overflow:hidden}.file input{position:absolute;width:100%;height:100%;inset:0;opacity:0;cursor:pointer}.file:focus-within,button:focus-visible,input:focus-visible,td:focus-visible{outline:3px solid #277dbe;outline-offset:-2px}.workspace{padding:12px 16px}.sheet-scroll{overflow:auto;height:62vh;border:1px solid #a9bbb3;background:white;min-height:240px;position:relative;overscroll-behavior:contain;overflow-anchor:none;scrollbar-color:#829b91 #e7eeea;scrollbar-width:auto}.sheet-scroll::-webkit-scrollbar{width:14px;height:14px}.sheet-scroll::-webkit-scrollbar-track,.sheet-scroll::-webkit-scrollbar-corner{background:#e7eeea}.sheet-scroll::-webkit-scrollbar-thumb{background:#829b91;border:3px solid #e7eeea;border-radius:8px}.sheet-track{position:relative;overflow:hidden}table#grid{position:absolute;border-collapse:separate;border-spacing:0;table-layout:fixed;background:white;margin:0}#grid th,#grid td{border-bottom:1px solid #b4c2bb;border-right:1px solid #b4c2bb;height:28px;padding:3px 8px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;width:128px;min-width:128px;max-width:128px;text-align:left;font-size:14px;line-height:20px;font-weight:400;color:#213a37}#grid thead th{background:#e1ebe6;text-align:center;font-weight:600;color:#36574b}#grid tr th:first-child{width:66px;min-width:66px;max-width:66px;background:#e1ebe6;text-align:right;font-weight:600;color:#36574b}#grid td[aria-selected=true]{background:#e7f4e9;position:relative}#grid td[data-active]{outline:2px solid #236751;outline-offset:-2px}#grid td[data-fill-handle]::after{content:'';position:absolute;width:8px;height:8px;right:0;bottom:0;background:#236751;cursor:crosshair}#grid td[aria-selected=true]:focus-visible{outline:3px solid #236751;outline-offset:-3px}#grid td{cursor:cell}.sheet-tools{display:flex;flex-wrap:wrap;gap:6px;padding:8px 16px;align-items:center}.sheet-tabs{display:flex;gap:4px;max-width:100%;overflow:auto}.sheet-tabs button[aria-pressed=true]{border-bottom:3px solid #236751;font-weight:650}.sheet-tools label{display:flex;gap:6px;align-items:center;font-size:13px}.sheet-tools input{width:150px;max-width:100%;padding:8px;border:1px solid #b6ccc2;border-radius:5px}.bottom{display:flex;align-items:center;gap:15px;padding:3px 16px 10px;font-size:13px;flex-wrap:wrap}.tab{padding:8px 20px;background:white;border-bottom:3px solid #236751;font-weight:650}#result{margin-left:auto}.format-tools{display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:8px 16px;border-bottom:1px solid #c6dbd1;background:#f9fcfa}.format-tools label{display:flex;align-items:center;gap:4px;font-size:12px}.format-tools input,.format-tools select{min-height:32px;border:1px solid #b6ccc2;border-radius:4px;max-width:140px;background:white;color:inherit}.format-tools input[type=number]{width:64px;padding:4px}.format-tools input[type=color]{width:32px;padding:2px}.format-tools button[aria-pressed=true]{background:#d7ecd9;border-color:#236751}#grid th[data-column]{position:relative}#grid th[data-column]::after{content:'';position:absolute;right:0;top:0;bottom:0;width:8px;cursor:col-resize}#grid td[aria-selected=true]{box-shadow:inset 0 0 0 1px #77a58e}#grid td .cell-value{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#grid td[data-wrap] .cell-value{white-space:pre-wrap;overflow-wrap:anywhere}#grid [data-frozen-row]{border-bottom-color:#54947c}#grid [data-frozen-col]{border-right-color:#54947c}#validation-picker[hidden]{display:none}.chart-workspace{margin:8px 16px 20px;padding:16px;background:#fff;border:1px solid #c6dbd1;border-radius:8px}.chart-heading{display:flex;justify-content:space-between;align-items:center;gap:10px}.chart-heading h2{font-size:18px;margin:0}.chart-heading p{font-size:13px;color:#52675d;margin:4px 0 10px}.chart-tools{padding:8px 0 12px}.chart-tools input{padding:6px 8px;width:144px}.chart-gallery{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,440px),1fr));gap:14px;padding-top:12px}.chart-card{min-width:0;padding:14px;border:1px solid #d9e4de;border-radius:6px;background:#fcfdfc}.chart-card header{display:grid;grid-template-columns:1fr auto;gap:4px 12px;align-items:start}.chart-card h3{font-size:17px;margin:0;overflow-wrap:anywhere;grid-column:1}.chart-card header span{font-size:12px;color:#52675d;grid-column:1}.chart-card header button{grid-column:2;grid-row:1/3}.chart-card svg{display:block;width:100%;height:auto;min-height:160px}.chart-legend{list-style:none;display:flex;gap:8px 14px;flex-wrap:wrap;margin:0;padding:0;font-size:12px}.chart-legend li{display:flex;align-items:center;gap:5px;overflow-wrap:anywhere}.chart-legend li span{display:inline-block;width:10px;height:10px;border-radius:2px;flex:none}.chart-data-table{width:100%;border-collapse:collapse;margin-top:8px;font-size:12px}.chart-data-table th,.chart-data-table td{border:1px solid #c6dbd1;padding:4px 8px;overflow-wrap:anywhere}.chart-card details{overflow:auto;max-height:300px;padding:10px 0}.chart-empty,.chart-note{font-size:13px;color:#52675d}.chart-workspace #chart-count{font-size:12px;color:#52675d}.data-tools input:not([type=checkbox]){width:110px}#formula-suggestions{flex-basis:100%;display:flex;gap:4px;flex-wrap:wrap;padding:4px;background:#f0f5f2;border-radius:5px}#formula-suggestions[hidden]{display:none}#formula-suggestions [aria-selected=true]{background:#d7ecd9;border-color:#236751}details,footer{padding:12px 20px;font-size:13px}footer{color:#557168}a{color:#165c49}@media(max-width:640px){.top{padding:12px}.toolbar,.formula-row{padding:8px}.formula{flex-basis:100%}.workspace{padding:8px}.sheet-scroll{height:58vh}}

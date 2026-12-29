@@ -74,6 +74,7 @@ pub(super) struct BookData {
     next_id: SheetId,
     names: Vec<NamedRange>,
     tables: Vec<TableSpec>,
+    pivots: Vec<super::PivotSpec>,
 }
 impl BookData {
     pub(super) fn sheet(&self, id: SheetId) -> Option<&Sheet> {
@@ -132,6 +133,15 @@ impl BookData {
         self.bytes()
             + self.names.iter().map(|n| 96 + n.name.len()).sum::<usize>()
             + self.tables.iter().map(|t| 96 + t.name.len()).sum::<usize>()
+            + self
+                .pivots
+                .iter()
+                .map(|p| {
+                    128 + p.name.len()
+                        + p.filter.as_ref().map_or(0, |(_, s)| s.len())
+                        + p.table.as_ref().map_or(0, |s| s.len())
+                })
+                .sum::<usize>()
             + self
                 .sheets
                 .iter()
@@ -250,6 +260,7 @@ impl Workbook {
             next_id: 2,
             names: Vec::new(),
             tables: Vec::new(),
+            pivots: Vec::new(),
         })
     }
     fn with_data(data: BookData) -> Self {
@@ -275,6 +286,14 @@ impl Workbook {
         names: Vec<NamedRange>,
         tables: Vec<TableSpec>,
     ) -> Result<Self, WorkbookEditError> {
+        Self::from_sheets_with_analytics(sheets, names, tables, Vec::new())
+    }
+    pub fn from_sheets_with_analytics(
+        sheets: Vec<(SheetId, String, Sheet)>,
+        names: Vec<NamedRange>,
+        tables: Vec<TableSpec>,
+        pivots: Vec<super::PivotSpec>,
+    ) -> Result<Self, WorkbookEditError> {
         if sheets.is_empty() || sheets.len() > MAX_SHEETS {
             return Err(WorkbookEditError::Limit);
         }
@@ -283,6 +302,7 @@ impl Workbook {
             next_id: 1,
             names: Vec::new(),
             tables: Vec::new(),
+            pivots: Vec::new(),
         };
         for (id, name, sheet) in sheets {
             Self::check_name(&data, &name, None)?;
@@ -318,7 +338,94 @@ impl Workbook {
             Self::validate_table(&data, &table.name, table.sheet, table.range, table.totals)?;
             data.tables.push(table);
         }
+        if pivots.len() > super::MAX_PIVOTS {
+            return Err(WorkbookEditError::Limit);
+        }
+        for pivot in pivots {
+            pivot.resolved(&data)?;
+            if data
+                .pivots
+                .iter()
+                .any(|p| p.name.eq_ignore_ascii_case(&pivot.name))
+            {
+                return Err(WorkbookEditError::DuplicateName);
+            }
+            data.pivots.push(pivot);
+        }
         Ok(Self::with_data(data))
+    }
+    pub fn pivots(&self) -> impl Iterator<Item = &super::PivotSpec> {
+        self.data.pivots.iter()
+    }
+    pub fn define_pivot(&mut self, mut pivot: super::PivotSpec) -> Result<(), WorkbookEditError> {
+        if pivot.table.is_none() {
+            pivot.table = self
+                .tables()
+                .find(|t| t.sheet == pivot.sheet && t.range == pivot.range)
+                .map(|t| t.name.clone());
+        }
+        pivot.resolved(&self.data)?;
+        let mut after = self.data.clone();
+        if let Some(old) = after
+            .pivots
+            .iter_mut()
+            .find(|p| p.name.eq_ignore_ascii_case(&pivot.name))
+        {
+            if *old == pivot {
+                return Ok(());
+            }
+            *old = pivot;
+        } else {
+            if after.pivots.len() >= super::MAX_PIVOTS {
+                return Err(WorkbookEditError::Limit);
+            }
+            after.pivots.push(pivot);
+        }
+        self.structure(after)
+    }
+    pub fn remove_pivot(&mut self, name: &str) -> Result<(), WorkbookEditError> {
+        let mut after = self.data.clone();
+        let before = after.pivots.len();
+        after.pivots.retain(|p| !p.name.eq_ignore_ascii_case(name));
+        if before == after.pivots.len() {
+            return Err(WorkbookEditError::InvalidName);
+        }
+        self.structure(after)
+    }
+    pub fn pivot_data(&self, name: &str) -> Result<super::PivotData, WorkbookEditError> {
+        let pivot = self
+            .pivots()
+            .find(|p| p.name.eq_ignore_ascii_case(name))
+            .ok_or(WorkbookEditError::InvalidName)?;
+        super::pivot::calculate(&self.data, pivot)
+    }
+    pub fn pivot_spec(&self, name: &str) -> Result<super::PivotSpec, WorkbookEditError> {
+        self.pivots()
+            .find(|p| p.name.eq_ignore_ascii_case(name))
+            .ok_or(WorkbookEditError::InvalidName)?
+            .resolved(&self.data)
+    }
+    /// Write a values-only snapshot (not a second live pivot) into an empty rectangle.
+    pub fn materialize_pivot(
+        &mut self,
+        name: &str,
+        id: SheetId,
+        target: Address,
+    ) -> Result<(), WorkbookEditError> {
+        let rows = self.pivot_data(name)?.snapshot_rows();
+        let sheet = self.sheet(id).ok_or(WorkbookEditError::MissingSheet)?;
+        let mut edits = Vec::new();
+        for (r, row) in rows.into_iter().enumerate() {
+            for (c, value) in row.into_iter().enumerate() {
+                let address = Address::new(target.row() + r as u32, target.col() + c as u32)
+                    .ok_or(WorkbookEditError::Limit)?;
+                if !sheet.input(address).is_empty() || sheet.merged_range(address).is_some() {
+                    return Err(WorkbookEditError::PartialReference);
+                }
+                edits.push((address, value));
+            }
+        }
+        self.set_many(id, &edits)
     }
     fn validate_named_range(
         data: &BookData,
@@ -472,6 +579,22 @@ impl Workbook {
     pub fn remove_table(&mut self, name: &str) -> Result<(), WorkbookEditError> {
         let mut after = self.data.clone();
         let before = after.tables.len();
+        if let Some(t) = after
+            .tables
+            .iter()
+            .find(|t| t.name.eq_ignore_ascii_case(name))
+        {
+            for p in &mut after.pivots {
+                if p.table
+                    .as_ref()
+                    .is_some_and(|n| n.eq_ignore_ascii_case(name))
+                {
+                    p.table = None;
+                    p.sheet = t.sheet;
+                    p.range = t.range;
+                }
+            }
+        }
         after.tables.retain(|t| !t.name.eq_ignore_ascii_case(name));
         if before == after.tables.len() {
             return Err(WorkbookEditError::InvalidName);
@@ -1028,6 +1151,18 @@ impl Workbook {
                 name.sheet = to;
             }
         }
+        for pivot in &mut after.pivots {
+            if pivot.table.is_none() && pivot.sheet == from && pivot.range.intersects(source) {
+                if !source.contains_range(pivot.range) {
+                    return Err(WorkbookEditError::PartialReference);
+                }
+                pivot.range = super::CellRange::new(
+                    source.translate(pivot.range.first(), target),
+                    source.translate(pivot.range.last(), target),
+                );
+                pivot.sheet = to;
+            }
+        }
         for table in &mut after.tables {
             if table.sheet == from
                 && table
@@ -1437,6 +1572,57 @@ impl Workbook {
             }
         }
         after.tables.retain(|t| t.sheet != 0);
+        for pivot in &mut after.pivots {
+            let old = pivot.resolved(&self.data)?;
+            if old.sheet != id {
+                continue;
+            }
+            let Some(range) = old.range.shifted(&edit) else {
+                pivot.sheet = 0;
+                continue;
+            };
+            if !insert && axis == super::Axis::Row && index == old.range.first().row()
+                || range.first().row() == range.last().row()
+            {
+                pivot.sheet = 0;
+                continue;
+            }
+            let col = |offset: u32| -> Option<u32> {
+                edit.move_address(Address::new(
+                    old.range.first().row(),
+                    old.range.first().col() + offset,
+                )?)
+                .map(|a| a.col() - range.first().col())
+            };
+            if axis == super::Axis::Column {
+                let Some(row_group) = col(old.row_group) else {
+                    return Err(WorkbookEditError::PartialReference);
+                };
+                let Some(value) = col(old.value) else {
+                    return Err(WorkbookEditError::PartialReference);
+                };
+                pivot.row_group = row_group;
+                pivot.value = value;
+                pivot.column_group = match old.column_group {
+                    Some(c) => Some(col(c).ok_or(WorkbookEditError::PartialReference)?),
+                    None => None,
+                };
+                pivot.filter = match old.filter {
+                    Some((c, s)) => Some((col(c).ok_or(WorkbookEditError::PartialReference)?, s)),
+                    None => None,
+                };
+            }
+            pivot.sheet = old.sheet;
+            pivot.range = range;
+            if pivot
+                .table
+                .as_ref()
+                .is_some_and(|n| !after.tables.iter().any(|t| t.name.eq_ignore_ascii_case(n)))
+            {
+                pivot.table = None;
+            }
+        }
+        after.pivots.retain(|p| p.sheet != 0);
         for named in &mut after.sheets {
             let previous = self.data.sheet(named.id).expect("existing sheet");
             let mut next = Sheet::default();
@@ -1937,6 +2123,8 @@ impl Workbook {
         next.sheets.retain(|s| s.id != id);
         next.names.retain(|n| n.sheet != id && n.scope != Some(id));
         next.tables.retain(|t| t.sheet != id);
+        next.pivots
+            .retain(|p| p.resolved(&self.data).is_ok_and(|p| p.sheet != id));
         rewrite_book(&mut next, &original.name, "#REF!")?;
         self.structure(next)
     }

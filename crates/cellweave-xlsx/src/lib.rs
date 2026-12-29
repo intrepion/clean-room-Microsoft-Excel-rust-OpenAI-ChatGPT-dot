@@ -517,7 +517,70 @@ fn add_part(
     zip.write_all(text.as_bytes())
         .map_err(|_| XlsxError::Package)
 }
+/// Excel-native pivot caches are not emitted; export a separate ordinary
+/// worksheet and chart for each live Cellweave analysis without altering it.
 pub fn encode_xlsx(book: &Workbook) -> Result<Vec<u8>> {
+    if book.pivots().next().is_none() {
+        return encode_plain_xlsx(book);
+    }
+    let mut sheets: Vec<_> = book
+        .sheets()
+        .map(|(id, name, sheet)| (id, name.to_owned(), sheet.clone()))
+        .collect();
+    let mut next = sheets
+        .iter()
+        .map(|(id, _, _)| *id)
+        .max()
+        .ok_or(XlsxError::Workbook)?;
+    let mut serial = 0;
+    for p in book.pivots() {
+        if sheets.len() >= MAX_SHEETS {
+            return Err(XlsxError::Limit);
+        }
+        next = next.checked_add(1).ok_or(XlsxError::Limit)?;
+        let name = loop {
+            serial += 1;
+            let candidate = format!("Pivot {serial}");
+            if !sheets
+                .iter()
+                .any(|(_, name, _)| name.eq_ignore_ascii_case(&candidate))
+            {
+                break candidate;
+            }
+        };
+        let data = book.pivot_data(&p.name).map_err(|_| XlsxError::Workbook)?;
+        let mut sheet = Sheet::default();
+        for (r, row) in data.snapshot_rows().into_iter().enumerate() {
+            for (c, value) in row.into_iter().enumerate() {
+                sheet
+                    .set(
+                        Address::new(r as u32, c as u32).ok_or(XlsxError::Limit)?,
+                        &value,
+                    )
+                    .map_err(|_| XlsxError::Limit)?;
+            }
+        }
+        if let Some(chart) = cellweave_core::ChartSpec::new(
+            cellweave_core::CellRange::new(
+                Address::new(0, 0).unwrap(),
+                Address::new(data.rows.len() as u32, data.columns.len() as u32).unwrap(),
+            ),
+            0,
+            p.name.clone(),
+        ) {
+            sheet.add_chart(chart).map_err(|_| XlsxError::Workbook)?;
+        }
+        sheets.push((next, name, sheet));
+    }
+    let export = Workbook::from_sheets_with_metadata(
+        sheets,
+        book.named_ranges().cloned().collect(),
+        book.tables().cloned().collect(),
+    )
+    .map_err(|_| XlsxError::Limit)?;
+    encode_plain_xlsx(&export)
+}
+fn encode_plain_xlsx(book: &Workbook) -> Result<Vec<u8>> {
     use fmt::Write as _;
     let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
     let mut total = 0;
@@ -1177,5 +1240,49 @@ mod tests {
             Some(XlsxError::Limit)
         );
         assert_eq!(relationship_map(&parse_xml("<Relationships><Relationship Id='x' Type='r' Target='https://example.com' TargetMode='External'/></Relationships>").unwrap(),"").err(),Some(XlsxError::Unsupported));
+    }
+}
+
+#[cfg(test)]
+mod pivot_export_tests {
+    use super::*;
+    use cellweave_core::{CellRange, PivotSpec, Value};
+    #[test]
+    fn xlsx_pivot_snapshot_is_separate_and_does_not_mutate_book() {
+        let a = |s| Address::parse(s).unwrap();
+        let mut b = Workbook::default();
+        let id = b.first_sheet();
+        b.set_many(
+            id,
+            &[
+                (a("A1"), "Region".into()),
+                (a("B1"), "Value".into()),
+                (a("A2"), "West".into()),
+                (a("B2"), "17".into()),
+            ],
+        )
+        .unwrap();
+        b.add_sheet("Pivot 1").unwrap();
+        b.define_pivot(PivotSpec {
+            name: "Revenue".into(),
+            sheet: id,
+            range: CellRange::new(a("A1"), a("B2")),
+            row_group: 0,
+            column_group: None,
+            value: 1,
+            aggregate: 0,
+            filter: None,
+            table: None,
+        })
+        .unwrap();
+        let bytes = encode_xlsx(&b).unwrap();
+        assert_eq!(b.sheets().count(), 2);
+        assert_eq!(b.pivots().count(), 1);
+        let r = decode_xlsx(&bytes).unwrap();
+        assert_eq!(r.sheets().count(), 3);
+        assert_eq!(r.pivots().count(), 0);
+        let (id, _, sheet) = r.sheets().find(|(_, name, _)| *name == "Pivot 2").unwrap();
+        assert_eq!(r.value(id, a("B2")), Value::Number(17.));
+        assert_eq!(sheet.charts().count(), 1);
     }
 }
