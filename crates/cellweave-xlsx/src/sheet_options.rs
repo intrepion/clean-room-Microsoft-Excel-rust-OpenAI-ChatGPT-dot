@@ -35,6 +35,92 @@ const FILTER_OPERATORS: [&str; 5] = [
     "lessThanOrEqual",
     "notEqual",
 ];
+fn print_breaks(root: &Node, name: &str, full: u32) -> Result<Vec<u32>> {
+    let mut result = Vec::new();
+    if let Some(container) = root.child(name) {
+        for b in container.named("brk") {
+            if matches!(b.attr("man"), Some("1" | "true")) {
+                if number(b, "min", "0")? != 0 || number(b, "max", &full.to_string())? != full {
+                    return Err(XlsxError::Unsupported);
+                }
+                result.push(number(b, "id", "0")?);
+            }
+        }
+    }
+    result.sort_unstable();
+    Ok(result)
+}
+fn read_print(root: &Node, sheet: &mut Sheet) -> Result<()> {
+    let mut p = cellweave_core::PrintSettings::default();
+    let mut present = false;
+    if let Some(options) = root.child("printOptions") {
+        present = true;
+        p.gridlines = matches!(options.attr("gridLines"), Some("1" | "true"));
+    } else {
+        p.gridlines = false;
+    }
+    if let Some(margins) = root.child("pageMargins") {
+        present = true;
+        for (i, key) in ["left", "right", "top", "bottom"].iter().enumerate() {
+            if let Some(value) = margins.attr(key) {
+                let n = value.parse::<f64>().map_err(|_| XlsxError::Xml)?;
+                if !n.is_finite() || !(0.0..=3.0).contains(&n) {
+                    return Err(XlsxError::Unsupported);
+                }
+                p.margins[i] = (n * 1000.).round() as u16;
+            }
+        }
+    }
+    if let Some(setup) = root.child("pageSetup") {
+        present = true;
+        p.paper = match number(setup, "paperSize", "1")? {
+            0 | 1 => 0,
+            9 => 1,
+            5 => 2,
+            _ => return Err(XlsxError::Unsupported),
+        };
+        p.landscape = match setup.attr("orientation") {
+            None | Some("default" | "portrait") => false,
+            Some("landscape") => true,
+            _ => return Err(XlsxError::Unsupported),
+        };
+    }
+    p.row_breaks = print_breaks(root, "rowBreaks", cellweave_core::COLS - 1)?;
+    p.column_breaks = print_breaks(root, "colBreaks", cellweave_core::ROWS - 1)?;
+    if present || !p.row_breaks.is_empty() || !p.column_breaks.is_empty() {
+        sheet
+            .set_print_settings(Some(p))
+            .map_err(|_| XlsxError::Workbook)?;
+    }
+    Ok(())
+}
+fn write_print(xml: &mut String, sheet: &Sheet) {
+    if let Some(p) = sheet.print_settings() {
+        let [l, r, t, b] = p.margins.map(|m| f64::from(m) / 1000.);
+        let paper = [1, 9, 5][p.paper as usize];
+        let orientation = if p.landscape { "landscape" } else { "portrait" };
+        write!(xml,r#"<printOptions gridLines="{}"/><pageMargins left="{l:.3}" right="{r:.3}" top="{t:.3}" bottom="{b:.3}" header="0.25" footer="0.25"/><pageSetup paperSize="{paper}" orientation="{orientation}"/>"#,u8::from(p.gridlines)).unwrap();
+        for (name, breaks, full) in [
+            ("rowBreaks", &p.row_breaks, cellweave_core::COLS - 1),
+            ("colBreaks", &p.column_breaks, cellweave_core::ROWS - 1),
+        ] {
+            if breaks.is_empty() {
+                continue;
+            }
+            write!(
+                xml,
+                r#"<{name} count="{}" manualBreakCount="{}">"#,
+                breaks.len(),
+                breaks.len()
+            )
+            .unwrap();
+            for id in breaks {
+                write!(xml, r#"<brk id="{id}" min="0" max="{full}" man="1"/>"#).unwrap();
+            }
+            write!(xml, "</{name}>").unwrap();
+        }
+    }
+}
 pub(super) fn read_options(root: &Node, sheet: &mut Sheet, dxfs: &[Option<u32>]) -> Result<()> {
     if let Some(p) = root
         .child("sheetViews")
@@ -168,6 +254,7 @@ pub(super) fn read_options(root: &Node, sheet: &mut Sheet, dxfs: &[Option<u32>])
             workbook(sheet.add_validation(rule))?;
         }
     }
+    read_print(root, sheet)?;
     Ok(())
 }
 pub(super) fn write_before_data(xml: &mut String, sheet: &Sheet) {
@@ -258,6 +345,7 @@ pub(super) fn write_after_data(
         }
         xml.push_str("</dataValidations>");
     }
+    write_print(xml, sheet);
     Ok(())
 }
 
@@ -363,5 +451,46 @@ mod multiple_filter_tests {
         );
         w.filter(w.first_sheet(), None).unwrap();
         assert!(w.sheet(w.first_sheet()).unwrap().filter().is_none());
+    }
+}
+
+#[cfg(test)]
+mod print_layout_tests {
+    use super::*;
+    #[test]
+    fn standard_print_options_and_area_round_trip() {
+        let mut book = cellweave_core::Workbook::default();
+        let id = book.first_sheet();
+        let p = cellweave_core::PrintSettings {
+            area: Some(range("B2:D20").unwrap()),
+            paper: 1,
+            landscape: true,
+            gridlines: false,
+            margins: [230, 312, 441, 800],
+            row_breaks: vec![8, 19],
+            column_breaks: vec![3],
+        };
+        book.rename_sheet(id, "O'Brien").unwrap();
+        book.set_print_settings(id, Some(p.clone())).unwrap();
+        let bytes = crate::encode_xlsx(&book).unwrap();
+        let decoded = crate::decode_xlsx(&bytes).unwrap();
+        assert_eq!(decoded.sheet(id).unwrap().print_settings(), Some(&p));
+        assert_eq!(decoded.named_ranges().count(), 0);
+        let mut sheet = Sheet::default();
+        let xml=crate::parse_xml(r#"<worksheet><printOptions gridLines="1"/><pageMargins left="0.333"/><pageSetup paperSize="5" orientation="portrait"/><rowBreaks><brk id="20" man="0"/><brk id="8" man="true"/></rowBreaks></worksheet>"#).unwrap();
+        read_options(&xml, &mut sheet, &[]).unwrap();
+        assert_eq!(sheet.print_settings().unwrap().row_breaks, vec![8]);
+        assert_eq!(sheet.print_settings().unwrap().paper, 2);
+        for bad in [
+            r#"<pageSetup paperSize="99"/>"#,
+            r#"<pageSetup orientation="diagonal"/>"#,
+            r#"<pageMargins left="bad"/>"#,
+            r#"<pageMargins left="-1"/>"#,
+            r#"<rowBreaks><brk id="1" min="2" man="1"/></rowBreaks>"#,
+            r#"<colBreaks><brk id="0" man="1"/></colBreaks>"#,
+        ] {
+            let xml = crate::parse_xml(&format!("<worksheet>{bad}</worksheet>")).unwrap();
+            assert!(read_options(&xml, &mut sheet, &[]).is_err(), "{bad}");
+        }
     }
 }

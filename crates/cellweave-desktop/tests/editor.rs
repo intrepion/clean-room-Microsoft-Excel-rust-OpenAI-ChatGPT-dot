@@ -963,3 +963,35 @@ fn native_advanced_data_commands_validate_and_split() {
     assert_eq!(e.sheet().input(cell("E2").address()), "y");
     assert_eq!(e.sheet().input(cell("E3").address()), "y");
 }
+
+#[test]
+fn native_print_layout_commands_use_shared_state() {
+    let mut e = Editor::default();
+    let g = Grid::new(800., 600.);
+    e.select(cell("A1"), g);
+    e.extend(cell("C10"), g);
+    e.apply_tool("print-area", g).unwrap();
+    e.apply_tool("print-paper a4 landscape", g).unwrap();
+    e.apply_tool("print-margin 500 250 500 250", g).unwrap();
+    e.select(cell("B5"), g);
+    e.apply_tool("print-break-row", g).unwrap();
+    e.apply_tool("print-break-col", g).unwrap();
+    e.apply_tool("print-plan", g).unwrap();
+    assert!(e.status.contains("4 page(s)"));
+    e.apply_tool("print-break-row", g).unwrap();
+    e.apply_tool("print-break-col", g).unwrap();
+    e.apply_tool("print-area clear", g).unwrap();
+    assert!(e.sheet().print_settings().unwrap().area.is_none());
+    e.apply_tool("print-reset", g).unwrap();
+    assert!(e.sheet().print_settings().is_none());
+    for bad in [
+        "print-paper a4",
+        "print-paper tabloid portrait",
+        "print-paper a4 rotated",
+        "print-margin 1 2 3",
+        "print-margin a 2 3 4",
+        "print-margin 4000 500 500 500",
+    ] {
+        assert!(e.apply_tool(bad, g).is_err(), "{bad}");
+    }
+}

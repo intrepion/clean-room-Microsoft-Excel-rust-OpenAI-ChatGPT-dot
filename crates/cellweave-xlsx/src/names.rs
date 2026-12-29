@@ -69,13 +69,46 @@ pub(super) fn read(
     }
     Ok(names)
 }
+pub(super) fn read_print_areas(
+    workbook: &Node,
+    sheets: &mut [(SheetId, String, Sheet)],
+) -> Result<()> {
+    if let Some(container) = workbook.child("definedNames") {
+        let mut seen = std::collections::BTreeSet::new();
+        for item in container
+            .named("definedName")
+            .filter(|n| n.attr("name") == Some("_xlnm.Print_Area"))
+        {
+            let index = item
+                .attr("localSheetId")
+                .ok_or(XlsxError::Unsupported)?
+                .parse::<usize>()
+                .map_err(|_| XlsxError::Xml)?;
+            let (id, range) = qualified_range(&item.text, sheets)?;
+            let (sheet_id, _, sheet) = sheets.get_mut(index).ok_or(XlsxError::Workbook)?;
+            if *sheet_id != id || !seen.insert(id) {
+                return Err(XlsxError::Unsupported);
+            }
+            let mut p = sheet.print_settings().cloned().unwrap_or_default();
+            p.area = Some(range);
+            sheet
+                .set_print_settings(Some(p))
+                .map_err(|_| XlsxError::Workbook)?;
+        }
+    }
+    Ok(())
+}
 fn absolute(a: Address) -> String {
     let text = a.to_string();
     let split = text.bytes().take_while(u8::is_ascii_alphabetic).count();
     format!("${}${}", &text[..split], &text[split..])
 }
 pub(super) fn write(xml: &mut String, book: &Workbook) -> Result<()> {
-    if book.named_ranges().next().is_none() {
+    if book.named_ranges().next().is_none()
+        && !book
+            .sheets()
+            .any(|(_, _, s)| s.print_settings().is_some_and(|p| p.area.is_some()))
+    {
         return Ok(());
     }
     xml.push_str("<definedNames>");
@@ -101,6 +134,22 @@ pub(super) fn write(xml: &mut String, book: &Workbook) -> Result<()> {
             write!(reference, ":{}", absolute(name.range.last())).unwrap();
         }
         write!(xml, ">{}</definedName>", xml_text(&reference)?).unwrap();
+    }
+    for (index, (_, name, sheet)) in book.sheets().enumerate() {
+        if let Some(area) = sheet.print_settings().and_then(|p| p.area) {
+            let reference = format!(
+                "'{}'!{}:{}",
+                name.replace('\'', "''"),
+                absolute(area.first()),
+                absolute(area.last())
+            );
+            write!(
+                xml,
+                r#"<definedName name="_xlnm.Print_Area" localSheetId="{index}">{}</definedName>"#,
+                xml_text(&reference)?
+            )
+            .unwrap();
+        }
     }
     xml.push_str("</definedNames>");
     Ok(())

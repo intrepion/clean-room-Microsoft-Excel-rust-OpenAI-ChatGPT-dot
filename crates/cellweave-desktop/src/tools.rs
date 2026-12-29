@@ -131,6 +131,55 @@ impl Editor {
                     Some(FilterRule::advanced(r, clauses).ok_or("Invalid filter conditions")?),
                 )
             }
+            "print-area" | "print-paper" | "print-margin" | "print-break-row"
+            | "print-break-col" => {
+                let mut p = self.sheet().print_settings().cloned().unwrap_or_default();
+                match verb {
+                    "print-area" => p.area = if arg == "clear" { None } else { Some(r) },
+                    "print-paper" => {
+                        let (paper, orientation) = arg
+                            .split_once(' ')
+                            .ok_or("Use print-paper letter portrait")?;
+                        p.paper = choice(paper, &["letter", "a4", "legal"])? as u8;
+                        p.landscape = choice(orientation, &["portrait", "landscape"])? == 1;
+                    }
+                    "print-margin" => {
+                        p.margins = arg
+                            .split_whitespace()
+                            .map(number::<u16>)
+                            .collect::<Result<Vec<_>>>()?
+                            .try_into()
+                            .map_err(
+                                |_| "Enter four thousandths-of-inch margins: left right top bottom",
+                            )?;
+                    }
+                    _ => {
+                        let (list, index) = if verb == "print-break-row" {
+                            (&mut p.row_breaks, a.row())
+                        } else {
+                            (&mut p.column_breaks, a.col())
+                        };
+                        match list.binary_search(&index) {
+                            Ok(i) => {
+                                list.remove(i);
+                            }
+                            Err(i) => list.insert(i, index),
+                        }
+                    }
+                }
+                self.book.set_print_settings(id, Some(p))
+            }
+            "print-reset" => self.book.set_print_settings(id, None),
+            "print-plan" => {
+                let plan = self.book.print_plan(id, None).map_err(error)?;
+                self.status = format!(
+                    "Print area {}:{} · {} page(s)",
+                    plan.area.first(),
+                    plan.area.last(),
+                    plan.pages.len()
+                );
+                return Ok(());
+            }
             "filter" => self.book.filter(
                 id,
                 Some(

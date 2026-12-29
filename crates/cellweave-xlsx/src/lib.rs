@@ -526,6 +526,7 @@ pub fn decode_xlsx(bytes: &[u8]) -> Result<Workbook> {
         sheets.push((sheet_id, name.to_owned(), sheet));
     }
     let names = names::read(&workbook, &sheets)?;
+    names::read_print_areas(&workbook, &mut sheets)?;
     Workbook::from_sheets_with_metadata(sheets, names, table_specs).map_err(|_| XlsxError::Workbook)
 }
 fn xml_text(text: &str) -> Result<String> {

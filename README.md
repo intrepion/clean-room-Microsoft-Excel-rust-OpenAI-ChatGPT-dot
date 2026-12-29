@@ -53,3 +53,12 @@ Licensed under MIT. Spreadsheet interchange formats will be implemented from pub
 The **Advanced data** dialog supports stable multi-key sorting, compacting duplicate records using selected key columns (case-insensitive calculated value text), quote-aware text splitting into empty destinations, and up to eight AND-combined filter columns. Numeric filter comparisons match numeric cells only. Sort and duplicate removal affect the selected rectangle, preserve row styles and translate relative formulas; select whole records and exclude headers. Each action is atomic and undoable. Advanced filters persist in Workbook JSON v4 and supported standard XLSX auto-filter elements.
 
 Formula editing includes function, named-range and structured-table completion, contextual argument signatures, colored reference chips and visible-cell borders. Use **Data → Trace dependents** to list direct lexical references from every worksheet without expanding giant ranges. References are not a complete runtime dependency graph: LET shadowing, invalid or incomplete formula tokens, and spill-derived children can produce differences from evaluated dependencies. The audit stops safely at its bounded work/results limits.
+
+**Page layout / print** supports Letter, A4 and Legal, portrait/landscape,
+four margins, rectangular print areas, manual row/column breaks, and gridline
+visibility. The shared Rust planner uses actual row heights and column widths,
+excludes filtered rows, and caps previews at 20,000 cells and 128 pages.
+The browser preview prints formatted cells and can save a PDF through the
+browser print dialog. Layout stays with the workbook, including supported
+XLSX page settings and absolute print areas. Printable headers/footers,
+chart rendering and merged cells spanning multiple pages are not yet supported.

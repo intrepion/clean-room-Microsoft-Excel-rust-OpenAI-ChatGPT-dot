@@ -77,3 +77,10 @@ libreoffice -env:UserInstallation="file://$qa/profile" --headless --convert-to x
 cargo run --locked -p cellweave-xlsx --example interop -- inspect "$qa/resaved/budget.xlsx"
 cargo run --locked -p cellweave-xlsx --example interop -- inspect "$qa/resaved/sales.xlsx"
 ```
+
+Page layout support maps one absolute rectangular `_xlnm.Print_Area` per
+worksheet, gridlines, margins (thousandths of an inch), Letter/A4/Legal
+paper, portrait/landscape, and full-width/full-height manual page breaks.
+Automatic breaks are recomputed. Multiple print areas, unsupported paper
+sizes and partial manual breaks are not supported. Headers/footers, scale
+and fit-to-page settings are not preserved.

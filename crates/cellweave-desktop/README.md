@@ -57,3 +57,10 @@ undoes/redoes edits across worksheets. Use `=Data!A1` or
 Workbook JSON opens v1/v2 and preserves v3 presentation metadata; plain books save as v2. CSV
 import replaces only the active worksheet (undoable), export contains its
 calculated values. Older single-sheet clients cannot open v2 files.
+
+For print settings use `print-area` on the selected rectangle or `print-area clear` for used cells,
+`print-paper a4 landscape`, `print-margin 500 500 500 500` (thousandths of an inch;
+left, right, top, bottom), and `print-break-row` / `print-break-col` to toggle a break before
+the first selected row/column. `print-plan` reports the planned page count; `print-reset` restores
+automatic defaults. Preview/PDF printing is available in the browser client; save or export the
+workbook to open it there.

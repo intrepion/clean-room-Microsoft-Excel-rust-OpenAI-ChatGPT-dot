@@ -6,7 +6,9 @@ mod arrays;
 pub use arrays::{ArrayValue, MAX_ARRAY_CELLS};
 mod pivot;
 mod presentation;
+mod printing;
 pub use pivot::{MAX_PIVOT_COLUMNS, MAX_PIVOT_ROWS, MAX_PIVOTS, PivotData, PivotSpec};
+pub use printing::{MAX_PRINT_BREAKS, MAX_PRINT_CELLS, MAX_PRINT_PAGES, PrintPlan, PrintSettings};
 mod references;
 mod workbook;
 pub use presentation::{
@@ -185,6 +187,12 @@ impl Sheet {
     }
     pub fn set_column_width(&mut self, column: u32, width: u16) -> Result<(), CellError> {
         self.presentation.set_width(column, width)
+    }
+    pub fn print_settings(&self) -> Option<&PrintSettings> {
+        self.presentation.print.as_ref()
+    }
+    pub fn set_print_settings(&mut self, settings: Option<PrintSettings>) -> Result<(), CellError> {
+        self.presentation.set_print(settings)
     }
     pub fn charts(&self) -> impl Iterator<Item = &ChartSpec> {
         self.presentation.charts.iter()

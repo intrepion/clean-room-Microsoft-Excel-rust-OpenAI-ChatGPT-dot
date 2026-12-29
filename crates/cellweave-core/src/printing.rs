@@ -1,0 +1,394 @@
+//! Deterministic bounded page layout, shared by all hosts.
+use crate::presentation::DEFAULT_ROW_HEIGHT;
+use crate::references::AxisEdit;
+use crate::{
+    Address, Axis, COLS, CellError, CellRange, ROWS, Sheet, SheetId, Workbook, WorkbookEditError,
+};
+use std::collections::BTreeSet;
+
+pub const MAX_PRINT_CELLS: u64 = 20_000;
+pub const MAX_PRINT_PAGES: usize = 128;
+pub const MAX_PRINT_BREAKS: usize = 128;
+
+/// Sizes are in thousandths of one inch; margins are left, right, top, bottom.
+/// Manual break coordinates are zero-based and start the next page.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PrintSettings {
+    pub area: Option<CellRange>,
+    pub paper: u8, // 0 Letter, 1 A4, 2 Legal
+    pub landscape: bool,
+    pub margins: [u16; 4],
+    pub gridlines: bool,
+    pub row_breaks: Vec<u32>,
+    pub column_breaks: Vec<u32>,
+}
+impl Default for PrintSettings {
+    fn default() -> Self {
+        Self {
+            area: None,
+            paper: 0,
+            landscape: false,
+            margins: [500; 4],
+            gridlines: true,
+            row_breaks: Vec::new(),
+            column_breaks: Vec::new(),
+        }
+    }
+}
+impl PrintSettings {
+    pub fn dimensions(&self) -> Option<(u32, u32)> {
+        let (w, h) = match self.paper {
+            0 => (8500, 11000),
+            1 => (8268, 11693),
+            2 => (8500, 14000),
+            _ => return None,
+        };
+        Some(if self.landscape { (h, w) } else { (w, h) })
+    }
+    pub fn validate(&self) -> Result<(), CellError> {
+        let (w, h) = self.dimensions().ok_or(CellError::Value)?;
+        if self.margins.iter().any(|&m| m > 3000)
+            || u32::from(self.margins[0]) + u32::from(self.margins[1]) + 1000 > w
+            || u32::from(self.margins[2]) + u32::from(self.margins[3]) + 1000 > h
+        {
+            return Err(CellError::Value);
+        }
+        for (breaks, limit) in [(&self.row_breaks, ROWS), (&self.column_breaks, COLS)] {
+            if breaks.len() > MAX_PRINT_BREAKS
+                || breaks.iter().any(|&b| b == 0 || b >= limit)
+                || breaks.windows(2).any(|w| w[0] >= w[1])
+            {
+                return Err(CellError::Value);
+            }
+        }
+        Ok(())
+    }
+    pub(super) fn shifted(&self, edit: &AxisEdit) -> Result<Self, CellError> {
+        let mut next = self.clone();
+        if let Some(area) = self.area {
+            next.area = area.shifted(edit);
+            if next.area.is_none() && edit.insert {
+                return Err(CellError::Limit);
+            }
+        }
+        let breaks = match edit.axis {
+            Axis::Row => &mut next.row_breaks,
+            Axis::Column => &mut next.column_breaks,
+        };
+        let mut changed = Vec::new();
+        for &index in breaks.iter() {
+            if let Some(addr) = edit.move_address(match edit.axis {
+                Axis::Row => Address::new(index, 0).unwrap(),
+                Axis::Column => Address::new(0, index).unwrap(),
+            }) {
+                let index = match edit.axis {
+                    Axis::Row => addr.row(),
+                    Axis::Column => addr.col(),
+                };
+                if index != 0 {
+                    changed.push(index);
+                }
+            } else if edit.insert {
+                return Err(CellError::Limit);
+            }
+        }
+        *breaks = changed;
+        Ok(next)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PrintPlan {
+    pub area: CellRange,
+    pub pages: Vec<CellRange>,
+    pub hidden_rows: BTreeSet<u32>,
+}
+
+fn sections(
+    first: u32,
+    last: u32,
+    breaks: &[u32],
+    capacity: u32,
+    mut size: impl FnMut(u32) -> u32,
+) -> Result<Vec<(u32, u32)>, WorkbookEditError> {
+    let mut result = Vec::new();
+    let mut start = first;
+    let mut used = 0;
+    for i in first..=last {
+        let pixels = size(i);
+        if pixels > capacity {
+            return Err(WorkbookEditError::Limit);
+        }
+        if i > start && (breaks.binary_search(&i).is_ok() || used + pixels > capacity) {
+            if used > 0 {
+                result.push((start, i - 1));
+            }
+            start = i;
+            used = 0;
+        }
+        used += pixels;
+    }
+    if used > 0 {
+        result.push((start, last));
+    }
+    if result.len() > MAX_PRINT_PAGES {
+        return Err(WorkbookEditError::Limit);
+    }
+    Ok(result)
+}
+pub(super) fn paginate(
+    sheet: &Sheet,
+    settings: &PrintSettings,
+    area: CellRange,
+    hidden_rows: BTreeSet<u32>,
+) -> Result<PrintPlan, WorkbookEditError> {
+    if area.area() > MAX_PRINT_CELLS || settings.validate().is_err() {
+        return Err(WorkbookEditError::Limit);
+    }
+    let (w, h) = settings.dimensions().expect("validated size");
+    let [left, right, top, bottom] = settings.margins.map(u32::from);
+    // Leave two pixels for table borders and physical rounding.
+    let width = (w - left - right) * 96 / 1000 - 2;
+    let height = (h - top - bottom) * 96 / 1000 - 2;
+    let rows = sheet.row_heights();
+    let row_bands = sections(
+        area.first().row(),
+        area.last().row(),
+        &settings.row_breaks,
+        height,
+        |r| {
+            if hidden_rows.contains(&r) {
+                0
+            } else {
+                u32::from(*rows.get(&r).unwrap_or(&DEFAULT_ROW_HEIGHT))
+            }
+        },
+    )?;
+    let col_bands = sections(
+        area.first().col(),
+        area.last().col(),
+        &settings.column_breaks,
+        width,
+        |c| u32::from(sheet.column_width(c)),
+    )?;
+    if row_bands.len() * col_bands.len() > MAX_PRINT_PAGES {
+        return Err(WorkbookEditError::Limit);
+    }
+    let mut pages = Vec::new();
+    for (r1, r2) in row_bands {
+        for &(c1, c2) in &col_bands {
+            pages.push(CellRange::new(
+                Address::new(r1, c1).unwrap(),
+                Address::new(r2, c2).unwrap(),
+            ));
+        }
+    }
+    Ok(PrintPlan {
+        area,
+        pages,
+        hidden_rows,
+    })
+}
+impl Workbook {
+    /// Explicit override takes precedence, then persisted print area, then the
+    /// occupied rectangle including derived spill shapes.
+    pub fn print_plan(
+        &self,
+        id: SheetId,
+        selection: Option<CellRange>,
+    ) -> Result<PrintPlan, WorkbookEditError> {
+        let sheet = self.sheet(id).ok_or(WorkbookEditError::MissingSheet)?;
+        let settings = sheet.print_settings().cloned().unwrap_or_default();
+        let area = selection.or(settings.area).unwrap_or_else(|| {
+            let mut extent: Option<CellRange> = None;
+            for address in sheet
+                .cells()
+                .map(|(a, _)| a)
+                .chain(sheet.styles().map(|(a, _)| a))
+                .chain(
+                    self.spill_shapes(id)
+                        .into_iter()
+                        .flat_map(|(a, rows, cols)| {
+                            [
+                                a,
+                                Address::new(a.row() + rows - 1, a.col() + cols - 1)
+                                    .expect("bounded spill"),
+                            ]
+                        }),
+                )
+            {
+                extent = Some(match extent {
+                    None => CellRange::new(address, address),
+                    Some(r) => CellRange::new(
+                        Address::new(
+                            r.first().row().min(address.row()),
+                            r.first().col().min(address.col()),
+                        )
+                        .unwrap(),
+                        Address::new(
+                            r.last().row().max(address.row()),
+                            r.last().col().max(address.col()),
+                        )
+                        .unwrap(),
+                    ),
+                });
+            }
+            extent.unwrap_or_else(|| {
+                CellRange::new(Address::new(0, 0).unwrap(), Address::new(0, 0).unwrap())
+            })
+        });
+        let hidden_rows = self.hidden_rows(id)?.into_iter().collect();
+        paginate(sheet, &settings, area, hidden_rows)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn a(text: &str) -> Address {
+        Address::parse(text).unwrap()
+    }
+    fn range(x: &str, y: &str) -> CellRange {
+        CellRange::new(a(x), a(y))
+    }
+    #[test]
+    fn page_layout_uses_sparse_geometry_filtered_rows_and_manual_breaks() {
+        let mut w = Workbook::default();
+        let id = w.first_sheet();
+        w.set(id, a("B2"), "Item").unwrap();
+        w.set(id, a("D40"), "=SEQUENCE(2)").unwrap();
+        let inferred = w.print_plan(id, None).unwrap();
+        assert_eq!(inferred.area, range("B2", "D41"));
+        assert!(inferred.pages.len() > 1);
+        let p = PrintSettings {
+            area: Some(range("A1", "D8")),
+            row_breaks: vec![3],
+            column_breaks: vec![2],
+            paper: 1,
+            landscape: true,
+            ..PrintSettings::default()
+        };
+        w.set_print_settings(id, Some(p.clone())).unwrap();
+        let plan = w.print_plan(id, None).unwrap();
+        assert_eq!(
+            plan.pages,
+            vec![
+                range("A1", "B3"),
+                range("C1", "D3"),
+                range("A4", "B8"),
+                range("C4", "D8")
+            ]
+        );
+        w.edit_axis(id, Axis::Row, 2, true).unwrap();
+        assert_eq!(
+            w.sheet(id).unwrap().print_settings().unwrap().row_breaks,
+            vec![4]
+        );
+        assert_eq!(
+            w.sheet(id).unwrap().print_settings().unwrap().area,
+            Some(range("A1", "D9"))
+        );
+        w.undo().unwrap();
+        assert_eq!(w.sheet(id).unwrap().print_settings(), Some(&p));
+        w.redo().unwrap();
+        w.undo().unwrap();
+        w.edit_axis(id, Axis::Column, 2, false).unwrap();
+        assert!(
+            w.sheet(id)
+                .unwrap()
+                .print_settings()
+                .unwrap()
+                .column_breaks
+                .is_empty()
+        );
+        w.undo().unwrap();
+        w.set(id, a("A1"), "Status").unwrap();
+        w.set(id, a("A2"), "yes").unwrap();
+        w.set(id, a("A3"), "no").unwrap();
+        w.filter(
+            id,
+            Some(crate::FilterRule::new(range("A1", "A3"), 0, "yes".into()).unwrap()),
+        )
+        .unwrap();
+        let plan = w.print_plan(id, Some(range("A2", "B3"))).unwrap();
+        assert!(plan.hidden_rows.contains(&2));
+        assert_eq!(plan.pages.len(), 1);
+        assert!(
+            w.print_plan(id, Some(range("A3", "A3")))
+                .unwrap()
+                .pages
+                .is_empty()
+        );
+        w.set_print_settings(id, None).unwrap();
+        assert!(w.sheet(id).unwrap().print_settings().is_none());
+    }
+    #[test]
+    fn print_rejects_invalid_settings_and_unbounded_layout() {
+        let mut p = PrintSettings::default();
+        assert_eq!(p.dimensions(), Some((8500, 11000)));
+        p.paper = 2;
+        assert_eq!(p.dimensions(), Some((8500, 14000)));
+        p.landscape = true;
+        assert_eq!(p.dimensions(), Some((14000, 8500)));
+        p.paper = 3;
+        assert!(p.validate().is_err());
+        p.paper = 0;
+        p.margins[0] = 3001;
+        assert!(p.validate().is_err());
+        p.margins = [500; 4];
+        for bad in [
+            vec![0],
+            vec![ROWS],
+            vec![2, 1],
+            vec![1, 1],
+            (1..=129).collect(),
+        ] {
+            p.row_breaks = bad;
+            assert!(p.validate().is_err());
+        }
+        p.row_breaks.clear();
+        let mut w = Workbook::default();
+        let id = w.first_sheet();
+        assert_eq!(w.print_plan(id, None).unwrap().area, range("A1", "A1"));
+        assert!(w.print_plan(999, None).is_err());
+        assert!(w.set_print_settings(999, None).is_err());
+        assert!(w.print_plan(id, Some(range("A1", "XFD1048576"))).is_err());
+        w.resize_column(id, 0, 800).unwrap();
+        assert!(w.print_plan(id, None).is_err());
+        w.resize_column(id, 0, 128).unwrap();
+        assert!(w.print_plan(id, Some(range("A1", "A20000"))).is_err());
+        p.area = Some(range("XFD1048576", "XFD1048576"));
+        p.row_breaks = vec![ROWS - 1];
+        p.column_breaks = vec![COLS - 1];
+        w.set_print_settings(id, Some(p)).unwrap();
+        assert!(w.edit_axis(id, Axis::Row, 0, true).is_err());
+        let p = PrintSettings {
+            area: Some(range("B1", "B2")),
+            row_breaks: vec![1],
+            ..PrintSettings::default()
+        };
+        w.set_print_settings(id, Some(p)).unwrap();
+        w.edit_axis(id, Axis::Column, 1, false).unwrap();
+        assert!(
+            w.sheet(id)
+                .unwrap()
+                .print_settings()
+                .unwrap()
+                .area
+                .is_none()
+        );
+        assert!(sections(0, 129, &(1..130).collect::<Vec<_>>(), 10, |_| 1).is_err());
+        assert!(
+            paginate(
+                &Sheet::default(),
+                &PrintSettings {
+                    paper: 5,
+                    ..PrintSettings::default()
+                },
+                range("A1", "A2"),
+                BTreeSet::new()
+            )
+            .is_err()
+        );
+    }
+}
