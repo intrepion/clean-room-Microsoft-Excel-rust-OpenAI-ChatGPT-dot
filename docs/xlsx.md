@@ -14,8 +14,18 @@ widths, merges, frozen rows/columns, numeric conditional fills, one exact-value
 filter per table range, explicit inline validation lists and five chart types
 based on contiguous same-sheet tables. Exported chart series contain standard
 cell formulas and calculated caches, with original palette and automatic placement.
-Known newer formula function identifiers (XLOOKUP, CONCAT, LET) are normalized at
-function boundaries without modifying quoted text/sheet names. Scoped defined
+Known newer formula function identifiers (XLOOKUP, CONCAT, LET, FILTER, SORT, UNIQUE, SEQUENCE) are normalized at
+function boundaries without modifying quoted text/sheet names. Supported
+dynamic arrays use explicit array rectangles, cached children and XLDAPR
+metadata as described by [MS-XLSX dynamicArrayProperties](https://learn.microsoft.com/en-us/openspecs/office_standards/ms-xlsx/0f724492-11ea-437f-ac2b-cc097b255da1).
+Cached spill children from recognized metadata are never imported as editable
+inputs. Spill reference A1# exports as the OOXML future-function ANCHORARRAY(A1);
+reimport preserves its semantics. Other metadata layouts/fixed arrays are
+not supported. Calculate bounds are 8,192 cells per array, 256 candidate
+anchors and 100,000 total derived spill cells, with a shared work and 4 MiB
+derived data limit. Edits conservatively invalidate calculation caches when
+dynamic arrays are present; ordinary workbooks retain incremental calculation.
+ Scoped defined
 names targeting simple absolute rectangles and worksheet tables with one header
 row, optional totals, simple named column/current-row formula references and
 a standard banded style round trip. Imported table column formulas may fill
@@ -25,7 +35,7 @@ are unsupported. Original sheet styling remains editable.
 Limitations: exact visual layout, font brand, digit-based column widths, default
 row heights, print settings, chart anchors/layout and arbitrary external chart
 styling are not guaranteed to match another application. Arbitrary theme colors,
-complex number formats, nonuniform borders, array/shared formulas, non-contiguous
+complex number formats, nonuniform borders, legacy fixed/shared array formulas, non-contiguous
 chart sources, Excel-native pivot caches, macros, external workbooks,
 and complex validation/filter/conditional rules are outside this subset.
 Unsupported cell types/styles and recognized unsupported worksheet features

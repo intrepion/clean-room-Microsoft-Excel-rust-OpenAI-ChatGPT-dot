@@ -167,7 +167,7 @@ impl Parser<'_, '_, '_> {
                 if !valid_identifier(pair[0]) {
                     return Err(CellError::Name);
                 }
-                let value = self.evaluate_arg(pair[1])?;
+                let value = self.evaluate_array_arg(pair[1])?;
                 if let Value::Text(text) = &value {
                     self.ctx.charge(text.len())?;
                 }

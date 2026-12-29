@@ -3,7 +3,7 @@ import pathlib, shutil, subprocess, tempfile
 
 root=pathlib.Path(__file__).resolve().parents[1]
 mutants=[
- ('lib.rs','addition','v = Value::Number(finite(v.number()? + self.term()?.number()?)?);', 'v = Value::Number(finite(v.number()? - self.term()?.number()?)?);'),
+ ('lib.rs','addition','Ok(Value::Number(finite(a.number()? + b.number()?)?))', 'Ok(Value::Number(finite(a.number()? - b.number()?)?))'),
  ('lib.rs','cycle','return Err(CellError::Cycle);','return Err(CellError::Ref);'),
  ('lib.rs','sum','"SUM" => Ok(aggregate.sum),','"SUM" => Ok(0.),'),
  ('workbook.rs','stale_cache','self.cache.get_mut().invalidate(cell);','self.cache.get_mut().invalidate(CellRef {sheet:0,address:cell.address});'),
