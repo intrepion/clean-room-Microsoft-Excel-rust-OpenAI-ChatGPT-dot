@@ -1138,16 +1138,20 @@ pub fn decode_pivot(json: &str) -> Result<cellweave_core::PivotSpec, WorkbookErr
         .map_err(|_| WorkbookError::Format)?
         .decode()
 }
-pub fn pivot_list(book: &Workbook) -> Result<String, WorkbookError> {
+pub fn pivot_list(book: &Workbook) -> String {
+    // Metadata remains editable even if the source is temporarily invalid.
     let records: Vec<_> = book
         .pivots()
         .map(|p| {
-            book.pivot_spec(&p.name)
-                .map(|p| PivotRecord::from(&p))
-                .map_err(|_| WorkbookError::Sheet)
+            book.pivot_spec(&p.name).map_or_else(
+                |_| PivotRecord::from(p),
+                |resolved| PivotRecord::from(&resolved),
+            )
         })
-        .collect::<Result<_, _>>()?;
-    serde_json::to_string(&records).map_err(|_| WorkbookError::Format)
+        .collect();
+    // All fields are strings, integers and optional tuples, which cannot fail
+    // JSON serialization into an owned String.
+    serde_json::to_string(&records).expect("serializable pivot metadata")
 }
 pub fn pivot_snapshot(book: &Workbook, name: &str) -> Result<String, WorkbookError> {
     let data = book.pivot_data(name).map_err(|_| WorkbookError::Limit)?;
@@ -1171,7 +1175,7 @@ mod pivot_codec_tests {
         let saved = encode_workbook(&b).unwrap();
         let copy = decode_workbook(&saved).unwrap();
         assert_eq!(copy.pivots().count(), 1);
-        assert_eq!(pivot_list(&b).unwrap(), pivot_list(&copy).unwrap());
+        assert_eq!(pivot_list(&b), pivot_list(&copy));
         assert_eq!(
             pivot_snapshot(&copy, "Report").unwrap(),
             pivot_snapshot(&b, "Report").unwrap()
