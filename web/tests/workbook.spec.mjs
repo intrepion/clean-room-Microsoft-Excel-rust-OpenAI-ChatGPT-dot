@@ -298,3 +298,14 @@ test('cross-sheet cut moves dependent formulas and supports undo',async({page,co
  await page.getByRole('button',{name:'Sheet1',exact:true}).click();await expect(cell(page,0,0)).toHaveText('');await expect(cell(page,0,2)).toHaveText('28');
  await page.getByRole('button',{name:'Undo',exact:true}).click();await expect(cell(page,0,0)).toHaveText('7');await expect(cell(page,1,0)).toHaveText('21');
 });
+
+test('typed formulas, lookup, conditions, date and autocomplete use the shared engine',async({page})=>{
+ await ready(page);await edit(page,0,0,'fruit');await edit(page,1,0,'veg');await edit(page,0,1,'4');await edit(page,1,1,'9');
+ await edit(page,0,2,'=SUMIF(A1:A2,"veg",B1:B2)');await expect(cell(page,0,2)).toHaveText('9');
+ await edit(page,1,2,'=IF(C1>8,"high","low")');await expect(cell(page,1,2)).toHaveText('high');
+ await edit(page,2,2,'=XLOOKUP("FRUIT",A1:A2,B1:B2)');await expect(cell(page,2,2)).toHaveText('4');
+ await cell(page,3,2).click();const formula=page.getByLabel('Cell input or formula');await formula.fill('=COU');
+ await expect(page.getByRole('option',{name:'COUNT(',exact:true})).toBeVisible();await formula.press('ArrowDown');await formula.press('Tab');await expect(formula).toHaveValue('=COUNTIF(');
+ await formula.press('End');await formula.pressSequentially('B1:B2,">5")');await formula.press('Enter');await expect(cell(page,3,2)).toHaveText('1');
+ await edit(page,4,2,'=DATE(2024,2,29)');await page.getByLabel('Number format').selectOption('4');await expect(cell(page,4,2)).toHaveText('2024-02-29');
+});

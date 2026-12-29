@@ -1144,6 +1144,12 @@ fn rewrite_qualifier(formula: &str, old: &str, replacement: &str) -> String {
             rest = after;
             continue;
         }
+        if rest.starts_with('"') {
+            let end = super::references::quoted_end(rest, '"').unwrap_or(rest.len());
+            out.push_str(&rest[..end]);
+            rest = &rest[end..];
+            continue;
+        }
         let start = rest;
         let name = if let Some(quoted) = rest.strip_prefix('\'') {
             let mut name = String::new();

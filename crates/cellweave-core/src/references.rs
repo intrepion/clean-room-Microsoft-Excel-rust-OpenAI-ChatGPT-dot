@@ -231,7 +231,7 @@ fn word_len(input: &str) -> usize {
         .take_while(|b| b.is_ascii_alphanumeric() || matches!(*b, b'$' | b'_'))
         .count()
 }
-fn quoted_end(input: &str, quote: char) -> Option<usize> {
+pub(super) fn quoted_end(input: &str, quote: char) -> Option<usize> {
     let mut chars = input[1..].char_indices().peekable();
     while let Some((i, ch)) = chars.next() {
         if ch == quote {

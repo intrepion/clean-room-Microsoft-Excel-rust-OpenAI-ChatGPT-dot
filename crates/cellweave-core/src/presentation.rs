@@ -52,12 +52,16 @@ impl CellStyle {
 /// Excel-compatible 1900 date serial display (including serial 60).
 /// Use integer math and a bounded, timezone-independent Gregorian conversion.
 fn date_label(serial: f64) -> Option<String> {
+    let (y, m, d) = date_parts(serial)?;
+    Some(format!("{y:04}-{m:02}-{d:02}"))
+}
+pub(super) fn date_parts(serial: f64) -> Option<(i64, i64, i64)> {
     if !serial.is_finite() || !(1.0..=2_958_465.999_999).contains(&serial) {
         return None;
     }
     let day = serial.floor() as i64;
     if day == 60 {
-        return Some("1900-02-29".into());
+        return Some((1900, 2, 29));
     }
     // Convert to days since Unix epoch then to proleptic Gregorian civil date.
     let z = day - 25_569 + if day < 60 { 1 } else { 0 } + 719_468;
@@ -69,7 +73,33 @@ fn date_label(serial: f64) -> Option<String> {
     let mp = (5 * doy + 2) / 153;
     let d = doy - (153 * mp + 2) / 5 + 1;
     let m = mp + if mp < 10 { 3 } else { -9 };
-    Some(format!("{:04}-{m:02}-{d:02}", y + i64::from(m <= 2)))
+    Some((y + i64::from(m <= 2), m, d))
+}
+
+/// Excel's 1900 date system, with month/day overflow normalized.
+pub(super) fn date_serial(mut year: i64, month: i64, day: i64) -> Option<f64> {
+    if !(0..=9999).contains(&year)
+        || !(-120000..=120000).contains(&month)
+        || !(-3000000..=3000000).contains(&day)
+    {
+        return None;
+    }
+    if year < 1900 {
+        year += 1900;
+    }
+    let month0 = month - 1;
+    year += month0.div_euclid(12);
+    let m = month0.rem_euclid(12) + 1;
+    let y = year - i64::from(m <= 2);
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let mp = m + if m > 2 { -3 } else { 9 };
+    let doy = (153 * mp + 2) / 5;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let unix_days = era * 146097 + doe - 719468;
+    let first = unix_days + 25569 - i64::from(unix_days < -25508);
+    let serial = first + day - 1;
+    date_parts(serial as f64).map(|_| serial as f64)
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

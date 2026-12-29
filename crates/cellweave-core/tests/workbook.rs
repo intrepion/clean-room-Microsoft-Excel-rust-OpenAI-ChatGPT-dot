@@ -986,3 +986,44 @@ fn merge_and_rule_edge_cases_cover_geometry_capacity_and_transfers() {
     assert!(full.add_conditional_rule(rule).is_err());
     assert!(full.add_merged_range(r("A1", "B1")).is_err());
 }
+
+#[test]
+fn conditional_expression_dependencies_are_lazy_and_rename_keeps_string_literals() {
+    use cellweave_core::{Address, Value, Workbook};
+    let a = |s| Address::parse(s).unwrap();
+    let mut book = Workbook::default();
+    let one = book.first_sheet();
+    let two = book.add_sheet("Data").unwrap();
+    book.set(two, a("A1"), "4").unwrap();
+    book.set(one, a("A1"), "TRUE").unwrap();
+    book.set(one, a("A2"), "=IF(A1,Data!A1,B1)").unwrap();
+    book.set(one, a("B1"), "=1/0").unwrap();
+    assert_eq!(book.value(one, a("A2")), Value::Number(4.));
+    let count = book.calculations();
+    book.set(one, a("B1"), "9").unwrap();
+    assert_eq!(book.value(one, a("A2")), Value::Number(4.));
+    assert_eq!(book.calculations(), count);
+    book.set(one, a("A1"), "FALSE").unwrap();
+    assert_eq!(book.value(one, a("A2")), Value::Number(9.));
+    book.set(
+        one,
+        a("C1"),
+        "=IF(FALSE,\"Data!A1\",\"Data!A1\"\"Data!B2\")",
+    )
+    .unwrap();
+    book.rename_sheet(two, "New").unwrap();
+    assert_eq!(
+        book.input(one, a("C1")),
+        "=IF(FALSE,\"Data!A1\",\"Data!A1\"\"Data!B2\")"
+    );
+    assert_eq!(
+        book.value(one, a("C1")),
+        Value::Text("Data!A1\"Data!B2".into())
+    );
+    book.set(one, a("A3"), "=XLOOKUP(4,New!A1:A1,New!A1:A1)")
+        .unwrap();
+    assert_eq!(book.value(one, a("A3")), Value::Number(4.));
+    book.set(one, a("A4"), "=SUMIF(New!A1:New!A1,4,New!A1)")
+        .unwrap();
+    assert_eq!(book.value(one, a("A4")), Value::Number(4.));
+}
