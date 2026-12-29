@@ -1918,3 +1918,166 @@ fn table_total_conflicts_axes_and_header_references() {
     w.edit_axis(s, Axis::Row, 2, false).unwrap();
     assert!(!w.tables().next().unwrap().totals);
 }
+
+#[test]
+fn dynamic_arrays_spill_recalculate_and_block_writes() {
+    use cellweave_core::WorkbookEditError;
+    let mut w = Workbook::default();
+    let s = w.first_sheet();
+    w.set(s, a("A1"), "=SEQUENCE(3,2,10,2)").unwrap();
+    assert_eq!(w.value(s, a("A1")), Value::Number(10.));
+    assert_eq!(w.value(s, a("B3")), Value::Number(20.));
+    assert_eq!(w.spill_owner(s, a("B3")), Some(a("A1")));
+    assert_eq!(w.spill_shape(s, a("A1")), Some((3, 2)));
+    assert_eq!(w.input(s, a("B3")), "");
+    assert_eq!(
+        w.set(s, a("B3"), "wrong"),
+        Err(WorkbookEditError::PartialReference)
+    );
+    w.set(s, a("D1"), "=SUM(A1#)").unwrap();
+    assert_eq!(w.value(s, a("D1")), Value::Number(90.));
+    w.set(s, a("D2"), "=B3*2").unwrap();
+    assert_eq!(w.value(s, a("D2")), Value::Number(40.));
+    w.set(s, a("A1"), "=SEQUENCE(2,2,1,1)").unwrap();
+    assert_eq!(w.value(s, a("B3")), Value::Blank);
+    assert_eq!(w.value(s, a("D1")), Value::Number(10.));
+    assert_eq!(w.value(s, a("D2")), Value::Number(0.));
+    w.undo().unwrap();
+    assert_eq!(w.value(s, a("D2")), Value::Number(40.));
+    w.redo().unwrap();
+    assert_eq!(w.value(s, a("D2")), Value::Number(0.));
+    w.set(s, a("B3"), "literal").unwrap();
+    w.set(s, a("A1"), "=SEQUENCE(3,2)").unwrap();
+    assert_eq!(w.value(s, a("A1")), Value::Error(CellError::Spill));
+    assert_eq!(w.value(s, a("B3")), Value::Text("literal".into()));
+    w.set(s, a("B3"), "").unwrap();
+    assert_eq!(w.value(s, a("B3")), Value::Number(6.));
+    w.set_many(
+        s,
+        &[
+            (a("A1"), "".into()),
+            (a("A2"), "".into()),
+            (a("B2"), "".into()),
+        ],
+    )
+    .unwrap();
+    assert_eq!(w.value(s, a("B3")), Value::Blank);
+    assert_eq!(w.value(s, a("D1")), Value::Error(CellError::Ref));
+}
+
+#[test]
+fn filter_follows_structured_table_expansion_and_preserves_blocker() {
+    use cellweave_core::CellRange;
+    let mut w = Workbook::default();
+    let s = w.first_sheet();
+    w.set_many(
+        s,
+        &[
+            (a("A1"), "Region".into()),
+            (a("B1"), "Revenue".into()),
+            (a("A2"), "West".into()),
+            (a("B2"), "12".into()),
+            (a("A3"), "East".into()),
+            (a("B3"), "33".into()),
+            (a("A4"), "West".into()),
+            (a("B4"), "40".into()),
+        ],
+    )
+    .unwrap();
+    w.define_table("Sales", s, CellRange::new(a("A1"), a("B4")))
+        .unwrap();
+    w.set(s, a("E4"), "protected").unwrap();
+    w.set(s, a("E2"), "=FILTER(Sales[Revenue],Sales[Region]=\"West\")")
+        .unwrap();
+    assert_eq!(w.value(s, a("E3")), Value::Number(40.));
+    w.set_many(s, &[(a("A5"), "West".into()), (a("B5"), "19".into())])
+        .unwrap();
+    assert_eq!(w.value(s, a("E2")), Value::Error(CellError::Spill));
+    assert_eq!(w.value(s, a("E3")), Value::Blank);
+    assert_eq!(w.value(s, a("E4")), Value::Text("protected".into()));
+    w.undo().unwrap();
+    assert_eq!(w.value(s, a("E3")), Value::Number(40.));
+    w.redo().unwrap();
+    assert_eq!(w.value(s, a("E2")), Value::Error(CellError::Spill));
+    w.set(s, a("E4"), "").unwrap();
+    assert_eq!(w.value(s, a("E4")), Value::Number(19.));
+    assert_eq!(w.input(s, a("E3")), "");
+    assert_eq!(w.input(s, a("E4")), "");
+    assert_eq!(w.tables().next().unwrap().range.last(), a("B5"));
+}
+
+#[test]
+fn array_functions_composition_shapes_and_cross_sheet_dependencies() {
+    let mut w = Workbook::default();
+    let s = w.first_sheet();
+    let out = w.add_sheet("Report").unwrap();
+    w.set_many(
+        s,
+        &[
+            (a("A1"), "c".into()),
+            (a("A2"), "a".into()),
+            (a("A3"), "C".into()),
+            (a("A4"), "b".into()),
+            (a("B1"), "3".into()),
+            (a("B2"), "1".into()),
+            (a("B3"), "3".into()),
+            (a("B4"), "2".into()),
+        ],
+    )
+    .unwrap();
+    w.set(out, a("A1"), "=SORT(UNIQUE(Sheet1!A1:B4),2,-1)")
+        .unwrap();
+    assert_eq!(w.value(out, a("A1")), Value::Text("c".into()));
+    assert_eq!(w.value(out, a("A3")), Value::Text("a".into()));
+    assert_eq!(w.value(out, a("B2")), Value::Number(2.));
+    assert_eq!(w.spill_shape(out, a("A1")), Some((3, 2)));
+    w.set(
+        out,
+        a("D1"),
+        "=LET(x,FILTER(Sheet1!A1:B4,Sheet1!B1:B4>1),SORT(x,2))",
+    )
+    .unwrap();
+    assert_eq!(w.value(out, a("D1")), Value::Text("b".into()));
+    assert_eq!(w.spill_shape(out, a("D1")), Some((3, 2)));
+    w.set(out, a("G1"), "=SEQUENCE(2,2)*10+1").unwrap();
+    assert_eq!(w.value(out, a("H2")), Value::Number(41.));
+    w.set(out, a("J1"), "=FILTER(SEQUENCE(2,3),SEQUENCE(1,3)>1)")
+        .unwrap();
+    assert_eq!(w.spill_shape(out, a("J1")), Some((2, 2)));
+    assert_eq!(w.value(out, a("K2")), Value::Number(6.));
+    w.set(out, a("M1"), "=SORT(SEQUENCE(2,3),2,-1,TRUE)")
+        .unwrap();
+    assert_eq!(w.value(out, a("M1")), Value::Number(3.));
+    assert_eq!(w.value(out, a("O2")), Value::Number(4.));
+    w.set(out, a("Q1"), "=UNIQUE(Sheet1!A1:A4,FALSE,TRUE)")
+        .unwrap();
+    assert_eq!(w.value(out, a("Q1")), Value::Text("a".into()));
+    assert_eq!(w.value(out, a("Q2")), Value::Text("b".into()));
+    w.set(out, a("S1"), "=FILTER(SEQUENCE(2),SEQUENCE(2)>9,\"none\")")
+        .unwrap();
+    assert_eq!(w.value(out, a("S1")), Value::Text("none".into()));
+    w.set(out, a("S2"), "=FILTER(SEQUENCE(2),SEQUENCE(2)>9)")
+        .unwrap();
+    assert_eq!(w.value(out, a("S2")), Value::Error(CellError::Calc));
+    w.set(out, a("S3"), "=SEQUENCE(9000)").unwrap();
+    assert_eq!(w.value(out, a("S3")), Value::Error(CellError::Limit));
+    w.set(out, a("S4"), "=SEQUENCE(0)").unwrap();
+    assert_eq!(w.value(out, a("S4")), Value::Error(CellError::Value));
+    w.set(s, a("B2"), "6").unwrap();
+    assert_eq!(w.value(out, a("A1")), Value::Text("a".into()));
+}
+
+#[test]
+fn spill_reference_to_later_anchor_works_without_render_order() {
+    let mut w = Workbook::default();
+    let s = w.first_sheet();
+    w.set(s, a("A1"), "=SEQUENCE(2,1,F2,1)").unwrap();
+    w.set(s, a("E1"), "=SEQUENCE(2,2,10,1)").unwrap();
+    assert_eq!(w.value(s, a("A2")), Value::Number(14.));
+    assert_eq!(w.value(s, a("A1")), Value::Number(13.));
+    // A blank read inside the eventual spill must not mask a circular dependency.
+    w.set(s, a("H1"), "=SEQUENCE(2,1,H2+1,1)").unwrap();
+    assert_eq!(w.value(s, a("H1")), Value::Error(CellError::Cycle));
+    w.set(s, a("XFD1048576"), "=SEQUENCE(2)").unwrap();
+    assert_eq!(w.value(s, a("XFD1048576")), Value::Error(CellError::Spill));
+}

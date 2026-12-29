@@ -134,6 +134,8 @@ pub(super) fn calculate(data: &BookData, spec: &PivotSpec) -> Result<PivotData, 
     let start = spec.range.first();
     let mut evaluation = Evaluation {
         source: Source::Book(data),
+        spills: super::arrays::build(Source::Book(data)),
+        building: None,
         visited: None,
         active: BTreeSet::new(),
         cache: BTreeMap::new(),

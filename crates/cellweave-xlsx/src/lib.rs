@@ -2,6 +2,7 @@
 //! extraction, network access, macro execution, or external entity resolution.
 use cellweave_core::{Address, CellStyle, MAX_SHEETS, Sheet, Workbook};
 mod charts;
+mod dynamic;
 mod names;
 mod sheet_options;
 mod styles;
@@ -313,15 +314,30 @@ fn translate_functions(formula: &str, export: bool) -> String {
             let plain = if export {
                 token
             } else {
-                token.strip_prefix("_xlfn.").unwrap_or(token)
+                token
+                    .strip_prefix("_xlfn._xlws.")
+                    .or_else(|| token.strip_prefix("_xlfn."))
+                    .unwrap_or(token)
             };
             if function
                 && (plain.eq_ignore_ascii_case("XLOOKUP")
                     || plain.eq_ignore_ascii_case("CONCAT")
-                    || plain.eq_ignore_ascii_case("LET"))
+                    || plain.eq_ignore_ascii_case("LET")
+                    || ["FILTER", "SORT", "UNIQUE", "SEQUENCE", "ANCHORARRAY"]
+                        .iter()
+                        .any(|n| plain.eq_ignore_ascii_case(n)))
             {
                 if export {
-                    out.push_str("_xlfn.");
+                    out.push_str(
+                        if ["FILTER", "SORT"]
+                            .iter()
+                            .any(|n| plain.eq_ignore_ascii_case(n))
+                        {
+                            "_xlfn._xlws."
+                        } else {
+                            "_xlfn."
+                        },
+                    );
                 }
                 out.push_str(plain);
             } else {
@@ -336,20 +352,27 @@ fn translate_functions(formula: &str, export: bool) -> String {
             i += ch.len_utf8();
         }
     }
-    out
+    if export {
+        dynamic::export_hash_refs(&out)
+    } else {
+        out
+    }
 }
 fn parse_sheet(
     root: &Node,
     shared: &[String],
     styles: &[Option<CellStyle>],
     dxfs: &[Option<u32>],
+    dynamic_metadata: bool,
 ) -> Result<Sheet> {
     if root.name != "worksheet" {
         return Err(XlsxError::Xml);
     }
     let mut sheet = Sheet::default();
     let mut seen = BTreeSet::new();
-    for row in root.require("sheetData")?.named("row") {
+    let sheet_data = root.require("sheetData")?;
+    let (spill_children, spill_anchors) = dynamic::cached_children(sheet_data, dynamic_metadata)?;
+    for row in sheet_data.named("row") {
         for cell in row.named("c") {
             let address =
                 Address::parse(cell.attr("r").ok_or(XlsxError::Xml)?).ok_or(XlsxError::Workbook)?;
@@ -369,9 +392,16 @@ fn parse_sheet(
             sheet
                 .set_style(address, style)
                 .map_err(|_| XlsxError::Workbook)?;
-            let raw = if let Some(formula) = cell.child("f") {
+            let raw = if spill_children.contains(&address) {
+                if cell.child("f").is_some() {
+                    return Err(XlsxError::Workbook);
+                }
+                String::new()
+            } else if let Some(formula) = cell.child("f") {
                 if formula.text.is_empty()
-                    || formula.attr("t").is_some_and(|t| t != "normal")
+                    || formula.attr("t").is_some_and(|t| {
+                        t != "normal" && !(t == "array" && spill_anchors.contains_key(&address))
+                    })
                     || tables::unsupported_brackets(&formula.text)
                 {
                     return Err(XlsxError::Unsupported);
@@ -455,6 +485,14 @@ pub fn decode_xlsx(bytes: &[u8]) -> Result<Workbook> {
     } else {
         (vec![Some(CellStyle::default())], Vec::new())
     };
+    let dynamic_metadata = if let Some((_, path)) = rels
+        .values()
+        .find(|(kind, _)| kind == &format!("{REL}/sheetMetadata"))
+    {
+        dynamic::recognized(&package.xml(path)?)
+    } else {
+        false
+    };
     let mut sheets = Vec::new();
     let mut table_specs = Vec::new();
     for node in workbook.require("sheets")?.named("sheet") {
@@ -474,7 +512,7 @@ pub fn decode_xlsx(bytes: &[u8]) -> Result<Workbook> {
             return Err(XlsxError::Unsupported);
         }
         let root = package.xml(target)?;
-        let mut sheet = parse_sheet(&root, &shared, &styles, &dxfs)?;
+        let mut sheet = parse_sheet(&root, &shared, &styles, &dxfs, dynamic_metadata)?;
         charts::read(&package, target, &root, name, &mut sheet)?;
         let sheet_id = (sheets.len() + 1) as u32;
         tables::read(
@@ -599,6 +637,20 @@ fn encode_plain_xlsx(book: &Workbook) -> Result<Vec<u8>> {
     )
     .unwrap();
     add_part(&mut zip, "xl/styles.xml", &styles.xml, &mut total)?;
+    let has_dynamic = book.sheets().any(|(id, _, s)| {
+        !book.spill_shapes(id).is_empty()
+            || s.cells()
+                .any(|(_, raw)| raw.starts_with('=') && dynamic::formula_may_spill(raw))
+    });
+    if has_dynamic {
+        types.push_str(r#"<Override PartName="/xl/metadata.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheetMetadata+xml"/>"#);
+        write!(
+            rels,
+            r#"<Relationship Id="metadata" Type="{REL}/sheetMetadata" Target="metadata.xml"/>"#
+        )
+        .unwrap();
+        add_part(&mut zip, "xl/metadata.xml", dynamic::METADATA, &mut total)?;
+    }
     let count = book
         .sheets()
         .map(|(_, _, s)| {
@@ -610,7 +662,8 @@ fn encode_plain_xlsx(book: &Workbook) -> Result<Vec<u8>> {
         })
         .sum::<usize>()
         + 5
-        + book.tables().count() * 2;
+        + book.tables().count() * 2
+        + usize::from(has_dynamic);
     if count > MAX_PARTS {
         return Err(XlsxError::Limit);
     }
@@ -642,10 +695,17 @@ fn encode_plain_xlsx(book: &Workbook) -> Result<Vec<u8>> {
             .into_iter()
             .collect();
         let mut current = None;
+        let spill_values: BTreeMap<_, _> = book.spill_values(id).into_iter().collect();
+        let spill_shapes: BTreeMap<_, _> = book
+            .spill_shapes(id)
+            .into_iter()
+            .map(|(a, r, c)| (a, (r, c)))
+            .collect();
         let addresses: BTreeSet<_> = sheet
             .cells()
             .map(|(a, _)| a)
             .chain(sheet.styles().map(|(a, _)| a))
+            .chain(spill_values.keys().copied())
             .chain(hidden.iter().filter_map(|&r| Address::new(r, 0)))
             .collect();
         for address in addresses {
@@ -663,18 +723,54 @@ fn encode_plain_xlsx(book: &Workbook) -> Result<Vec<u8>> {
                 }
                 current = Some(row);
             }
-            if raw.is_empty() {
+            if let Some(value) = spill_values.get(&address) {
+                use cellweave_core::Value;
+                let (kind, value) = match value {
+                    Value::Blank => ("n", String::new()),
+                    Value::Number(n) => ("n", n.to_string()),
+                    Value::Bool(b) => ("b", u8::from(*b).to_string()),
+                    Value::Text(s) => ("str", s.clone()),
+                    Value::Error(e) => ("e", e.to_string()),
+                    Value::Array(_) => return Err(XlsxError::Workbook),
+                };
+                write!(
+                    xml,
+                    r#"<c r="{address}" s="{style}" t="{kind}"><v>{}</v></c>"#,
+                    xml_text(&value)?
+                )
+                .unwrap();
+            } else if raw.is_empty() {
                 write!(xml, r#"<c r="{address}" s="{style}"/>"#).unwrap();
             } else if let Some(formula) = raw.strip_prefix('=') {
                 if tables::unsupported_brackets(formula) {
                     return Err(XlsxError::Unsupported);
                 }
-                write!(
-                    xml,
-                    r#"<c r="{address}" s="{style}"><f>{}</f></c>"#,
-                    xml_text(&translate_functions(formula, true))?
-                )
-                .unwrap();
+                let translated = xml_text(&translate_functions(formula, true))?;
+                let shape = spill_shapes.get(&address).copied().or_else(|| {
+                    if dynamic::formula_may_spill(formula)
+                        && matches!(
+                            book.value(id, address),
+                            cellweave_core::Value::Error(
+                                cellweave_core::CellError::Spill | cellweave_core::CellError::Calc
+                            )
+                        )
+                    {
+                        Some((1, 1))
+                    } else {
+                        None
+                    }
+                });
+                if let Some((rows, cols)) = shape {
+                    let end = Address::new(address.row() + rows - 1, address.col() + cols - 1)
+                        .ok_or(XlsxError::Workbook)?;
+                    write!(xml,r#"<c r="{address}" s="{style}" cm="1"><f t="array" ref="{address}:{end}">{translated}</f></c>"#).unwrap();
+                } else {
+                    write!(
+                        xml,
+                        r#"<c r="{address}" s="{style}"><f>{translated}</f></c>"#
+                    )
+                    .unwrap();
+                }
             } else if let Some(text) = raw.strip_prefix('\'') {
                 write!(
                     xml,

@@ -485,3 +485,19 @@ test('pivot worksheet groups and filters recalculate with live chart and save',a
  await page.getByLabel('Go to cell').fill('E1');await page.getByRole('button',{name:'Go',exact:true}).click();
  await page.locator('#pivot-materialize').click();await expect(cell(page,1,4)).toHaveText('East');
 });
+
+test('dynamic FILTER spill tracks table expansion collisions undo and offline save',async({page,context})=>{
+ await ready(page);
+ for(const [r,c,v] of [[0,0,'Region'],[0,1,'Revenue'],[1,0,'West'],[1,1,'12'],[2,0,'East'],[2,1,'33'],[3,0,'West'],[3,1,'40']])await edit(page,r,c,v);
+ await page.getByLabel('Go to cell').fill('A1:B4');await page.getByRole('button',{name:'Go',exact:true}).click();
+ await ribbon(page,'Data');await page.getByRole('button',{name:'Tables',exact:true}).click();await page.getByLabel('Table name').fill('Sales');await page.getByRole('button',{name:'Create table',exact:true}).click();await page.getByRole('button',{name:'Close',exact:true}).click();
+ await edit(page,3,4,'protected');await edit(page,1,4,'=FILTER(Sales[Revenue],Sales[Region]="West")');
+ await expect(cell(page,2,4)).toHaveText('40');await expect(cell(page,2,4)).toHaveAttribute('aria-readonly','true');
+ await edit(page,4,0,'West');await edit(page,4,1,'19');await expect(cell(page,1,4)).toHaveText('#SPILL!');await expect(cell(page,3,4)).toHaveText('protected');
+ // undo the value and the row expansion, then redo both
+ await page.getByRole('button',{name:'Undo',exact:true}).click();await page.getByRole('button',{name:'Undo',exact:true}).click();await expect(cell(page,2,4)).toHaveText('40');
+ await page.getByRole('button',{name:'Redo',exact:true}).click();await page.getByRole('button',{name:'Redo',exact:true}).click();
+ await edit(page,3,4,'');await expect(cell(page,3,4)).toHaveText('19');
+ await page.getByRole('button',{name:'Save locally'}).click();await expect(page.locator('#runtime')).toHaveText('Offline ready',{timeout:20000});await context.setOffline(true);await page.reload();await ready(page);
+ await expect(cell(page,3,4)).toHaveText('19');await cell(page,3,4).click();await expect(page.getByLabel('Cell input or formula',{exact:true})).toHaveAttribute('readonly','');
+});

@@ -1640,3 +1640,59 @@ mod pivot_abi_tests {
         assert!(cw_pivot_snapshot().is_null());
     }
 }
+
+/// Packed derived spill ranges, [row, column, rows, columns] little endian.
+#[unsafe(no_mangle)]
+pub extern "C" fn cw_spill_shapes() -> *const u8 {
+    STATE.with_borrow_mut(|s| {
+        s.output.clear();
+        for (address, rows, cols) in s.book.spill_shapes(s.active) {
+            for v in [address.row(), address.col(), rows, cols] {
+                s.output.extend_from_slice(&v.to_le_bytes());
+            }
+        }
+        s.output.as_ptr()
+    })
+}
+#[cfg(test)]
+mod spill_abi_tests {
+    use super::*;
+    fn input(text: &str) {
+        cw_input(text.len());
+        STATE.with_borrow_mut(|s| s.input.copy_from_slice(text.as_bytes()));
+    }
+    #[test]
+    fn spill_shapes_are_derived_and_persist_only_anchor() {
+        cw_clear();
+        input("=SEQUENCE(2,3)");
+        assert_eq!(cw_set(1, 2), 1);
+        cw_spill_shapes();
+        STATE.with_borrow(|s| {
+            assert_eq!(
+                s.output
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .map(|c| u32::from_le_bytes(*c))
+                    .collect::<Vec<_>>(),
+                vec![1, 2, 2, 3]
+            )
+        });
+        cw_get(2, 4, 0);
+        STATE.with_borrow(|s| assert_eq!(s.output, b"6"));
+        cw_get(2, 4, 1);
+        STATE.with_borrow(|s| assert!(s.output.is_empty()));
+        input("literal");
+        assert_eq!(cw_set(2, 4), 0);
+        cw_book_export();
+        let serialized = STATE.with_borrow(|s| String::from_utf8(s.output.clone()).unwrap());
+        assert!(!serialized.contains("E3"));
+        cw_clear();
+        cw_spill_shapes();
+        STATE.with_borrow(|s| assert!(s.output.is_empty()));
+        input(&serialized);
+        assert_eq!(cw_book_import(), 1);
+        cw_get(2, 4, 0);
+        STATE.with_borrow(|s| assert_eq!(s.output, b"6"));
+    }
+}

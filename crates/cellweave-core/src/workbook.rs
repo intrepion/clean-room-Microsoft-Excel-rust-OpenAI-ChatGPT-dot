@@ -77,6 +77,27 @@ pub(super) struct BookData {
     pivots: Vec<super::PivotSpec>,
 }
 impl BookData {
+    pub(super) fn has_arrays(&self) -> bool {
+        self.sheets
+            .iter()
+            .any(|s| !s.sheet.array_candidates.is_empty())
+    }
+    pub(super) fn array_cells(&self) -> Vec<CellRef> {
+        self.sheets
+            .iter()
+            .flat_map(|s| {
+                s.sheet.array_candidates.iter().map(move |a| CellRef {
+                    sheet: s.id,
+                    address: *a,
+                })
+            })
+            .collect()
+    }
+    pub(super) fn table_intersects(&self, id: SheetId, range: super::CellRange) -> bool {
+        self.tables
+            .iter()
+            .any(|t| t.sheet == id && t.extent().is_some_and(|r| r.intersects(range)))
+    }
     pub(super) fn sheet(&self, id: SheetId) -> Option<&Sheet> {
         self.sheets.iter().find(|s| s.id == id).map(|s| &s.sheet)
     }
@@ -193,12 +214,14 @@ struct CalculationCache {
     reverse: BTreeMap<CellRef, BTreeSet<CellRef>>,
     edges: usize,
     calculations: u64,
+    spills: Option<std::rc::Rc<super::arrays::SpillState>>,
 }
 impl CalculationCache {
     fn clear(&mut self) {
         self.values.clear();
         self.reverse.clear();
         self.edges = 0;
+        self.spills = None;
     }
     fn remove(&mut self, root: CellRef) {
         let (_, deps) = self
@@ -228,7 +251,9 @@ impl CalculationCache {
         // An evaluation visits at most MAX_WORK cells, smaller than the edge budget.
         debug_assert!(deps.len() <= MAX_CACHE_EDGES);
         if self.values.len() >= MAX_CACHE_ENTRIES || self.edges + deps.len() > MAX_CACHE_EDGES {
+            let spills = self.spills.take();
             self.clear();
+            self.spills = spills;
         }
         for &dep in &deps {
             self.reverse.entry(dep).or_default().insert(root);
@@ -672,17 +697,60 @@ impl Workbook {
     pub fn calculations(&self) -> u64 {
         self.cache.borrow().calculations
     }
+    fn spill_state(&self) -> Option<std::rc::Rc<super::arrays::SpillState>> {
+        if !self.data.has_arrays() {
+            return None;
+        }
+        let mut cache = self.cache.borrow_mut();
+        if cache.spills.is_none() {
+            cache.spills = super::arrays::build(Source::Book(&self.data));
+        }
+        cache.spills.clone()
+    }
+    /// A spill result is derived, not a saved input cell.
+    pub fn spill_owner(&self, id: SheetId, address: Address) -> Option<Address> {
+        self.spill_state()
+            .and_then(|s| s.owner(CellRef { sheet: id, address }).map(|a| a.address))
+    }
+    pub fn spill_values(&self, id: SheetId) -> Vec<(Address, Value)> {
+        self.spill_state().map_or_else(Vec::new, |s| {
+            s.cells(id).map(|(a, v)| (a, v.clone())).collect()
+        })
+    }
+    pub fn spill_shapes(&self, id: SheetId) -> Vec<(Address, u32, u32)> {
+        self.spill_state()
+            .map_or_else(Vec::new, |s| s.shapes(id).collect())
+    }
+    pub fn spill_shape(&self, id: SheetId, address: Address) -> Option<(u32, u32)> {
+        self.spill_state().and_then(|s| {
+            s.matrix(CellRef { sheet: id, address })
+                .map(|m| (m.rows(), m.cols()))
+        })
+    }
+    fn invalidate_cell(&mut self, cell: CellRef) {
+        if self.data.has_arrays() || self.cache.get_mut().spills.is_some() {
+            self.cache.get_mut().clear();
+        } else {
+            self.cache.get_mut().invalidate(cell);
+        }
+    }
     pub fn value(&self, id: SheetId, address: Address) -> Value {
         if self.sheet(id).is_none() {
             return Value::Error(CellError::Ref);
         }
         let cell = CellRef { sheet: id, address };
+        let spills = self.spill_state();
+        if let Some(v) = spills.as_ref().and_then(|s| s.value(cell)) {
+            return v.unwrap_or_else(Value::Error);
+        }
         let mut cache = self.cache.borrow_mut();
         if let Some((value, _)) = cache.values.get(&cell) {
             return value.clone();
         }
         let mut eval = Evaluation {
             source: Source::Book(&self.data),
+            spills,
+            building: None,
             visited: Some(BTreeSet::new()),
             active: BTreeSet::new(),
             cache: BTreeMap::new(),
@@ -745,6 +813,9 @@ impl Workbook {
         if before == input {
             return Ok(());
         }
+        if self.spill_owner(id, address).is_some() {
+            return Err(WorkbookEditError::PartialReference);
+        }
         if self.data.bytes() - before.len() + input.len() > MAX_BOOK_INPUT
             || (before.is_empty() && !input.is_empty() && self.data.count() >= MAX_BOOK_CELLS)
         {
@@ -766,7 +837,7 @@ impl Workbook {
             .set(address, input)
             .map_err(|_| WorkbookEditError::Limit)?;
         let cell = CellRef { sheet: id, address };
-        self.cache.get_mut().invalidate(cell);
+        self.invalidate_cell(cell);
         self.record(Change::Cell {
             cell,
             before,
@@ -844,6 +915,15 @@ impl Workbook {
             .iter()
             .map(|(a, value)| (*a, value.as_str()))
             .collect();
+        if let Some(spills) = self.spill_state() {
+            for (&address, &value) in &latest {
+                if let Some(owner) = spills.owner(CellRef { sheet: id, address })
+                    && (!value.is_empty() || latest.get(&owner.address) != Some(&""))
+                {
+                    return Err(WorkbookEditError::PartialReference);
+                }
+            }
+        }
         let edits: Vec<_> = latest
             .into_iter()
             .filter_map(|(a, after)| {
@@ -893,7 +973,7 @@ impl Workbook {
         }
         *self.data.sheet_mut(id).expect("validated worksheet") = staged;
         for (address, _, _) in edits {
-            self.cache.get_mut().invalidate(CellRef {
+            self.invalidate_cell(CellRef {
                 sheet: id,
                 address: *address,
             });
@@ -1013,6 +1093,11 @@ impl Workbook {
             validations,
         } = payload;
         let dest = source.at(target).ok_or(WorkbookEditError::Limit)?;
+        if let Some(spills) = self.spill_state()
+            && spills.cells(to).any(|(a, _)| dest.contains(a))
+        {
+            return Err(WorkbookEditError::PartialReference);
+        }
         let target_sheet = self.sheet(to).ok_or(WorkbookEditError::MissingSheet)?;
         if target_sheet
             .merged_ranges()
@@ -1129,6 +1214,25 @@ impl Workbook {
             return Err(WorkbookEditError::Limit);
         }
         let dest = source.at(target).ok_or(WorkbookEditError::Limit)?;
+        if let Some(spills) = self.spill_state() {
+            if spills.cells(from).any(|(a, _)| {
+                source.contains(a)
+                    && spills
+                        .owner(CellRef {
+                            sheet: from,
+                            address: a,
+                        })
+                        .is_some_and(|owner| !source.contains(owner.address))
+            }) {
+                return Err(WorkbookEditError::PartialReference);
+            }
+            if spills
+                .cells(to)
+                .any(|(a, _)| dest.contains(a) && !(from == to && source.contains(a)))
+            {
+                return Err(WorkbookEditError::PartialReference);
+            }
+        }
         if from == to && source.first() == target {
             return Ok(());
         }
@@ -1240,6 +1344,7 @@ impl Workbook {
             .collect();
         for named in &mut after.sheets {
             named.sheet.cells.clear();
+            named.sheet.array_candidates.clear();
             named.sheet.bytes = 0;
             if named.id == from {
                 named
@@ -1681,6 +1786,9 @@ impl Workbook {
             .sheet_mut(id)
             .expect("validated worksheet")
             .presentation = after;
+        if self.data.has_arrays() {
+            self.cache.get_mut().clear();
+        }
         self.record(change);
         Ok(())
     }
@@ -1902,6 +2010,8 @@ impl Workbook {
         // budget for every key. A pathological table cannot monopolize the UI.
         let mut eval = Evaluation {
             source: Source::Book(&self.data),
+            spills: self.spill_state(),
+            building: None,
             visited: None,
             active: BTreeSet::new(),
             cache: BTreeMap::new(),
@@ -1987,6 +2097,8 @@ impl Workbook {
         let last = range.last();
         let mut eval = Evaluation {
             source: Source::Book(&self.data),
+            spills: self.spill_state(),
+            building: None,
             visited: None,
             active: BTreeSet::new(),
             cache: BTreeMap::new(),
@@ -2184,7 +2296,7 @@ impl Workbook {
                     .expect("history sheet")
                     .set(cell.address, if redo { after } else { before })
                     .expect("validated history cell");
-                self.cache.get_mut().invalidate(*cell);
+                self.invalidate_cell(*cell);
             }
             Change::Batch {
                 sheet,
@@ -2204,7 +2316,7 @@ impl Workbook {
                 )
                 .expect("validated history styles");
                 for (address, _, _) in edits {
-                    self.cache.get_mut().invalidate(CellRef {
+                    self.invalidate_cell(CellRef {
                         sheet: *sheet,
                         address: *address,
                     });
@@ -2215,6 +2327,9 @@ impl Workbook {
                 before,
                 after,
             } => {
+                if self.data.has_arrays() {
+                    self.cache.get_mut().clear();
+                }
                 self.data
                     .sheet_mut(*sheet)
                     .expect("history sheet")

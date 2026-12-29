@@ -2,6 +2,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::{fmt, rc::Rc};
 mod advanced_formulas;
+mod arrays;
+pub use arrays::{ArrayValue, MAX_ARRAY_CELLS};
 mod pivot;
 mod presentation;
 pub use pivot::{MAX_PIVOT_COLUMNS, MAX_PIVOT_ROWS, MAX_PIVOTS, PivotData, PivotSpec};
@@ -88,6 +90,8 @@ pub enum CellError {
     Limit,
     Num,
     NotAvailable,
+    Spill,
+    Calc,
 }
 impl fmt::Display for CellError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -101,6 +105,8 @@ impl fmt::Display for CellError {
             Self::Limit => "#LIMIT!",
             Self::Num => "#NUM!",
             Self::NotAvailable => "#N/A",
+            Self::Spill => "#SPILL!",
+            Self::Calc => "#CALC!",
         })
     }
 }
@@ -111,6 +117,7 @@ pub enum Value {
     Text(String),
     Bool(bool),
     Error(CellError),
+    Array(Rc<ArrayValue>),
 }
 impl fmt::Display for Value {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -120,6 +127,7 @@ impl fmt::Display for Value {
             Self::Text(s) => f.write_str(s),
             Self::Bool(b) => f.write_str(if *b { "TRUE" } else { "FALSE" }),
             Self::Error(e) => write!(f, "{e}"),
+            Self::Array(a) => write!(f, "{}", a.values()[0]),
         }
     }
 }
@@ -131,6 +139,8 @@ impl Value {
             Self::Bool(b) => Ok(if b { 1. } else { 0. }),
             Self::Text(_) => Err(CellError::Value),
             Self::Error(e) => Err(e),
+            Self::Array(a) if a.values().len() == 1 => a.values()[0].clone().number(),
+            Self::Array(_) => Err(CellError::Value),
         }
     }
 }
@@ -145,6 +155,7 @@ fn finite(n: f64) -> Result<f64, CellError> {
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct Sheet {
     cells: BTreeMap<Address, String>,
+    array_candidates: BTreeSet<Address>,
     bytes: usize,
     presentation: presentation::Presentation,
 }
@@ -275,6 +286,11 @@ impl Sheet {
             return Err(CellError::Limit);
         }
         self.bytes = bytes;
+        if arrays::possible_array(input) {
+            self.array_candidates.insert(address);
+        } else {
+            self.array_candidates.remove(&address);
+        }
         if input.is_empty() {
             self.cells.remove(&address);
         } else {
@@ -285,6 +301,8 @@ impl Sheet {
     pub fn value(&self, address: Address) -> Value {
         let mut ctx = Evaluation {
             source: Source::Sheet(self),
+            spills: arrays::build(Source::Sheet(self)),
+            building: None,
             visited: None,
             active: BTreeSet::new(),
             cache: BTreeMap::new(),
@@ -311,6 +329,46 @@ enum Source<'s> {
     Book(&'s BookData),
 }
 impl<'s> Source<'s> {
+    fn sheet(self, id: SheetId) -> Option<&'s Sheet> {
+        match self {
+            Self::Sheet(s) => Some(s),
+            Self::Book(book) => book.sheet(id),
+        }
+    }
+    fn has_arrays(self) -> bool {
+        match self {
+            Self::Sheet(s) => !s.array_candidates.is_empty(),
+            Self::Book(book) => book.has_arrays(),
+        }
+    }
+    fn array_candidates(self, sheet: SheetId) -> impl Iterator<Item = Address> + 's {
+        self.sheet(sheet)
+            .into_iter()
+            .flat_map(|s| s.array_candidates.iter().copied())
+    }
+    fn all_array_candidates(self) -> std::vec::IntoIter<CellRef> {
+        match self {
+            Self::Sheet(s) => s
+                .array_candidates
+                .iter()
+                .map(|a| CellRef {
+                    sheet: 0,
+                    address: *a,
+                })
+                .collect::<Vec<_>>()
+                .into_iter(),
+            Self::Book(book) => book.array_cells().into_iter(),
+        }
+    }
+    fn is_array_candidate(self, a: CellRef) -> bool {
+        self.sheet(a.sheet)
+            .is_some_and(|s| s.array_candidates.contains(&a.address))
+    }
+    fn spill_blocked(self, id: SheetId, range: CellRange) -> bool {
+        self.sheet(id)
+            .is_some_and(|s| s.merged_ranges().any(|r| r.intersects(range)))
+            || matches!(self,Self::Book(book) if book.table_intersects(id,range))
+    }
     fn input(self, cell: CellRef) -> &'s str {
         match self {
             Self::Sheet(sheet) => sheet.input(cell.address),
@@ -343,6 +401,8 @@ struct Evaluation<'s> {
     visited: Option<BTreeSet<CellRef>>,
     active: BTreeSet<CellRef>,
     cache: BTreeMap<CellRef, Value>,
+    spills: Option<Rc<arrays::SpillState>>,
+    building: Option<arrays::SpillState>,
     work: usize,
     depth: usize,
 }
@@ -355,6 +415,9 @@ impl Evaluation<'_> {
         self.charge(1)?;
         if let Some(visited) = &mut self.visited {
             visited.insert(a);
+        }
+        if let Some(v) = self.spill_state().and_then(|s| s.value(a)) {
+            return v;
         }
         if let Some(v) = self.cache.get(&a) {
             return Ok(v.clone());
@@ -372,6 +435,7 @@ impl Evaluation<'_> {
                 sheet: a.sheet,
                 origin: a.address,
                 locals: None,
+                array_mode: false,
                 ctx: self,
             };
             match p.expr() {
@@ -386,7 +450,7 @@ impl Evaluation<'_> {
         } else if let Some(literal) = input.strip_prefix('\'') {
             Ok(Value::Text(literal.to_owned()))
         } else if input.is_empty() {
-            Ok(Value::Blank)
+            self.resolve_blank(a).map(|v| v.unwrap_or(Value::Blank))
         } else if input.eq_ignore_ascii_case("true") {
             Ok(Value::Bool(true))
         } else if input.eq_ignore_ascii_case("false") {
@@ -400,6 +464,11 @@ impl Evaluation<'_> {
         } else {
             Ok(Value::Text(input.into()))
         };
+        let result = result.and_then(|v| match v {
+            Value::Array(m) => self.place_array(a, m),
+            v => Ok(v),
+        });
+        self.completed_candidate(a, &result);
         self.active.remove(&a);
         let value = result?;
         self.cache.insert(a, value.clone());
@@ -485,6 +554,7 @@ struct Parser<'a, 's, 'e> {
     sheet: SheetId,
     origin: Address,
     locals: Option<Rc<BTreeMap<String, Value>>>,
+    array_mode: bool,
     ctx: &'e mut Evaluation<'s>,
 }
 impl<'a> Parser<'a, '_, '_> {
@@ -516,28 +586,54 @@ impl<'a> Parser<'a, '_, '_> {
                 return Ok(v);
             };
             let rhs = self.concat()?;
-            let ordering = compare_values(&v, &rhs);
-            v = Value::Bool(match op {
-                "<>" => ordering.is_ne(),
-                "=" => ordering.is_eq(),
-                "<=" => ordering.is_le(),
-                ">=" => ordering.is_ge(),
-                "<" => ordering.is_lt(),
-                _ => ordering.is_gt(),
-            });
+            v = arrays::map_binary(
+                v,
+                rhs,
+                |a, b| {
+                    if let Value::Error(e) = a {
+                        return Err(e);
+                    }
+                    if let Value::Error(e) = b {
+                        return Err(e);
+                    }
+                    let ordering = compare_values(&a, &b);
+                    Ok(Value::Bool(match op {
+                        "<>" => ordering.is_ne(),
+                        "=" => ordering.is_eq(),
+                        "<=" => ordering.is_le(),
+                        ">=" => ordering.is_ge(),
+                        "<" => ordering.is_lt(),
+                        _ => ordering.is_gt(),
+                    }))
+                },
+                self.ctx,
+            )?;
         }
     }
     fn concat(&mut self) -> Result<Value, CellError> {
         let mut v = self.sum()?;
         while self.take('&') {
             let rhs = self.sum()?;
-            let mut text = v.to_string();
-            let rhs = rhs.to_string();
-            if text.len() + rhs.len() > MAX_INPUT {
-                return Err(CellError::Limit);
-            }
-            text.push_str(&rhs);
-            v = Value::Text(text);
+            v = arrays::map_binary(
+                v,
+                rhs,
+                |a, b| {
+                    if let Value::Error(e) = a {
+                        return Err(e);
+                    }
+                    if let Value::Error(e) = b {
+                        return Err(e);
+                    }
+                    let mut text = a.to_string();
+                    let rhs = b.to_string();
+                    if text.len() + rhs.len() > MAX_INPUT {
+                        return Err(CellError::Limit);
+                    }
+                    text.push_str(&rhs);
+                    Ok(Value::Text(text))
+                },
+                self.ctx,
+            )?;
         }
         Ok(v)
     }
@@ -545,9 +641,21 @@ impl<'a> Parser<'a, '_, '_> {
         let mut v = self.term()?;
         loop {
             if self.take('+') {
-                v = Value::Number(finite(v.number()? + self.term()?.number()?)?);
+                let rhs = self.term()?;
+                v = arrays::map_binary(
+                    v,
+                    rhs,
+                    |a, b| Ok(Value::Number(finite(a.number()? + b.number()?)?)),
+                    self.ctx,
+                )?;
             } else if self.take('-') {
-                v = Value::Number(finite(v.number()? - self.term()?.number()?)?);
+                let rhs = self.term()?;
+                v = arrays::map_binary(
+                    v,
+                    rhs,
+                    |a, b| Ok(Value::Number(finite(a.number()? - b.number()?)?)),
+                    self.ctx,
+                )?;
             } else {
                 return Ok(v);
             }
@@ -557,13 +665,27 @@ impl<'a> Parser<'a, '_, '_> {
         let mut v = self.atom()?;
         loop {
             if self.take('*') {
-                v = Value::Number(finite(v.number()? * self.atom()?.number()?)?);
+                let rhs = self.atom()?;
+                v = arrays::map_binary(
+                    v,
+                    rhs,
+                    |a, b| Ok(Value::Number(finite(a.number()? * b.number()?)?)),
+                    self.ctx,
+                )?;
             } else if self.take('/') {
-                let rhs = self.atom()?.number()?;
-                if rhs == 0. {
-                    return Err(CellError::DivZero);
-                }
-                v = Value::Number(finite(v.number()? / rhs)?);
+                let rhs = self.atom()?;
+                v = arrays::map_binary(
+                    v,
+                    rhs,
+                    |a, b| {
+                        let rhs = b.number()?;
+                        if rhs == 0. {
+                            return Err(CellError::DivZero);
+                        }
+                        Ok(Value::Number(finite(a.number()? / rhs)?))
+                    },
+                    self.ctx,
+                )?;
             } else {
                 return Ok(v);
             }
@@ -592,10 +714,22 @@ impl<'a> Parser<'a, '_, '_> {
     }
     fn atom_inner(&mut self) -> Result<Value, CellError> {
         if self.take('+') {
-            return self.atom()?.number().map(Value::Number);
+            let v = self.atom()?;
+            return arrays::map_binary(
+                v,
+                Value::Number(0.),
+                |a, _| a.number().map(Value::Number),
+                self.ctx,
+            );
         }
         if self.take('-') {
-            return finite(-self.atom()?.number()?).map(Value::Number);
+            let v = self.atom()?;
+            return arrays::map_binary(
+                v,
+                Value::Number(0.),
+                |a, _| finite(-a.number()?).map(Value::Number),
+                self.ctx,
+            );
         }
         if self.take('(') {
             let v = self.expr()?;
@@ -621,6 +755,9 @@ impl<'a> Parser<'a, '_, '_> {
         {
             if let Some((sheet, range)) = self.structured_prefix()? {
                 if range.area() != 1 {
+                    if self.array_mode {
+                        return self.read_matrix(sheet, range);
+                    }
                     return Err(CellError::Value);
                 }
                 return self.ctx.cell(CellRef {
@@ -650,6 +787,9 @@ impl<'a> Parser<'a, '_, '_> {
                     }
                     if let Some((sheet, range)) = self.ctx.source.named_range(self.sheet, &name) {
                         if range.area() != 1 {
+                            if self.array_mode {
+                                return self.read_matrix(sheet, range);
+                            }
                             return Err(CellError::Value);
                         }
                         return self.ctx.cell(CellRef {
@@ -661,6 +801,19 @@ impl<'a> Parser<'a, '_, '_> {
             }
             self.remainder = original;
             let reference = self.reference(self.sheet)?.ok_or(CellError::Ref)?;
+            if self.take('#') {
+                return self.ctx.spill_array(reference);
+            }
+            if self.array_mode && self.take(':') {
+                let end = self.reference(reference.sheet)?.ok_or(CellError::Ref)?;
+                if end.sheet != reference.sheet {
+                    return Err(CellError::Ref);
+                }
+                return self.read_matrix(
+                    reference.sheet,
+                    CellRange::new(reference.address, end.address),
+                );
+            }
             return self.ctx.cell(reference);
         }
         let count = self
@@ -819,6 +972,7 @@ impl<'a> Parser<'a, '_, '_> {
             sheet: self.sheet,
             origin: self.origin,
             locals: self.locals.clone(),
+            array_mode: self.array_mode,
             ctx: self.ctx,
         };
         let value = parser.expr()?;
@@ -832,6 +986,24 @@ impl<'a> Parser<'a, '_, '_> {
         let name = name.to_ascii_uppercase();
         if matches!(name.as_str(), "SUM" | "AVERAGE" | "MIN" | "MAX" | "COUNT") {
             return self.aggregate(&name).map(Value::Number);
+        }
+        if name == "ANCHORARRAY" {
+            let args = self.arguments()?;
+            if args.len() != 1 {
+                return Err(CellError::Parse);
+            }
+            let (sheet, range) = self.reference_range(args[0])?;
+            if range.area() != 1 {
+                return Err(CellError::Ref);
+            }
+            return self.ctx.spill_array(CellRef {
+                sheet,
+                address: range.first(),
+            });
+        }
+        if matches!(name.as_str(), "FILTER" | "SORT" | "UNIQUE" | "SEQUENCE") {
+            let args = self.arguments()?;
+            return self.array_function(&name, &args);
         }
         if name == "IF" {
             // Keep argument slices borrowed from the formula, not from the
@@ -991,6 +1163,7 @@ impl<'a> Parser<'a, '_, '_> {
             sheet: self.sheet,
             origin: self.origin,
             locals: self.locals.clone(),
+            array_mode: self.array_mode,
             ctx: self.ctx,
         };
         if let Some((sheet, range)) = parser.named_prefix()? {
@@ -1264,11 +1437,11 @@ impl<'a> Parser<'a, '_, '_> {
                             add_aggregate(&mut aggregate, self.ctx.cell(start)?)?;
                         } else {
                             self.remainder = original;
-                            aggregate.add(self.expr()?.number()?)?;
+                            add_expression(&mut aggregate, self.expr()?)?;
                         }
                     } else {
                         self.remainder = original;
-                        aggregate.add(self.expr()?.number()?)?;
+                        add_expression(&mut aggregate, self.expr()?)?;
                     }
                 }
                 if self.take(')') {
@@ -1309,6 +1482,16 @@ impl Aggregate {
         self.min = Some(self.min.map_or(n, |x| x.min(n)));
         self.max = Some(self.max.map_or(n, |x| x.max(n)));
         Ok(())
+    }
+}
+fn add_expression(aggregate: &mut Aggregate, value: Value) -> Result<(), CellError> {
+    if let Value::Array(a) = value {
+        for v in a.values() {
+            add_aggregate(aggregate, v.clone())?;
+        }
+        Ok(())
+    } else {
+        aggregate.add(value.number()?)
     }
 }
 fn add_aggregate(aggregate: &mut Aggregate, value: Value) -> Result<(), CellError> {
@@ -1405,16 +1588,42 @@ impl Sheet {
         self.to_csv_from(Source::Sheet(self), 0)
     }
     fn to_csv_from(&self, source: Source<'_>, sheet: SheetId) -> Result<String, CsvError> {
-        let Some(last_row) = self.cells.keys().map(|a| a.row).max() else {
+        let spills = arrays::build(source);
+        let last_spill_row = spills
+            .as_ref()
+            .and_then(|s| s.cells(sheet).map(|(a, _)| a.row).max());
+        let Some(last_row) = self
+            .cells
+            .keys()
+            .map(|a| a.row)
+            .max()
+            .into_iter()
+            .chain(last_spill_row)
+            .max()
+        else {
             return Ok(String::new());
         };
-        let last_col = self.cells.keys().map(|a| a.col).max().unwrap_or(0);
+        let last_col = self
+            .cells
+            .keys()
+            .map(|a| a.col)
+            .max()
+            .into_iter()
+            .chain(
+                spills
+                    .as_ref()
+                    .and_then(|s| s.cells(sheet).map(|(a, _)| a.col).max()),
+            )
+            .max()
+            .unwrap_or(0);
         if u64::from(last_row + 1) * u64::from(last_col + 1) > MAX_WORK as u64 {
             return Err(CsvError::Limit);
         }
         let mut output = String::new();
         let mut ctx = Evaluation {
             source,
+            spills,
+            building: None,
             visited: None,
             active: BTreeSet::new(),
             cache: BTreeMap::new(),
