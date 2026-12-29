@@ -77,6 +77,9 @@ fn read_print(root: &Node, sheet: &mut Sheet) -> Result<()> {
     }
     if let Some(setup) = root.child("pageSetup") {
         present = true;
+        p.scale = number(setup, "scale", "100")?
+            .try_into()
+            .map_err(|_| XlsxError::Unsupported)?;
         p.paper = match number(setup, "paperSize", "1")? {
             0 | 1 => 0,
             9 => 1,
@@ -103,7 +106,7 @@ fn write_print(xml: &mut String, sheet: &Sheet) {
         let [l, r, t, b] = p.margins.map(|m| f64::from(m) / 1000.);
         let paper = [1, 9, 5][p.paper as usize];
         let orientation = if p.landscape { "landscape" } else { "portrait" };
-        write!(xml,r#"<printOptions gridLines="{}"/><pageMargins left="{l:.3}" right="{r:.3}" top="{t:.3}" bottom="{b:.3}" header="0.25" footer="0.25"/><pageSetup paperSize="{paper}" orientation="{orientation}"/>"#,u8::from(p.gridlines)).unwrap();
+        write!(xml,r#"<printOptions gridLines="{}"/><pageMargins left="{l:.3}" right="{r:.3}" top="{t:.3}" bottom="{b:.3}" header="0.25" footer="0.25"/><pageSetup paperSize="{paper}" orientation="{orientation}" scale="{}"/>"#,u8::from(p.gridlines),p.scale).unwrap();
         for (name, breaks, full) in [
             ("rowBreaks", &p.row_breaks, cellweave_core::COLS - 1),
             ("colBreaks", &p.column_breaks, cellweave_core::ROWS - 1),
@@ -737,6 +740,7 @@ mod print_layout_tests {
             margins: [230, 312, 441, 800],
             row_breaks: vec![8, 19],
             column_breaks: vec![3],
+            scale: 75,
         };
         book.rename_sheet(id, "O'Brien").unwrap();
         book.set_print_settings(id, Some(p.clone())).unwrap();
@@ -751,6 +755,9 @@ mod print_layout_tests {
         assert_eq!(sheet.print_settings().unwrap().paper, 2);
         for bad in [
             r#"<pageSetup paperSize="99"/>"#,
+            r#"<pageSetup scale="0"/>"#,
+            r#"<pageSetup scale="65536"/>"#,
+            r#"<pageSetup scale="bad"/>"#,
             r#"<pageSetup orientation="diagonal"/>"#,
             r#"<pageMargins left="bad"/>"#,
             r#"<pageMargins left="-1"/>"#,

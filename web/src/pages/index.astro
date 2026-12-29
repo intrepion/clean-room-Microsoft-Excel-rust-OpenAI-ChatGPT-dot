@@ -162,6 +162,7 @@ const base = import.meta.env.BASE_URL;
     <label>Print area <input id="print-area" placeholder="Used range" maxlength="24"></label><button id="print-selection" type="button">Use selected print area</button>
     <label>Paper <select id="print-paper" aria-label="Paper"><option value="0">US Letter</option><option value="1">A4</option><option value="2">US Legal</option></select></label>
     <label>Orientation <select id="print-orientation" aria-label="Orientation"><option value="0">Portrait</option><option value="1">Landscape</option></select></label>
+    <label>Print scale (%) <input id="print-scale" type="number" min="10" max="400" step="1"></label>
     <label>Left margin (in) <input id="margin-left" type="number" min="0" max="3" step=".001"></label>
     <label>Right margin (in) <input id="margin-right" type="number" min="0" max="3" step=".001"></label>
     <label>Top margin (in) <input id="margin-top" type="number" min="0" max="3" step=".001"></label>
@@ -745,7 +746,8 @@ const printInput=(id:string)=>byId<HTMLInputElement>('print-'+id);
 const marginNames=['left','right','top','bottom'];
 const readPrint=()=>decoder.decode(output(engine.cw_print_settings())).split('|');
 function showPrintSettings(){
-  const [paper,orientation,gridlines,margins,area,rows,cols]=readPrint();
+  const [paper,orientation,gridlines,margins,area,rows,cols,scale]=readPrint();
+  printInput('scale').value=scale;
   printInput('paper').value=paper;printInput('orientation').value=orientation;printInput('gridlines').checked=gridlines==='1';
   margins.split(',').forEach((v,i)=>byId<HTMLInputElement>('margin-'+marginNames[i]).value=String(Number(v)/1000));
   printInput('area').value=area;
@@ -760,7 +762,7 @@ function printPayload(){
   const breaks=(id:string,parse:(v:string)=>number)=>{const t=printInput(id).value.trim();return t?[...new Set(t.split(',').map(v=>parse(v.trim())))].sort((a,b)=>a-b).join(','):'';};
   const rows=breaks('row-breaks',v=>{if(!/^\d+$/.test(v))throw Error('Enter row numbers separated by commas.');return Number(v)-1;});
   const cols=breaks('col-breaks',v=>parseAddress(v+'1')[1]);
-  return [printInput('paper').value,printInput('orientation').value,Number(printInput('gridlines').checked),margins.join(','),area,rows,cols].join('|');
+  return [printInput('paper').value,printInput('orientation').value,Number(printInput('gridlines').checked),margins.join(','),area,rows,cols,printInput('scale').value].join('|');
 }
 function closePrint(){
   printDocument.hidden=true;delete document.body.dataset.printing;byId('print-pages').replaceChildren();document.getElementById('print-page-style')?.remove();
@@ -768,7 +770,7 @@ function closePrint(){
 function printPreview(){
   const ptr=engine.cw_print_plan();if(!ptr)throw Error('Print area exceeds the page or cell limit, or a cell is wider than the page. Choose a smaller area, landscape paper or narrower columns.');
   const [area,...pages]=readRecords(ptr,4);if(!pages.length)throw Error('No visible rows to print.');
-  const [paper,orientation,gridlines,margins]=readPrint();
+  const [paper,orientation,gridlines,margins,,,,scale]=readPrint();
   const dimensions=[[8.5,11],[8.268,11.693],[8.5,14]][Number(paper)];
   const [w,h]=orientation==='1'?[dimensions[1],dimensions[0]]:dimensions;
   const [l,r,t,b]=margins.split(',').map(v=>Number(v)/1000);
@@ -777,8 +779,8 @@ function printPreview(){
   const fragment=document.createDocumentFragment();let contentBytes=0;
   pages.forEach(([top,left,bottom,right],index)=>{
     const page=document.createElement('article');page.className='print-paper';page.setAttribute('aria-label','Print page '+(index+1));page.style.width=w+'in';page.style.height='calc('+h+'in - 1px)';page.style.padding=t+'in '+r+'in '+b+'in '+l+'in';
-    const table=document.createElement('table');table.className='print-table';table.classList.toggle('print-gridlines',gridlines==='1');
-    table.style.width=Array.from({length:right-left+1},(_,i)=>widthPixels[left+i]).reduce((a,b)=>a+b,0)+'px';
+    const table=document.createElement('table');table.className='print-table';table.classList.toggle('print-gridlines',gridlines==='1');table.style.zoom=String(Number(scale)/100);
+    table.style.width=Array.from({length:right-left+1},(_,i)=>hiddenCols.has(left+i)?0:widthPixels[left+i]).reduce((a,b)=>a+b,0)+'px';
     const cg=document.createElement('colgroup');for(let c=left;c<=right;c++){if(hiddenCols.has(c))continue;const col=document.createElement('col');col.style.width=widthPixels[c]+'px';cg.append(col);}table.append(cg);
     const tbody=document.createElement('tbody');
     for(let r=top;r<=bottom;r++){
@@ -802,7 +804,7 @@ function printPreview(){
   printDocument.hidden=false;document.body.dataset.printing='true';printDialog.close();printDocument.scrollTop=0;byId('print-now').focus();
 }
 function configurePrint(){
-  try{input(printPayload());if(!engine.cw_print_configure(1))throw Error('Invalid paper, margins, area or page break. A break must start after the first row/column.');dirty=true;updateHistory();printPreview();}catch(err){closePrint();byId('print-status').textContent=String(err);}
+  try{input(printPayload());if(!engine.cw_print_configure(1))throw Error('Invalid paper, margins, scale, area or page break. A break must start after the first row/column.');dirty=true;updateHistory();printPreview();}catch(err){closePrint();byId('print-status').textContent=String(err);}
 }
 function dataResult(message:string){dirty=true;render();select(row,col,true);updateHistory();report(message);}
 function keyColumn(){return parseAddress(byId<HTMLInputElement>('data-key').value.trim()+'1')[1];}
