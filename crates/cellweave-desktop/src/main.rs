@@ -946,8 +946,10 @@ fn render_smoke() -> Result<(), String> {
     for (row, value) in [(1, "-15"), (2, "17"), (3, "30")] {
         editor.set_cell(Position { row, col: 2 }, value)?;
     }
-    for kind in 0..8 {
-        let range = if kind >= 6 {
+    editor.set_cell(Position { row: 2, col: 1 }, "10")?;
+    editor.set_cell(Position { row: 3, col: 1 }, "30")?;
+    for kind in 0..12 {
+        let range = if matches!(kind, 6..=8) {
             CellRange::new(Address::new(0, 0).unwrap(), Address::new(3, 2).unwrap())
         } else {
             r
@@ -973,7 +975,7 @@ fn render_smoke() -> Result<(), String> {
             return Err("Different chart types rendered identically".into());
         }
     }
-    println!("CELLWEAVE CHART SMOKE PASS 8/8 chart types and deterministic live redraw");
+    println!("CELLWEAVE CHART SMOKE PASS 12/12 chart types and deterministic live redraw");
     println!(
         "CELLWEAVE RENDER SMOKE PASS backend={:?} adapter={} initial={:016x} updated={:016x} formula={:016x}/{:016x}",
         adapter.get_info().backend,

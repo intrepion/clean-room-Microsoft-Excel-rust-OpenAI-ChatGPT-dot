@@ -61,7 +61,8 @@ pub(super) struct NativePivot {
 impl NativePivot {
     pub(super) fn prepare(book: &Workbook, p: &PivotSpec, report: SheetId) -> Option<Self> {
         let spec = book.pivot_spec(&p.name).ok()?;
-        if spec.column_group.is_some()
+        if !spec.layout.is_default()
+            || spec.column_group.is_some()
             || spec.filter.is_some()
             || spec.aggregate != 0
             || spec.row_group == spec.value
@@ -538,6 +539,7 @@ fn simple_pivot(
             value,
             aggregate: 0,
             filter: None,
+            layout: Default::default(),
             table: None,
         },
     })
@@ -616,6 +618,7 @@ mod tests {
             value: 1,
             aggregate: 0,
             filter: None,
+            layout: Default::default(),
             table: Some("Orders".into()),
         })
         .unwrap();

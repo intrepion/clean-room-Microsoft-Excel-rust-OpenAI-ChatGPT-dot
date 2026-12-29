@@ -1699,6 +1699,7 @@ fn pivot_groups_two_axes_filters_and_updates() {
         value: 2,
         aggregate: 0,
         filter: None,
+        layout: Default::default(),
         table: None,
     };
     w.define_pivot(pivot.clone()).unwrap();
@@ -1778,6 +1779,7 @@ fn pivot_validation_limits_and_structural_repairs() {
         value: 1,
         aggregate: 0,
         filter: None,
+        layout: Default::default(),
         table: None,
     };
     for malformed in [
@@ -2421,6 +2423,7 @@ fn named_table_pivot_metadata_limits_and_cross_sheet_repairs() {
         value: 1,
         aggregate: 0,
         filter: None,
+        layout: Default::default(),
         table: None,
     };
     let make_sheets = || vec![(id, "Sheet1".into(), Sheet::default())];
@@ -2565,6 +2568,7 @@ fn bounded_data_tools_and_metadata_conflicts() {
         value: 1,
         aggregate: 0,
         filter: None,
+        layout: Default::default(),
         table: None,
     };
     w.define_pivot(p.clone()).unwrap();
@@ -3128,4 +3132,517 @@ fn modern_array_slices_and_stable_multi_key_sort() {
     w.set(s, a("S3"), "=SORTBY(SEQUENCE(3),SEQUENCE(2))")
         .unwrap();
     assert_eq!(w.value(s, a("S3")), Value::Error(CellError::Value));
+}
+
+#[test]
+fn goal_seek_preview_isolated_accept_atomic_and_scenarios() {
+    use cellweave_core::{AnalysisError, CellRange, GoalSeekRequest, ScenarioEdit, ValidationRule};
+    let mut w = Workbook::default();
+    let i = w.first_sheet();
+    w.rename_sheet(i, "Inputs").unwrap();
+    let f = w.add_sheet("Forecast").unwrap();
+    w.set(i, a("B2"), "7").unwrap();
+    w.set(f, a("B2"), "=Inputs!B2*12").unwrap();
+    let request = GoalSeekRequest {
+        input_sheet: i,
+        input: a("B2"),
+        formula_sheet: f,
+        formula: a("B2"),
+        target: 120.,
+    };
+    let preview = w.goal_seek(request).unwrap();
+    assert!((preview.input_value() - 10.).abs() < 1e-8);
+    assert_eq!(w.input(i, a("B2")), "7");
+    assert_eq!(w.value(f, a("B2")), Value::Number(84.));
+    let scenario = w
+        .scenario_preview(
+            &[ScenarioEdit {
+                sheet: i,
+                address: a("B2"),
+                value: 20.,
+            }],
+            f,
+            a("B2"),
+        )
+        .unwrap();
+    assert_eq!(scenario, Value::Number(240.));
+    assert_eq!(w.input(i, a("B2")), "7");
+    w.accept_goal_seek(preview).unwrap();
+    assert_eq!(w.value(f, a("B2")), Value::Number(120.));
+    w.undo().unwrap();
+    assert_eq!(w.input(i, a("B2")), "7");
+    assert_eq!(w.value(f, a("B2")), Value::Number(84.));
+    w.redo().unwrap();
+    assert_eq!(w.value(f, a("B2")), Value::Number(120.));
+    w.undo().unwrap();
+    let stale = w.goal_seek(request).unwrap();
+    w.set(f, a("B2"), "=Inputs!B2*9").unwrap();
+    assert!(matches!(
+        w.accept_goal_seek(stale),
+        Err(AnalysisError::Stale)
+    ));
+    w.set(f, a("B2"), "=Inputs!B2*Inputs!B2").unwrap();
+    assert!(matches!(
+        w.goal_seek(GoalSeekRequest {
+            target: -1.,
+            ..request
+        }),
+        Err(AnalysisError::NoSolution)
+    ));
+    assert_eq!(w.input(i, a("B2")), "7");
+    w.protect_sheet(i, true).unwrap();
+    assert!(matches!(w.goal_seek(request), Err(AnalysisError::Rejected)));
+    w.protect_sheet(i, false).unwrap();
+    w.set(f, a("B2"), "=Inputs!B2*12").unwrap();
+    w.add_validation(
+        i,
+        ValidationRule::numeric(CellRange::new(a("B2"), a("B2")), 0, 1., 8.).unwrap(),
+    )
+    .unwrap();
+    assert!(w.goal_seek(request).is_err());
+    assert_eq!(w.input(i, a("B2")), "7");
+}
+
+#[test]
+fn multi_axis_pivot_subtotals_are_weighted_and_slicers_filter() {
+    use cellweave_core::{CellRange, PivotLayout, PivotSpec};
+    let mut w = Workbook::default();
+    let s = w.first_sheet();
+    for (r, row) in [
+        ["Region", "Product", "Year", "Month", "Channel", "Sales"],
+        ["East", "A", "2026", "Jan", "Online", "10"],
+        ["East", "A", "2026", "Jan", "Store", "20"],
+        ["East", "B", "2026", "Feb", "Online", "90"],
+        ["West", "A", "2027", "Jan", "Online", "100"],
+    ]
+    .iter()
+    .enumerate()
+    {
+        for (c, v) in row.iter().enumerate() {
+            w.set(s, Address::new(r as u32, c as u32).unwrap(), v)
+                .unwrap();
+        }
+    }
+    let mut spec = PivotSpec {
+        name: "Advanced".into(),
+        sheet: s,
+        range: CellRange::new(a("A1"), a("F5")),
+        row_group: 0,
+        column_group: Some(2),
+        value: 5,
+        aggregate: 2,
+        filter: None,
+        table: None,
+        layout: PivotLayout {
+            additional_rows: vec![1],
+            additional_columns: vec![3],
+            subtotals: true,
+            slicers: vec![],
+        },
+    };
+    w.define_pivot(spec.clone()).unwrap();
+    let data = w.pivot_data("Advanced").unwrap();
+    let east = data
+        .rows
+        .iter()
+        .position(|x| x == "East (subtotal)")
+        .unwrap();
+    let year = data
+        .columns
+        .iter()
+        .position(|x| x == "2026 (subtotal)")
+        .unwrap();
+    assert_eq!(data.row_totals[east], Some(40.));
+    assert_eq!(data.values[east][year], Some(40.));
+    assert_eq!(data.grand_total, Some(55.));
+    assert!(data.row_subtotals[east]);
+    assert!(data.column_subtotals[year]);
+    spec.layout.slicers = vec![(4, vec!["Online".into()]), (2, vec!["2026".into()])];
+    w.define_pivot(spec.clone()).unwrap();
+    let filtered = w.pivot_data("Advanced").unwrap();
+    assert_eq!(filtered.grand_total, Some(50.));
+    assert!(!filtered.rows.iter().any(|r| r.starts_with("West")));
+    w.undo().unwrap();
+    assert_eq!(w.pivot_data("Advanced").unwrap().grand_total, Some(55.));
+    spec.layout.additional_rows = vec![0];
+    assert!(w.define_pivot(spec).is_err());
+}
+
+#[test]
+fn advanced_chart_geometry_is_bounded_and_recalculates() {
+    use cellweave_core::{CellRange, ChartData, ChartSeries, ChartSpec};
+    let mut w = Workbook::default();
+    let s = w.first_sheet();
+    let range = CellRange::new(a("A1"), a("C5"));
+    for (r, row) in [
+        ["Month", "Revenue", "Margin"],
+        ["Jan", "100", "0.1"],
+        ["Feb", "200", "0.2"],
+        ["Mar", "300", "0.3"],
+        ["Apr", "400", "0.4"],
+    ]
+    .iter()
+    .enumerate()
+    {
+        for (c, v) in row.iter().enumerate() {
+            w.set(s, Address::new(r as u32, c as u32).unwrap(), v)
+                .unwrap();
+        }
+    }
+    let combo = ChartSpec::new(range, 8, "Revenue and margin".into()).unwrap();
+    w.edit_chart(s, 0, Some(combo)).unwrap();
+    let data = w.chart_data(s, 0).unwrap();
+    let scales = data.combo_scales().unwrap();
+    assert_eq!(scales.0.unit, 400.);
+    assert_eq!(scales.1.unit, 1.);
+    assert!((scales.1.max - 0.4).abs() < 1e-12);
+    let trend = data.linear_trend(0).unwrap();
+    assert!((trend[0] - 100.).abs() < 1e-9);
+    assert!((trend[1] - 400.).abs() < 1e-9);
+    let histogram = data.histogram().unwrap();
+    assert_eq!(histogram.series[0].values.iter().flatten().sum::<f64>(), 4.);
+    assert_eq!(histogram.labels.len(), 2);
+    w.set(s, a("B5"), "500").unwrap();
+    assert_ne!(w.chart_data(s, 0).unwrap().linear_trend(0), Some(trend));
+    for kind in [9, 10, 11] {
+        assert!(ChartSpec::new(CellRange::new(a("A1"), a("B5")), kind, "Chart".into()).is_some());
+    }
+    assert!(ChartSpec::new(CellRange::new(a("A1"), a("B5")), 8, "Bad".into()).is_none());
+    assert!(ChartSpec::new(range, 12, "Bad".into()).is_none());
+    let empty = ChartData {
+        labels: vec![],
+        x: vec![],
+        series: vec![],
+    };
+    assert!(empty.histogram().is_none());
+    assert!(empty.combo_scales().is_none());
+    assert!(empty.linear_trend(0).is_none());
+    let extreme = ChartData {
+        labels: vec!["a".into(), "b".into()],
+        x: vec![None, None],
+        series: vec![ChartSeries {
+            name: "x".into(),
+            values: vec![Some(-1e308), Some(1e308)],
+        }],
+    };
+    assert_eq!(
+        extreme.histogram().unwrap().series[0]
+            .values
+            .iter()
+            .flatten()
+            .sum::<f64>(),
+        2.
+    );
+}
+
+#[test]
+fn analysis_solver_limits_stale_dependencies_and_validation() {
+    use cellweave_core::{AnalysisError, CellRange, GoalSeekRequest, ScenarioEdit, ValidationRule};
+    let mut w = Workbook::default();
+    let s = w.first_sheet();
+    w.set(s, a("A1"), "2").unwrap();
+    w.set(s, a("B1"), "=A1*A1").unwrap();
+    w.set(s, a("C1"), "3").unwrap();
+    let base = GoalSeekRequest {
+        input_sheet: s,
+        input: a("A1"),
+        formula_sheet: s,
+        formula: a("B1"),
+        target: 5.,
+    };
+    assert!((w.goal_seek(base).unwrap().input_value() - 5_f64.sqrt()).abs() < 1e-8);
+    assert_eq!(
+        w.goal_seek(GoalSeekRequest { target: 4., ..base })
+            .unwrap()
+            .input_value(),
+        2.
+    );
+    assert_eq!(
+        w.goal_seek(GoalSeekRequest { target: 9., ..base })
+            .unwrap()
+            .input_value(),
+        3.
+    );
+    assert!(matches!(
+        w.goal_seek(GoalSeekRequest {
+            target: f64::NAN,
+            ..base
+        }),
+        Err(AnalysisError::Invalid)
+    ));
+    assert!(matches!(
+        w.goal_seek(GoalSeekRequest {
+            formula: a("C1"),
+            ..base
+        }),
+        Err(AnalysisError::Invalid)
+    ));
+    assert!(matches!(
+        w.goal_seek(GoalSeekRequest {
+            input_sheet: 999,
+            ..base
+        }),
+        Err(AnalysisError::Invalid)
+    ));
+    w.set(s, a("D1"), "=SEQUENCE(2)").unwrap();
+    assert!(matches!(
+        w.goal_seek(GoalSeekRequest {
+            input: a("D2"),
+            ..base
+        }),
+        Err(AnalysisError::Rejected)
+    ));
+    w.set(s, a("A2"), "text").unwrap();
+    assert!(matches!(
+        w.goal_seek(GoalSeekRequest {
+            input: a("A2"),
+            ..base
+        }),
+        Err(AnalysisError::Invalid)
+    ));
+    w.set(s, a("B1"), "=1/0").unwrap();
+    assert!(matches!(w.goal_seek(base), Err(AnalysisError::Invalid)));
+    w.set(s, a("B1"), "=A1*C1").unwrap();
+    let edit = ScenarioEdit {
+        sheet: s,
+        address: a("A1"),
+        value: 5.,
+    };
+    assert!(matches!(
+        w.scenario_preview(&[], s, a("B1")),
+        Err(AnalysisError::Invalid)
+    ));
+    assert!(matches!(
+        w.scenario_preview(&[edit; 9], s, a("B1")),
+        Err(AnalysisError::Invalid)
+    ));
+    assert!(matches!(
+        w.scenario_preview(&[edit], s, a("C1")),
+        Err(AnalysisError::Invalid)
+    ));
+    assert!(matches!(
+        w.scenario_preview(
+            &[ScenarioEdit {
+                value: f64::INFINITY,
+                ..edit
+            }],
+            s,
+            a("B1")
+        ),
+        Err(AnalysisError::Invalid)
+    ));
+    assert!(matches!(
+        w.scenario_preview(&[edit, edit], s, a("B1")),
+        Err(AnalysisError::Invalid)
+    ));
+    assert_eq!(
+        w.scenario_preview(
+            &[
+                edit,
+                ScenarioEdit {
+                    address: a("C1"),
+                    value: 4.,
+                    ..edit
+                }
+            ],
+            s,
+            a("B1")
+        )
+        .unwrap(),
+        Value::Number(20.)
+    );
+    let preview = w.goal_seek(base).unwrap();
+    w.set(s, a("C1"), "4").unwrap();
+    assert_eq!(w.accept_goal_seek(preview), Err(AnalysisError::Stale));
+    let preview = w.goal_seek(base).unwrap();
+    w.set(s, a("A1"), "3").unwrap();
+    assert_eq!(w.accept_goal_seek(preview), Err(AnalysisError::Stale));
+    w.add_validation(
+        s,
+        ValidationRule::numeric(CellRange::new(a("A1"), a("A1")), 0, 1., 4.).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        w.scenario_preview(&[edit], s, a("B1")),
+        Err(AnalysisError::Rejected)
+    );
+    w.set(s, a("B1"), "=12").unwrap();
+    assert!(matches!(w.goal_seek(base), Err(AnalysisError::NoSolution)));
+    w.set(s, a("B1"), "=IF(A1<3,0,10)").unwrap();
+    assert!(matches!(w.goal_seek(base), Err(AnalysisError::NoSolution)));
+}
+
+#[test]
+fn chart_analysis_constant_sparse_insufficient_and_nonfinite() {
+    use cellweave_core::{CellRange, ChartData, ChartScale, ChartSeries, ChartSpec};
+    let series = |values: Vec<Option<f64>>| ChartData {
+        labels: vec!["group".into(); values.len()],
+        x: vec![None; values.len()],
+        series: vec![ChartSeries {
+            name: "Series".into(),
+            values,
+        }],
+    };
+    assert!(ChartScale::from_values(std::iter::empty()).is_none());
+    let zero = ChartScale::from_values([0.].into_iter()).unwrap();
+    assert_eq!(zero.at(0.), 0.);
+    assert!(ChartScale::from_values([f64::NAN].into_iter()).is_none());
+    assert!(series(vec![Some(1.)]).linear_trend(0).is_none());
+    assert!(series(vec![Some(1.), None]).linear_trend(0).is_none());
+    assert!(series(vec![None, None]).histogram().is_none());
+    assert!(series(vec![Some(1.); 2049]).histogram().is_none());
+    assert!(series(vec![Some(f64::NAN)]).histogram().is_none());
+    let same = series(vec![Some(4.), Some(4.), None]).histogram().unwrap();
+    assert_eq!(same.series[0].values, vec![Some(2.)]);
+    assert!(ChartSpec::new(CellRange::new(a("A1"), a("C4")), 10, "Invalid".into()).is_none());
+}
+
+#[test]
+fn advanced_pivot_validation_filters_and_slicer_limits() {
+    use cellweave_core::{Axis, CellRange, PivotLayout, PivotSpec, WorkbookEditError};
+    let mut w = Workbook::default();
+    let s = w.first_sheet();
+    for (r, row) in [
+        ["Region", "Product", "Year", "Month", "Channel", "Sales"],
+        ["East / West", "A", "2026", "Jan", "Online", "10"],
+        ["(blank)", "A", "2026", "Jan", "Store", "20"],
+        ["", "B", "2026", "Feb", "Online", "90"],
+        ["East / West", "A", "2027", "Jan", "Online", "100"],
+    ]
+    .iter()
+    .enumerate()
+    {
+        for (c, v) in row.iter().enumerate() {
+            w.set(s, Address::new(r as u32, c as u32).unwrap(), v)
+                .unwrap();
+        }
+    }
+    let mut p = PivotSpec {
+        name: "Analytics".into(),
+        sheet: s,
+        range: CellRange::new(a("A1"), a("F5")),
+        row_group: 0,
+        column_group: Some(2),
+        value: 5,
+        aggregate: 0,
+        filter: None,
+        table: None,
+        layout: PivotLayout {
+            additional_rows: vec![1],
+            additional_columns: vec![3],
+            slicers: vec![(4, vec!["Online".into(), "Store".into()])],
+            subtotals: false,
+        },
+    };
+    w.define_pivot(p.clone()).unwrap();
+    let d = w.pivot_data("Analytics").unwrap();
+    assert_eq!(d.grand_total, Some(220.));
+    assert_eq!(d.rows.len(), 3);
+    assert!(d.rows.iter().any(|r| r.contains("\"(blank)\"")));
+    assert!(d.rows.iter().any(|r| r.contains("\"East / West\"")));
+    p.filter = Some((3, "Jan".into()));
+    w.define_pivot(p.clone()).unwrap();
+    assert_eq!(w.pivot_data("Analytics").unwrap().grand_total, Some(130.));
+    let baseline = p.clone();
+    let layout = p.layout.clone();
+    for invalid in [
+        PivotLayout {
+            additional_rows: vec![1, 2, 3, 4],
+            ..layout.clone()
+        },
+        PivotLayout {
+            additional_columns: vec![0, 1, 3, 4],
+            ..layout.clone()
+        },
+        PivotLayout {
+            slicers: vec![(4, vec!["x".into()]); 9],
+            ..layout.clone()
+        },
+        PivotLayout {
+            additional_rows: vec![10],
+            ..layout.clone()
+        },
+        PivotLayout {
+            additional_columns: vec![2],
+            ..layout.clone()
+        },
+        PivotLayout {
+            slicers: vec![(9, vec!["x".into()])],
+            ..layout.clone()
+        },
+        PivotLayout {
+            slicers: vec![(4, vec![])],
+            ..layout.clone()
+        },
+        PivotLayout {
+            slicers: vec![(4, vec!["x".into(); 17])],
+            ..layout.clone()
+        },
+        PivotLayout {
+            slicers: vec![(4, vec!["x".repeat(129)])],
+            ..layout.clone()
+        },
+        PivotLayout {
+            slicers: vec![(4, vec!["a".into()]), (4, vec!["b".into()])],
+            ..layout.clone()
+        },
+    ] {
+        assert!(
+            w.define_pivot(PivotSpec {
+                layout: invalid,
+                ..baseline.clone()
+            })
+            .is_err()
+        );
+    }
+    assert!(
+        w.define_pivot(PivotSpec {
+            column_group: None,
+            ..baseline.clone()
+        })
+        .is_err()
+    );
+    assert!(w.edit_axis(s, Axis::Column, 1, false).is_err());
+    w.edit_axis(s, Axis::Column, 1, true).unwrap();
+    assert_eq!(
+        w.pivot_spec("Analytics").unwrap().layout.additional_rows,
+        vec![2]
+    );
+    assert_eq!(
+        w.pivot_spec("Analytics").unwrap().layout.additional_columns,
+        vec![4]
+    );
+    assert_eq!(w.pivot_spec("Analytics").unwrap().layout.slicers[0].0, 5);
+    w.undo().unwrap();
+    w.set(s, a("E5"), &"x".repeat(129)).unwrap();
+    assert_eq!(
+        w.pivot_slicer_values(&baseline, 4),
+        Err(WorkbookEditError::Limit)
+    );
+    assert!(w.pivot_slicer_values(&baseline, 99).is_err());
+    // Column groups are bounded before a report can grow without limit.
+    p = baseline;
+    p.filter = None;
+    p.layout.slicers.clear();
+    p.range = CellRange::new(a("A1"), a("F260"));
+    p.layout.additional_rows.clear();
+    p.layout.additional_columns.clear();
+    p.layout.subtotals = true;
+    for r in 1..260 {
+        w.set(s, Address::new(r, 0).unwrap(), &format!("Region {r}"))
+            .unwrap();
+        w.set(s, Address::new(r, 2).unwrap(), "2026").unwrap();
+        w.set(s, Address::new(r, 5).unwrap(), "1").unwrap();
+    }
+    w.define_pivot(p.clone()).unwrap();
+    assert_eq!(w.pivot_data("Analytics"), Err(WorkbookEditError::Limit));
+    assert_eq!(w.pivot_slicer_values(&p, 0), Err(WorkbookEditError::Limit));
+    p.range = CellRange::new(a("A1"), a("F20"));
+    for r in 1..20 {
+        w.set(s, Address::new(r, 0).unwrap(), "Group").unwrap();
+        w.set(s, Address::new(r, 2).unwrap(), &r.to_string())
+            .unwrap();
+    }
+    w.define_pivot(p).unwrap();
+    assert_eq!(w.pivot_data("Analytics"), Err(WorkbookEditError::Limit));
 }

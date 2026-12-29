@@ -845,9 +845,9 @@ pub struct ChartSpec {
 }
 impl ChartSpec {
     pub fn new(range: CellRange, kind: u8, title: String) -> Option<Self> {
-        if kind > 7
-            || (matches!(kind, 6 | 7) && range.last().col() - range.first().col() < 2)
-            || (kind == 5 && range.last().col() - range.first().col() != 1)
+        if kind > 11
+            || (matches!(kind, 6..=8) && range.last().col() - range.first().col() < 2)
+            || (matches!(kind, 5 | 10 | 11) && range.last().col() - range.first().col() != 1)
             || title.len() > 128
             || title.contains('\0')
             || range.first().row() == range.last().row()
@@ -946,6 +946,137 @@ impl ChartData {
             min,
             max,
             segments,
+        })
+    }
+}
+
+/// Scaled domains avoid overflowing with very large finite source values.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ChartScale {
+    pub unit: f64,
+    pub min: f64,
+    pub max: f64,
+}
+impl ChartScale {
+    pub fn from_values(values: impl Iterator<Item = f64> + Clone) -> Option<Self> {
+        let unit = values
+            .clone()
+            .try_fold(1_f64, |main, v| v.is_finite().then(|| main.max(v.abs())))?;
+        let (mut min, mut max) = (0_f64, 0_f64);
+        let mut seen = false;
+        for v in values {
+            min = min.min(v / unit);
+            max = max.max(v / unit);
+            seen = true;
+        }
+        if !seen {
+            return None;
+        }
+        if min == max {
+            max = 1.;
+        }
+        Some(Self { unit, min, max })
+    }
+    pub fn at(self, value: f64) -> f64 {
+        (value / self.unit - self.min) / (self.max - self.min)
+    }
+}
+impl ChartData {
+    pub fn combo_scales(&self) -> Option<(ChartScale, ChartScale)> {
+        if self.series.len() < 2 {
+            return None;
+        }
+        let first = self.series.first()?.values.iter().flatten().copied();
+        let secondary = self.series[1..]
+            .iter()
+            .flat_map(|s| s.values.iter().flatten())
+            .copied();
+        Some((
+            ChartScale::from_values(first)?,
+            ChartScale::from_values(secondary)?,
+        ))
+    }
+    pub fn linear_trend(&self, index: usize) -> Option<[f64; 2]> {
+        let values = &self.series.get(index)?.values;
+        let n = values.len();
+        if !(2..=2048).contains(&n) {
+            return None;
+        }
+        let unit = values
+            .iter()
+            .flatten()
+            .try_fold(1_f64, |m, v| v.is_finite().then(|| m.max(v.abs())))?;
+        let points = values
+            .iter()
+            .enumerate()
+            .filter_map(|(i, v)| v.map(|v| (i as f64 / (n - 1) as f64, v / unit)));
+        let (mut count, mut sx, mut sy) = (0usize, 0., 0.);
+        for (x, y) in points.clone() {
+            count += 1;
+            sx += x;
+            sy += y;
+        }
+        if count < 2 {
+            return None;
+        }
+        let mx = sx / count as f64;
+        let my = sy / count as f64;
+        let (mut cov, mut variance) = (0., 0.);
+        for (x, y) in points {
+            cov += (x - mx) * (y - my);
+            variance += (x - mx) * (x - mx);
+        }
+        if variance == 0. {
+            return None;
+        }
+        let slope = cov / variance;
+        let start = (my - slope * mx) * unit;
+        let end = (my + slope * (1. - mx)) * unit;
+        (start.is_finite() && end.is_finite()).then_some([start, end])
+    }
+    /// Square-root bucket count, capped at 16. Gaps and text are ignored;
+    /// the final bucket includes the maximum. Constant data uses one bucket.
+    pub fn histogram(&self) -> Option<Self> {
+        let source = self.series.first()?;
+        let values = source.values.iter().flatten().copied().collect::<Vec<_>>();
+        if values.is_empty() || values.len() > 2048 || values.iter().any(|x| !x.is_finite()) {
+            return None;
+        }
+        let unit = values.iter().fold(1_f64, |m, v| m.max(v.abs()));
+        let min = values.iter().fold(f64::INFINITY, |m, v| m.min(v / unit));
+        let max = values
+            .iter()
+            .fold(f64::NEG_INFINITY, |m, v| m.max(v / unit));
+        let bins = if min == max {
+            1
+        } else {
+            (values.len() as f64).sqrt().ceil().clamp(1., 16.) as usize
+        };
+        let mut counts = vec![0_f64; bins];
+        for v in values {
+            let i = if bins == 1 {
+                0
+            } else {
+                (((v / unit - min) / (max - min) * bins as f64).floor() as usize).min(bins - 1)
+            };
+            counts[i] += 1.;
+        }
+        let label = |i: usize| {
+            let a = (min + (max - min) * (i as f64 / bins as f64)) * unit;
+            let b = (min + (max - min) * ((i + 1) as f64 / bins as f64)) * unit;
+            if min == max {
+                format!("{a:.5e}")
+            } else {
+                format!("{a:.5e} – {b:.5e}")
+            }
+        };
+        Some(Self {
+            labels: (0..bins).map(label).collect(),
+            x: vec![None; bins],
+            series: vec![ChartSeries {
+                name: "Frequency".into(),
+                values: counts.into_iter().map(Some).collect(),
+            }],
         })
     }
 }

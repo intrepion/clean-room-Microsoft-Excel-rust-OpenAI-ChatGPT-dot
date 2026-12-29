@@ -318,7 +318,7 @@ impl Parser<'_, '_, '_> {
                 select_axis(&source, &indexes, !by_row).map(ArrayValue::into_value)
             }
             "TAKE" | "DROP" => {
-                if !(2..=3).contains(&args.len()) {
+                if !(2..=3).contains(&args.len()) || args[1..].iter().all(|a| a.trim().is_empty()) {
                     return Err(CellError::Parse);
                 }
                 let source = ArrayValue::from_value(self.evaluate_array_arg(args[0])?);

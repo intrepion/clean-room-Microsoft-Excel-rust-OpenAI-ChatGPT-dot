@@ -40,6 +40,13 @@ mutants=[
  ('workbook.rs','protected_batch_bypass','if sheet.protected() {\n            return Err(WorkbookEditError::Protected);\n        }','if false && sheet.protected() {\n            return Err(WorkbookEditError::Protected);\n        }'),
  ('lib.rs','trace_skips_intermediate','trace.record(&start[..start.len() - self.remainder.len()], value);','trace.record("", value);'),
 
+ ('finance.rs','dated_return_basis','(date - first) / 365.','(date - first) / 360.'),
+ ('advanced_formulas.rs','xmatch_reverse','values.len() - 1 - i','i'),
+ ('arrays.rs','take_wrong_end','("TAKE", true) => (n - count_abs, n)','("TAKE", true) => (0, count_abs)'),
+ ('workbook.rs','goal_seek_stale_target','(n-r.target).abs()<=1e-10*r.target.abs().max(1.)','(n-r.target).abs()>=0.'),
+ ('pivot.rs','slicer_inversion','!selected.iter().any(|v| v.eq_ignore_ascii_case(&value))','selected.iter().any(|v| v.eq_ignore_ascii_case(&value))'),
+ ('presentation.rs','histogram_wrong_frequency','counts[i] += 1.;','counts[i] += 2.;'),
+
 ]
 out=root/'target/mutation'
 out.mkdir(parents=True,exist_ok=True)

@@ -5,7 +5,7 @@ const base = import.meta.env.BASE_URL;
 <html lang="en">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="description" content="An original offline-first spreadsheet workspace."><meta name="theme-color" content="#163842"><link rel="manifest" href={`${base.replace(/\/$/,'')}/manifest.webmanifest`}><link rel="apple-touch-icon" href={`${base.replace(/\/$/,'')}/icons/cellweave-192.png`}><title>Cellweave | Spreadsheet</title></head>
 <body data-base={base}>
-<header class="top"><div class="mark" aria-hidden="true">▦</div><div><strong>Cellweave</strong><span class="sub">Workbook workspace · v0.10</span></div><span id="runtime" role="status">Loading calculation engine…</span></header>
+<header class="top"><div class="mark" aria-hidden="true">▦</div><div><strong>Cellweave</strong><span class="sub">Workbook workspace · v0.11</span></div><span id="runtime" role="status">Loading calculation engine…</span></header>
 <main>
 <div class="ribbon-header">
   <div id="ribbon-tabs" class="ribbon-tabs" role="tablist" aria-label="Worksheet ribbon">
@@ -55,7 +55,7 @@ const base = import.meta.env.BASE_URL;
   <label><input id="data-header" type="checkbox" checked disabled> Header row</label>
   <button id="sort-asc" disabled>Sort ↑</button><button id="sort-desc" disabled>Sort ↓</button>
   <label>Filter equals <input id="data-filter" maxlength="16384" placeholder="Value (blank is allowed)" disabled></label><button id="filter-apply" disabled>Filter selection</button><button id="filter-clear" disabled>Clear filter</button><span id="filter-count" aria-live="polite"></span>
-  <button id="trace-precedents" disabled>Trace precedents</button><button id="evaluate-formula" disabled>Evaluate formula</button><button id="trace-dependents" disabled>Trace dependents</button><button id="advanced-data" disabled>Advanced data</button><button id="name-manager" disabled>Name manager</button><button id="table-manager" disabled>Tables</button>
+  <button id="trace-precedents" disabled>Trace precedents</button><button id="evaluate-formula" disabled>Evaluate formula</button><button id="trace-dependents" disabled>Trace dependents</button><button id="what-if" disabled>What-if analysis</button><button id="advanced-data" disabled>Advanced data</button><button id="name-manager" disabled>Name manager</button><button id="table-manager" disabled>Tables</button>
   <button id="freeze-apply" title="Freeze rows above and columns left of active cell" disabled>Freeze panes</button><button id="freeze-clear" disabled>Unfreeze</button>
   <label>Find <input id="data-find" maxlength="16384" disabled></label><button id="find-next" disabled>Find next</button>
   <label>Replace <input id="data-replace" maxlength="16384" disabled></label><label><input type="checkbox" id="find-case" disabled> Match case</label><label><input type="checkbox" id="find-workbook" disabled> All worksheets</label><button id="replace-all" disabled>Replace all</button>
@@ -65,10 +65,20 @@ const base = import.meta.env.BASE_URL;
 <p id="annotation-address"></p><div class="print-form"><label>Cell note <textarea id="note-text" maxlength="1024" rows="4"></textarea></label><label>Hyperlink <input id="link-text" maxlength="1024" placeholder="https://example.org or #A1"></label></div>
 <p>Links are opened only when requested. Use #A1 for a location in this worksheet.</p>
 <button id="annotation-save" type="button">Save note / link</button><button id="annotation-open" type="button">Open saved link</button><p id="annotation-status" role="status"></p><form method="dialog"><button>Close</button></form></dialog>
+<dialog id="what-if-dialog" aria-labelledby="what-if-title"><h2 id="what-if-title">What-if analysis</h2><p>Preview changes to numeric input cells without editing the workbook. Goal Seek searches for one input that reaches the desired formula result.</p>
+<div class="print-form">
+ <label>Formula worksheet <select id="analysis-formula-sheet" aria-label="Formula worksheet"></select></label><label>Formula cell <input id="analysis-formula" maxlength="12"></label>
+ <label>Changing worksheet <select id="analysis-input-sheet" aria-label="Changing worksheet"></select></label><label>Changing cell <input id="analysis-input" maxlength="12" placeholder="B2"></label>
+ <label>Desired result <input id="analysis-target" type="number" step="any"></label>
+</div><div class="print-actions"><button id="goal-preview" type="button">Preview goal</button><button id="goal-accept" type="button" class="primary" disabled>Accept goal</button></div><p id="goal-status" role="status"></p>
+<h3>Scenario comparison</h3><p>Compare up to 32 combinations. A second input is optional; none of the proposed values are saved.</p>
+<div class="print-form"><label>Scenario values <input id="scenario-values" placeholder="5,10,20" maxlength="256"></label>
+<label>Second worksheet <select id="scenario-second-sheet" aria-label="Second worksheet"></select></label><label>Second input (optional) <input id="scenario-second" maxlength="12"></label><label>Second scenario values <input id="scenario-second-values" placeholder="0.1,0.2" maxlength="256"></label></div><div class="print-actions"><button id="scenario-compare" type="button">Compare scenarios</button></div><div id="scenario-results" class="name-list" aria-live="polite"></div>
+<form method="dialog"><button id="analysis-cancel">Cancel analysis</button></form></dialog>
 <dialog id="evaluate-dialog" aria-labelledby="evaluate-title"><h2 id="evaluate-title">Evaluate formula</h2><p id="evaluate-summary" role="status"></p><p>These are calculation steps from the committed formula, in execution order. References show their calculated values; skipped branches do not execute.</p><ol id="evaluate-steps"></ol><form method="dialog"><button>Close</button></form></dialog>
 <dialog id="templates-dialog" aria-labelledby="templates-title"><h2 id="templates-title">Start from a template</h2>
 <p>Choose a reusable blank workbook with formulas and formatting already in place. Each creates a fresh copy; your current workbook is not changed until you confirm.</p>
-<div class="template-grid"><article><h3>Annual cash flow</h3><p>Enter your opening balance, monthly income and expenses. The forecast tracks running cash and shows an area chart.</p><button id="cash-template" type="button">Use cash flow template</button></article><article><h3>Project tracker</h3><p>Track twenty tasks, owners, status, planned and actual hours. A separate progress sheet summarizes the work.</p><button id="project-template" type="button">Use project tracker template</button></article><article><h3>Service performance report</h3><p>Explore fictional service tickets, regional analysis, working days and stacked charts.</p><button id="service-template" type="button">Use service analysis example</button></article></div>
+<div class="template-grid"><article><h3>Annual cash flow</h3><p>Enter your opening balance, monthly income and expenses. The forecast tracks running cash and shows an area chart.</p><button id="cash-template" type="button">Use cash flow template</button></article><article><h3>Project tracker</h3><p>Track twenty tasks, owners, status, planned and actual hours. A separate progress sheet summarizes the work.</p><button id="project-template" type="button">Use project tracker template</button></article><article><h3>Service performance report</h3><p>Explore fictional service tickets, regional analysis, working days and stacked charts.</p><button id="service-template" type="button">Use service analysis example</button></article><article><h3>Juniper Works financial forecast</h3><p>Explore pricing scenarios, IRR and dated cash flows, dual-axis charts and multi-axis sales analysis.</p><button id="forecast-template" type="button">Use financial forecast</button></article></div>
 <form method="dialog"><button>Close</button></form></dialog>
 <dialog id="delimited-dialog" aria-labelledby="delimited-title"><h2 id="delimited-title">Import delimited text</h2>
   <p id="delimited-filename"></p>
@@ -206,7 +216,7 @@ const base = import.meta.env.BASE_URL;
   <div class="chart-heading"><div><h2>Charts</h2><p>Select a table with a header row, first category or X column and numeric series.</p></div><span id="chart-count"></span></div>
   <div class="format-tools chart-tools">
     <label>Chart <select id="chart-selected" disabled><option value="-1">New chart</option></select></label>
-    <label>Chart type <select id="chart-kind" disabled><option value="0">Column</option><option value="1">Bar</option><option value="2">Line</option><option value="3">Pie</option><option value="4">Scatter</option><option value="5">Area</option><option value="6">Stacked Column</option><option value="7">Stacked Bar</option></select></label>
+    <label>Chart type <select id="chart-kind" disabled><option value="0">Column</option><option value="1">Bar</option><option value="2">Line</option><option value="3">Pie</option><option value="4">Scatter</option><option value="5">Area</option><option value="6">Stacked Column</option><option value="7">Stacked Bar</option><option value="8">Combo (secondary axis)</option><option value="9">Linear trendline</option><option value="10">Histogram</option><option value="11">Sparkline</option></select></label>
     <label>Chart title <input id="chart-title" maxlength="128" placeholder="Chart title" disabled></label>
     <label>Source range <input id="chart-range" maxlength="24" placeholder="A1:B5" disabled></label><button id="chart-use-selection" disabled>Use selection</button>
     <button id="chart-add" class="primary" disabled>Add chart</button><button id="chart-update" disabled>Update chart</button><button id="chart-remove" disabled>Remove chart</button>
@@ -214,7 +224,7 @@ const base = import.meta.env.BASE_URL;
   <div id="charts" class="chart-gallery"></div>
 </section>
 <details id="pivot-workspace" class="chart-workspace"><summary><strong>Pivot tables &amp; charts</strong></summary>
-  <p>Summarize a source range by row and optional column groups. Pivots follow a structured table when its full data range is selected. Changes recalculate the live report. XLSX exports simple single-row SUM pivots as editable native pivot tables. Other layouts export values-only report sheets and charts where supported; Workbook JSON retains all live pivot definitions. Row order and percentage display change only this preview; snapshots and exports retain source values.</p>
+  <p>Summarize a source range by multiple row and column groups, subtotals and selectable slicers. Pivots follow a structured table when its full data range is selected. Changes recalculate the live report. XLSX exports simple single-row SUM pivots as editable native pivot tables. Other layouts export values-only report sheets and charts where supported; Workbook JSON retains all live pivot definitions. Row order and percentage display change only this preview; snapshots and exports retain source values.</p>
   <div class="format-tools chart-tools">
     <label>Pivot <select id="pivot-selected"><option value="">New pivot</option></select></label>
     <label>Pivot name <input id="pivot-name" maxlength="128" placeholder="Revenue by region"></label>
@@ -222,6 +232,8 @@ const base = import.meta.env.BASE_URL;
     <label>Pivot source <input id="pivot-range" value="A1:B2" maxlength="24"></label><button id="pivot-use-selection" type="button">Use selection</button>
     <label>Row group column <input id="pivot-row" value="A" maxlength="3"></label>
     <label>Column group (optional) <input id="pivot-col" maxlength="3"></label>
+    <label>Additional row groups <input id="pivot-more-rows" placeholder="B,C" maxlength="16"></label>
+    <label>Additional column groups <input id="pivot-more-cols" placeholder="D,E" maxlength="16"></label><label><input id="pivot-subtotals" type="checkbox"> Subtotals</label>
     <label>Value column <input id="pivot-value" value="B" maxlength="3"></label>
     <label>Aggregate <select id="pivot-aggregate"><option value="0">Sum</option><option value="1">Count</option><option value="2">Average</option><option value="3">Minimum</option><option value="4">Maximum</option></select></label>
     <label>Filter column (optional) <input id="pivot-filter-col" maxlength="3"></label>
@@ -232,6 +244,7 @@ const base = import.meta.env.BASE_URL;
     <label>Pivot chart <select id="pivot-chart-kind"><option value="0">Column</option><option value="1">Bar</option><option value="2">Line</option><option value="3">Pie</option></select></label>
     <button id="pivot-materialize" type="button" title="Insert current values into empty cells beginning at the active cell">Insert values snapshot</button>
   </div>
+  <div id="pivot-slicers" aria-label="Pivot slicers"></div><button id="pivot-add-slicer" type="button">Add slicer</button>
   <p id="pivot-status" role="status"></p>
   <div id="pivot-result" class="name-list"></div>
   <div id="pivot-chart"></div>
@@ -246,23 +259,25 @@ const base = import.meta.env.BASE_URL;
 <script>
 import {readSnapshot,writeSnapshot,type Snapshot} from '../workbook-storage';
 import {enginePath} from "../generated/engine";
-import {chartCard,chartKinds,type ChartSnapshot} from "../chart";
+import {chartCard,chartKinds,sparkline,type ChartSnapshot} from "../chart";
 import budgetExample from "../examples/household-budget.json";
 import salesExample from "../examples/sales-dashboard.json";
 import cashTemplate from "../examples/cash-flow-template.json";
 import projectTemplate from "../examples/project-tracker-template.json";
 import serviceTemplate from "../examples/service-analysis.json";
+import forecastTemplate from "../examples/financial-forecast.json";
 type Engine={
   memory:WebAssembly.Memory;cw_input:(n:number)=>number;cw_set:(r:number,c:number)=>number;cw_get:(r:number,c:number,raw:number)=>number;cw_output_len:()=>number;cw_clear:()=>void;cw_csv_import:()=>number;cw_delimited_preview:(code:number)=>number;cw_delimited_import:(code:number,textOnly:number)=>number;cw_csv_export:()=>number;cw_snapshot:()=>number;
   cw_sheet_count:()=>number;cw_sheet_id:(i:number)=>number;cw_sheet_active:()=>number;cw_sheet_name:(id:number)=>number;cw_sheet_select:(id:number)=>number;cw_sheet_add:()=>number;cw_sheet_rename:()=>number;cw_sheet_delete:()=>number;cw_sheet_move:(i:number)=>number;cw_protected:()=>number;cw_protect:(v:number)=>number;cw_annotation:(r:number,c:number)=>number;cw_annotate:(r:number,c:number)=>number;cw_annotations:()=>number;
   cw_set_many:()=>number;cw_set_many_styled:()=>number;cw_translate:(rows:number,cols:number)=>number;cw_copy_range:(r1:number,c1:number,r2:number,c2:number,r:number,c:number)=>number;
   cw_edit_axis:(axis:number,index:number,insert:number)=>number;
   cw_spill_shapes:()=>number;
-  cw_pivot_define:()=>number;cw_pivots:()=>number;cw_pivot_snapshot:()=>number;cw_pivot_action:(mode:number,r:number,c:number)=>number;
+  cw_pivot_slicer_values:(offset:number)=>number;cw_pivot_define:()=>number;cw_pivots:()=>number;cw_pivot_snapshot:()=>number;cw_pivot_action:(mode:number,r:number,c:number)=>number;
   cw_define_table:(r1:number,c1:number,r2:number,c2:number)=>number;cw_table_edit:(mode:number)=>number;cw_tables:()=>number;cw_table_workflow:(mode:number,key:number,operator:number)=>number;
   cw_define_name:(r1:number,c1:number,r2:number,c2:number,scope:number)=>number;cw_remove_name:(scope:number)=>number;cw_names:()=>number;
   cw_format_ranges:(field:number,value:number)=>number;cw_styles_only:()=>number;cw_value_kind:(r:number,c:number)=>number;
   cw_print_settings:()=>number;cw_print_configure:(mode:number)=>number;cw_print_plan:()=>number;cw_print_effective_scale:()=>number;
+  cw_goal_seek_preview:(is:number,ir:number,ic:number,fs:number,fr:number,fc:number,target:number)=>number;cw_goal_seek_accept:()=>number;cw_goal_seek_cancel:()=>void;cw_scenario_preview:(s:number,r:number,c:number)=>number;
   cw_formula_refs:(r:number,c:number)=>number;cw_formula_steps:(r:number,c:number)=>number;cw_dependents:(r:number,c:number)=>number;
   cw_data_tool:(r1:number,c1:number,r2:number,c2:number,kind:number)=>number;
   cw_sort:(r1:number,c1:number,r2:number,c2:number,key:number,descending:number)=>number;cw_find:(r:number,c:number,caseSensitive:number)=>number;cw_replace:(caseSensitive:number)=>number;cw_find_workbook:(r:number,c:number,caseSensitive:number)=>number;cw_replace_workbook:(caseSensitive:number)=>number;
@@ -557,7 +572,8 @@ function cellContents(td:HTMLTableCellElement,r:number,c:number){
   const child=spillChild(r,c);
   td.toggleAttribute('data-spill-child',Boolean(child));
   const meta=annotations.get(r+':'+c)??0;td.toggleAttribute('data-note',Boolean(meta&1));td.toggleAttribute('data-link',Boolean(meta&2));td.setAttribute('aria-readonly',child||sheetProtected?'true':'false');
-  td.setAttribute('aria-label',label(r,c)+(text?': '+text:'; blank')+(child?' (spill from '+label(child.top,child.left)+')':'')+(meta&1?' · note':'')+(meta&2?' · hyperlink':''));
+  const mini=sparklineTargets.get(r+':'+c);if(mini?.data&&!text&&!child&&!cell(r,c,true)){content.append(sparkline(mini.data,mini.title));td.setAttribute('data-sparkline-cell','');}else td.removeAttribute('data-sparkline-cell');
+  td.setAttribute('aria-label',label(r,c)+(mini?.data&&!text?' · Sparkline '+mini.title:text?': '+text:'; blank')+(child?' (spill from '+label(child.top,child.left)+')':'')+(meta&1?' · note':'')+(meta&2?' · hyperlink':''));
 }
 function updateFormatting(){
   const [flags,font,size,text,bg,align,number]=styleWords(row,col);
@@ -728,6 +744,7 @@ function select(r:number,c:number,focus=false,extend=false,add=false){
   address.value=label(row,col);const range=selectedRange(),ranges=selectedRanges();selection.textContent=range.top===range.bottom&&range.left===range.right?address.value:rangeText(range);if(ranges.length>1){address.value=ranges.map(rangeText).join(', ');selection.textContent=ranges.length+' ranges · '+address.value;}formula.value=cell(row,col,true);const child=spillChild(row,col);formula.readOnly=Boolean(child)||sheetProtected;formula.placeholder=child?'Spill from '+label(child.top,child.left):'Type a value or =SUM(A1:A4)';hideSuggestions();updateFormulaAudit();updateFormatting();updateDataSelection();scheduleSummary();if(chartSelection<0)byId<HTMLInputElement>('chart-range').value=rangeText(range);
 }
 let chartSheet=-1,chartSelection=-1,chartSnapshots:ChartSnapshot[]=[];
+const sparklineTargets=new Map<string,ChartSnapshot>();
 function rangeText(range:Range){return label(range.top,range.left)+':'+label(range.bottom,range.right);}
 function setChartEditor(index:number){
   chartSelection=index;byId<HTMLSelectElement>('chart-selected').value=String(index);
@@ -740,6 +757,7 @@ function renderCharts(){
   const id=engine.cw_sheet_active(),changed=id!==chartSheet;chartSheet=id;
   chartSnapshots=[];
   for(let index=0;index<engine.cw_chart_count();index++){const ptr=engine.cw_chart_snapshot(index);if(ptr)chartSnapshots.push(JSON.parse(decoder.decode(output(ptr))) as ChartSnapshot);}
+  sparklineTargets.clear();for(const chart of chartSnapshots){if(chart.kind===11&&chart.data&&chart.range[3]+1<MAX_COLS)sparklineTargets.set(chart.range[0]+':'+(chart.range[3]+1),chart);}
   const list=byId<HTMLSelectElement>('chart-selected'),newOption=document.createElement('option');newOption.value='-1';newOption.textContent='New chart';
   list.replaceChildren(newOption,...chartSnapshots.map(c=>{const option=document.createElement('option');option.value=String(c.index);option.textContent=c.title||chartKinds[c.kind]+' chart';return option;}));
   if(changed||!chartSnapshots.some(c=>c.index===chartSelection)){if(chartSelection!==-1||changed)setChartEditor(-1);else list.value='-1';}
@@ -754,7 +772,7 @@ function chartSave(update:boolean){
     const [r1,c1]=parseAddress(parts[0].trim()),[r2,c2]=parseAddress(parts[1].trim()),kind=Number(byId<HTMLSelectElement>('chart-kind').value);
     input(byId<HTMLInputElement>('chart-title').value);const index=update?chartSelection:engine.cw_chart_count();
     if(index<0||!engine.cw_chart_edit(index,r1,c1,r2,c2,kind))throw Error('Chart requires a header row, category column and bounded numeric series.');
-    markDirty();chartSelection=index;renderCharts();setChartEditor(index);updateHistory();report(update?'Chart updated.':'Chart added.');
+    markDirty();chartSelection=index;render();setChartEditor(index);updateHistory();report(update?'Chart updated.':'Chart added.');
   }catch(err){report(String(err));}
 }
 function render(force=true){
@@ -789,7 +807,7 @@ function render(force=true){
   grid.tBodies[0].replaceChildren(rows);paintSelection(hadFocus);
 }
 function scheduleRender(){if(!scrollFrame)scrollFrame=requestAnimationFrame(()=>{scrollFrame=0;render(false);});}
-function renderValues(){loadAnnotations();if(engine.cw_filter_active()){render();return;}loadSpills();for(const td of grid.querySelectorAll<HTMLTableCellElement>('td[data-r]')){const r=Number(td.dataset.r),c=Number(td.dataset.c);cellContents(td,r,c);}renderCharts();renderPivots();scheduleSummary();}
+function renderValues(){loadAnnotations();if(engine.cw_filter_active()){render();return;}loadSpills();renderCharts();for(const td of grid.querySelectorAll<HTMLTableCellElement>('td[data-r]')){const r=Number(td.dataset.r),c=Number(td.dataset.c);cellContents(td,r,c);}renderPivots();scheduleSummary();}
 function apply(){try{set(row,col,formula.value);renderValues();select(row,col,true);report('Updated '+label(row,col));}catch(e){report(String(e));}}
 function goto(){
   try{
@@ -1037,10 +1055,33 @@ function updateTableManager(){
     tr.append(actions);return tr;
   }));
 }
-type PivotSpec={name:string;sheet:number;first:string;last:string;row_group:number;column_group:number|null;value:number;aggregate:number;filter:[number,string]|null;table:string|null};
-type PivotData={rows:string[];columns:string[];values:(number|null)[][];row_totals:(number|null)[];column_totals:(number|null)[];grand_total:number|null};
+type PivotLayout={additional_rows:number[];additional_columns:number[];subtotals:boolean;slicers:[number,string[]][]};
+type PivotSpec={name:string;sheet:number;first:string;last:string;row_group:number;column_group:number|null;value:number;aggregate:number;filter:[number,string]|null;table:string|null;layout?:PivotLayout};
+type PivotData={rows:string[];columns:string[];values:(number|null)[][];row_totals:(number|null)[];column_totals:(number|null)[];grand_total:number|null;row_subtotals:boolean[];column_subtotals:boolean[]};
 let pivotSpecs:PivotSpec[]=[],selectedPivot='';
 const pivotInput=(id:string)=>byId<HTMLInputElement>('pivot-'+id);
+let slicerDraft:{column:string;choices:string[];selected:Set<string>}[]=[];
+function readPivotForm(withSlicers=true):PivotSpec{
+ const parts=pivotInput('range').value.trim().split(':');if(parts.length!==2)throw Error('Enter a source range with headers.');
+ const left=Math.min(parseAddress(parts[0])[1],parseAddress(parts[1])[1]);
+ const offset=(value:string)=>{const n=parseAddress(value.trim()+'1')[1]-left;if(n<0)throw Error('Group columns must belong to the source.');return n;};
+ const columns=(text:string)=>text.trim()?text.split(',').map(offset):[];
+ const layout:PivotLayout={additional_rows:columns(pivotInput('more-rows').value),additional_columns:columns(pivotInput('more-cols').value),subtotals:pivotInput('subtotals').checked,slicers:withSlicers?slicerDraft.filter(x=>x.selected.size>0).map(x=>[offset(x.column),[...x.selected].sort()]):[]};
+ return {name:pivotInput('name').value.trim(),sheet:Number(byId<HTMLSelectElement>('pivot-sheet').value),first:parts[0].trim(),last:parts[1].trim(),row_group:offset(pivotInput('row').value),column_group:pivotInput('col').value.trim()?offset(pivotInput('col').value):null,value:offset(pivotInput('value').value),aggregate:Number(byId<HTMLSelectElement>('pivot-aggregate').value),filter:pivotInput('filter-col').value.trim()?[offset(pivotInput('filter-col').value),pivotInput('filter-value').value]:null,table:null,...(layout.additional_rows.length||layout.additional_columns.length||layout.subtotals||layout.slicers.length?{layout}:{})};
+}
+function renderSlicers(){
+ const root=byId('pivot-slicers');root.replaceChildren();
+ for(const [i,s] of slicerDraft.entries()){
+  const box=document.createElement('fieldset');const legend=document.createElement('legend');legend.textContent='Slicer '+(i+1);box.append(legend);
+  const labelEl=document.createElement('label');labelEl.textContent='Column ';const col=document.createElement('input');col.value=s.column;col.maxLength=3;col.setAttribute('aria-label','Slicer '+(i+1)+' column');labelEl.append(col);box.append(labelEl);
+  col.addEventListener('input',()=>{s.column=col.value;s.choices=[];s.selected.clear();});
+  const load=document.createElement('button');load.type='button';load.textContent='Load slicer values';load.addEventListener('click',()=>{try{const p=readPivotForm(false);if(!p.name)p.name='Preview';const [,left]=parseAddress(p.first);const [,c]=parseAddress(s.column.trim()+'1');if(c<left)throw Error('Slicer column outside source.');input(JSON.stringify(p));const ptr=engine.cw_pivot_slicer_values(c-left);if(!ptr)throw Error('Too many slicer values or invalid source.');s.choices=JSON.parse(decoder.decode(output(ptr)));s.selected=new Set([...s.selected].filter(v=>s.choices.includes(v)));renderSlicers();}catch(e){byId('pivot-status').textContent=String(e);}});box.append(load);
+  const remove=document.createElement('button');remove.type='button';remove.textContent='Remove slicer';remove.addEventListener('click',()=>{slicerDraft.splice(i,1);renderSlicers();});box.append(remove);
+  const values=document.createElement('div');values.className='slicer-choices';for(const v of [...new Set([...s.choices,...s.selected])]){const l=document.createElement('label'),cb=document.createElement('input');cb.type='checkbox';cb.checked=s.selected.has(v);cb.setAttribute('aria-label','Slicer '+(i+1)+' '+(v||'(blank)'));cb.addEventListener('change',()=>{if(cb.checked){if(s.selected.size>=16){cb.checked=false;byId('pivot-status').textContent='Choose up to 16 values per slicer.';return;}s.selected.add(v);}else s.selected.delete(v);});l.append(cb,document.createTextNode(v||'(blank)'));values.append(l);}box.append(values);
+  const hint=document.createElement('small');hint.textContent='No checked values means all values. Create / update pivot to apply.';box.append(hint);root.append(box);
+ }
+ byId<HTMLButtonElement>('pivot-add-slicer').disabled=slicerDraft.length>=8;
+}
 function setPivotOptions(){
   const list=byId<HTMLSelectElement>('pivot-selected'),source=byId<HTMLSelectElement>('pivot-sheet');
   const sheet=source.value||String(engine.cw_sheet_active());
@@ -1052,9 +1093,10 @@ function setPivotOptions(){
   list.value=selectedPivot;
 }
 function fillPivot(p:PivotSpec|undefined){
-  if(!p){pivotInput('name').value='';return;}
+  if(!p){pivotInput('name').value='';pivotInput('more-rows').value='';pivotInput('more-cols').value='';pivotInput('subtotals').checked=false;slicerDraft=[];renderSlicers();return;}
   pivotInput('name').value=p.name;byId<HTMLSelectElement>('pivot-sheet').value=String(p.sheet);pivotInput('range').value=p.first+':'+p.last;
   const [,left]=parseAddress(p.first);
+  pivotInput('more-rows').value=(p.layout?.additional_rows??[]).map(i=>column(left+i)).join(',');pivotInput('more-cols').value=(p.layout?.additional_columns??[]).map(i=>column(left+i)).join(',');pivotInput('subtotals').checked=p.layout?.subtotals??false;slicerDraft=(p.layout?.slicers??[]).map(([c,v])=>({column:column(left+c),choices:[...v],selected:new Set(v)}));renderSlicers();
   pivotInput('row').value=column(left+p.row_group);pivotInput('col').value=p.column_group===null?'':column(left+p.column_group);pivotInput('value').value=column(left+p.value);
   byId<HTMLSelectElement>('pivot-aggregate').value=String(p.aggregate);pivotInput('filter-col').value=p.filter?column(left+p.filter[0]):'';pivotInput('filter-value').value=p.filter?.[1]??'';
 }
@@ -1083,21 +1125,20 @@ function renderPivots(){
   const table=document.createElement('table');table.className='chart-data-table';table.setAttribute('aria-label','Pivot summary');
   const header=table.createTHead().insertRow();for(const text of ['Group',...data.columns,'Total']){const th=document.createElement('th');th.scope='col';th.textContent=text;header.append(th);}
   const body=table.createTBody(),format=(n:number|null)=>{const v=convert(n);return v===null?'—':share?v.toFixed(1)+'%':String(Number(v.toPrecision(12)));};
-  for(const i of indices){const tr=body.insertRow();const th=document.createElement('th');th.scope='row';th.textContent=data.rows[i];tr.append(th);for(const v of [...data.values[i],data.row_totals[i]])tr.insertCell().textContent=format(v);}
+  for(const i of indices){const tr=body.insertRow();if(data.row_subtotals?.[i])tr.classList.add('pivot-subtotal');const th=document.createElement('th');th.scope='row';th.textContent=data.rows[i];tr.append(th);for(const v of [...data.values[i],data.row_totals[i]])tr.insertCell().textContent=format(v);}
   const total=table.createTFoot().insertRow();const th=document.createElement('th');th.scope='row';th.textContent='Grand total';total.append(th);for(const v of [...data.column_totals,data.grand_total])total.insertCell().textContent=format(v);
   result.append(table);const kind=Number(byId<HTMLSelectElement>('pivot-chart-kind').value);
-  chart.append(chartCard({index:0,kind,title:selectedPivot,range:[0,0,0,0],data:{labels:indices.map(i=>data.rows[i]),x:data.rows.map(()=>null),series:data.columns.map((name,j)=>({name:share?name+' (%)':name,values:indices.map(i=>convert(data.values[i][j]))}))}},share?'Live pivot · % of grand total':'Live pivot',()=>byId('pivot-chart-kind').focus()));
+  const detail=indices.filter(i=>!data.row_subtotals?.[i]);
+  chart.append(chartCard({index:0,kind,title:selectedPivot,range:[0,0,0,0],data:{labels:detail.map(i=>data.rows[i]),x:detail.map(()=>null),series:data.columns.flatMap((name,j)=>data.column_subtotals?.[j]?[]:[{name:share?name+' (%)':name,values:detail.map(i=>convert(data.values[i][j]))}])}},share?'Live pivot · % of grand total':'Live pivot (detail groups)',()=>byId('pivot-chart-kind').focus()));
   chart.querySelector('button')?.remove();
 }
 function wirePivots(){
+  byId('pivot-add-slicer').addEventListener('click',()=>{if(slicerDraft.length<8){slicerDraft.push({column:'',choices:[],selected:new Set()});renderSlicers();}});
   byId('pivot-workspace').addEventListener('toggle',()=>{renderPivots();fillPivot(pivotSpecs.find(p=>p.name===selectedPivot));});
   byId('pivot-selected').addEventListener('change',()=>{selectedPivot=byId<HTMLSelectElement>('pivot-selected').value;fillPivot(pivotSpecs.find(p=>p.name===selectedPivot));if(selectedPivot)renderPivots();else{byId('pivot-result').replaceChildren();byId('pivot-chart').replaceChildren();}});
   byId('pivot-use-selection').addEventListener('click',()=>{try{const r=singleRange();byId<HTMLSelectElement>('pivot-sheet').value=String(engine.cw_sheet_active());pivotInput('range').value=rangeText(r);pivotInput('row').value=column(r.left);pivotInput('value').value=column(r.right);}catch(err){byId('pivot-status').textContent=String(err);}});
   byId('pivot-save').addEventListener('click',()=>{try{
-    const parts=pivotInput('range').value.trim().split(':');if(parts.length!==2)throw Error('Enter a source range with headers.');
-    const left=Math.min(parseAddress(parts[0])[1],parseAddress(parts[1])[1]);
-    const offset=(value:string)=>parseAddress(value.trim()+'1')[1]-left;
-    const p:PivotSpec={name:pivotInput('name').value.trim(),sheet:Number(byId<HTMLSelectElement>('pivot-sheet').value),first:parts[0].trim(),last:parts[1].trim(),row_group:offset(pivotInput('row').value),column_group:pivotInput('col').value.trim()?offset(pivotInput('col').value):null,value:offset(pivotInput('value').value),aggregate:Number(byId<HTMLSelectElement>('pivot-aggregate').value),filter:pivotInput('filter-col').value.trim()?[offset(pivotInput('filter-col').value),pivotInput('filter-value').value]:null,table:null};
+    const p=readPivotForm();
     input(JSON.stringify(p));if(!engine.cw_pivot_define())throw Error('Invalid pivot name, source or column.');
     selectedPivot=p.name;markDirty();updateHistory();renderPivots();byId('pivot-status').textContent='Saved '+p.name+'.';
   }catch(e){byId('pivot-status').textContent=String(e);}});
@@ -1105,7 +1146,36 @@ function wirePivots(){
   byId('pivot-remove').addEventListener('click',()=>{if(!selectedPivot)return;input(selectedPivot);if(engine.cw_pivot_action(0,0,0)){selectedPivot='';markDirty();updateHistory();renderPivots();fillPivot(pivotSpecs.find(p=>p.name===selectedPivot));byId('pivot-status').textContent='Removed pivot.';}});
   byId('pivot-materialize').addEventListener('click',()=>{if(!selectedPivot)return;input(selectedPivot);if(engine.cw_pivot_action(1,row,col)){dataResult('Inserted pivot values snapshot.');byId('pivot-status').textContent='Inserted snapshot.';}else byId('pivot-status').textContent='Choose an empty destination rectangle.';});
 }
+function wireAnalysis(){
+ const dialog=byId<HTMLDialogElement>('what-if-dialog'),accept=byId<HTMLButtonElement>('goal-accept'),status=byId('goal-status');
+ const field=(id:string)=>byId<HTMLInputElement>(id).value.trim();
+ const sheet=(id:string)=>Number(byId<HTMLSelectElement>(id).value);
+ const reset=()=>{engine.cw_goal_seek_cancel();accept.disabled=true;status.textContent='';};
+ byId('what-if').addEventListener('click',()=>{
+  for(const id of ['analysis-formula-sheet','analysis-input-sheet','scenario-second-sheet']){const el=byId<HTMLSelectElement>(id);el.replaceChildren(...sheetNames().map(s=>new Option(s.name,String(s.id))));el.value=String(engine.cw_sheet_active());}
+  byId<HTMLInputElement>('analysis-formula').value=label(row,col);reset();byId('scenario-results').replaceChildren();dialog.showModal();
+ });
+ dialog.addEventListener('close',reset);
+ for(const id of ['analysis-formula-sheet','analysis-formula','analysis-input-sheet','analysis-input','analysis-target'])byId(id).addEventListener('input',reset);
+ byId('goal-preview').addEventListener('click',()=>{reset();try{
+   const [ir,ic]=parseAddress(field('analysis-input')),[fr,fc]=parseAddress(field('analysis-formula'));const raw=field('analysis-target'),goal=Number(raw);if(!raw||!Number.isFinite(goal))throw Error('Enter a finite desired result.');
+   const ptr=engine.cw_goal_seek_preview(sheet('analysis-input-sheet'),ir,ic,sheet('analysis-formula-sheet'),fr,fc,goal);
+   if(!ptr)throw Error('No solution found within the work limit, or the input is invalid, protected or rejected by validation.');
+   const bytes=output(ptr),view=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength);
+   status.textContent='Proposed input: '+view.getFloat64(0,true)+' · Result: '+view.getFloat64(8,true)+' · Workbook unchanged until accepted.';accept.disabled=false;
+ }catch(e){status.textContent=String(e);}});
+ accept.addEventListener('click',()=>{if(!engine.cw_goal_seek_accept()){status.textContent='Preview no longer valid. Try again.';accept.disabled=true;return;}markDirty();updateHistory();dialog.close();render();select(row,col);report('Goal accepted as one undoable edit.');});
+ byId('scenario-compare').addEventListener('click',()=>{const destination=byId('scenario-results');destination.replaceChildren();try{
+  const parseValues=(raw:string)=>{const parts=raw.split(',').map(x=>x.trim());if(parts.some(x=>!x||!Number.isFinite(Number(x))))throw Error('Enter comma-separated finite numbers.');return parts.map(Number);};
+  const [ir,ic]=parseAddress(field('analysis-input')),[fr,fc]=parseAddress(field('analysis-formula'));const first=parseValues(field('scenario-values')),secondAddress=field('scenario-second'),second=secondAddress?parseValues(field('scenario-second-values')):[null];
+  if(first.length*second.length>32)throw Error('Use no more than 32 combinations.');const [sr,sc]=secondAddress?parseAddress(secondAddress):[0,0];
+  const table=document.createElement('table'),head=document.createElement('tr');for(const t of [field('analysis-input'),...(secondAddress?[secondAddress]:[]),'Formula result']){const th=document.createElement('th');th.textContent=t;head.append(th);}table.append(head);
+  for(const a of first)for(const b of second){const bytes=new Uint8Array(b===null?20:40),view=new DataView(bytes.buffer);const put=(offset:number,s:number,r:number,c:number,v:number)=>{view.setUint32(offset,s,true);view.setUint32(offset+4,r,true);view.setUint32(offset+8,c,true);view.setFloat64(offset+12,v,true);};put(0,sheet('analysis-input-sheet'),ir,ic,a);if(b!==null)put(20,sheet('scenario-second-sheet'),sr,sc,b);inputBytes(bytes);const ptr=engine.cw_scenario_preview(sheet('analysis-formula-sheet'),fr,fc);const values=[String(a),...(b===null?[]:[String(b)]),ptr?decoder.decode(output(ptr)):'Rejected'];const tr=document.createElement('tr');for(const v of values){const td=document.createElement('td');td.textContent=v;tr.append(td);}table.append(tr);}
+  destination.append(table);
+ }catch(e){destination.textContent=String(e);}});
+}
 function wire(){
+  wireAnalysis();
   wirePivots();
   for(const [id,mode] of [['sort-asc',0],['sort-desc',1],['filter',2],['unfilter',3]] as const)byId('table-'+id).addEventListener('click',()=>{
     try{input(activeTable+'\0'+byId<HTMLInputElement>('table-query').value);if(!engine.cw_table_workflow(mode,Number(byId<HTMLSelectElement>('table-key').value),Number(byId<HTMLSelectElement>('table-op').value)))throw Error('Table operation refused. Check the key, filter value, active filter or worksheet limits.');markDirty();render();updateHistory();byId('table-data-status').textContent=mode<=1?'Table sorted.':mode===2?'Table filter applied.':'Table filter cleared.';}catch(err){byId('table-data-status').textContent=String(err);}
@@ -1143,7 +1213,7 @@ function wire(){
   byId('chart-selected').addEventListener('change',()=>setChartEditor(Number(byId<HTMLSelectElement>('chart-selected').value)));
   byId('chart-use-selection').addEventListener('click',()=>{try{byId<HTMLInputElement>('chart-range').value=rangeText(singleRange());}catch(err){report(String(err));}});
   byId('chart-add').addEventListener('click',()=>chartSave(false));byId('chart-update').addEventListener('click',()=>chartSave(true));
-  byId('chart-remove').addEventListener('click',()=>{if(chartSelection>=0&&engine.cw_chart_remove(chartSelection)){markDirty();setChartEditor(-1);renderCharts();updateHistory();report('Chart removed.');}});
+  byId('chart-remove').addEventListener('click',()=>{if(chartSelection>=0&&engine.cw_chart_remove(chartSelection)){markDirty();setChartEditor(-1);render();updateHistory();report('Chart removed.');}});
 
   byId('page-setup').addEventListener('click',showPrintSettings);
   printInput('fit').addEventListener('change',()=>{printInput('scale').disabled=printInput('fit').checked;});
@@ -1273,7 +1343,7 @@ function wire(){
   byId('sample').addEventListener('click',sample);
   const templatesDialog=byId<HTMLDialogElement>('templates-dialog');
   byId('templates').addEventListener('click',()=>templatesDialog.showModal());
-  for(const [id,template] of [['cash-template',cashTemplate],['project-template',projectTemplate],['service-template',serviceTemplate]] as const)byId(id).addEventListener('click',()=>{
+  for(const [id,template] of [['cash-template',cashTemplate],['project-template',projectTemplate],['service-template',serviceTemplate],['forecast-template',forecastTemplate]] as const)byId(id).addEventListener('click',()=>{
     if(!replaceAllowed())return;try{restore(JSON.stringify(template));templatesDialog.close();markDirty();render();select(0,0);updateSheetTools();report(template.title+' template loaded.');}catch(err){report(String(err));}
   });
   for(const [id,example] of [['budget-example',budgetExample],['sales-example',salesExample]] as const)byId(id).addEventListener('click',()=>{if(!replaceAllowed())return;try{restore(JSON.stringify(example));markDirty();render();select(0,0);updateSheetTools();report(example.title+' loaded.');}catch(err){report(String(err));}});
@@ -1394,7 +1464,7 @@ async function start(){
 void start();
 </script>
 <style is:global>
-#paste-dialog,#print-dialog,#evaluate-dialog,#annotation-dialog{max-width:min(660px,calc(100% - 24px));max-height:90vh;overflow:auto;border:1px solid #9ab6a7;border-radius:8px;padding:20px;color:#213a37}#print-dialog::backdrop,#evaluate-dialog::backdrop,#annotation-dialog::backdrop{background:#183d3588}.print-form{display:grid;grid-template-columns:repeat(auto-fit,minmax(165px,1fr));gap:10px;align-items:end}.print-form label{display:flex;flex-direction:column;gap:4px;font-size:13px}.print-form input,.print-form select{min-height:36px;min-width:0;border:1px solid #b6ccc2;border-radius:4px;padding:6px}.print-form label:has(input[type=checkbox]){flex-direction:row;align-items:center}.print-actions{display:flex;gap:8px;align-items:center;margin:12px 0}.print-actions form{margin:0}
+#paste-dialog,#print-dialog,#evaluate-dialog,#annotation-dialog,#what-if-dialog{max-width:min(660px,calc(100% - 24px));max-height:90vh;overflow:auto;border:1px solid #9ab6a7;border-radius:8px;padding:20px;color:#213a37}#print-dialog::backdrop,#evaluate-dialog::backdrop,#annotation-dialog::backdrop,#what-if-dialog::backdrop{background:#183d3588}.sparkline-card svg[data-sparkline]{min-height:0;height:52px;width:min(100%,260px)}#grid svg[data-sparkline]{height:18px;width:100%;display:block}.slicer-choices{display:flex;flex-wrap:wrap;gap:6px 10px;margin:8px 0}.slicer-choices label{border:1px solid #b6ccc2;border-radius:4px;padding:4px 8px}.pivot-subtotal{font-weight:700;background:#e7f2eb}#pivot-slicers fieldset{margin:8px 0;border:1px solid #b6ccc2;border-radius:4px}.print-form{display:grid;grid-template-columns:repeat(auto-fit,minmax(165px,1fr));gap:10px;align-items:end}.print-form label{display:flex;flex-direction:column;gap:4px;font-size:13px}.print-form input,.print-form select{min-height:36px;min-width:0;border:1px solid #b6ccc2;border-radius:4px;padding:6px}.print-form label:has(input[type=checkbox]){flex-direction:row;align-items:center}.print-actions{display:flex;gap:8px;align-items:center;margin:12px 0}.print-actions form{margin:0}
 #evaluate-steps{max-height:50vh;overflow:auto;overflow-wrap:anywhere}#print-document{position:fixed;inset:0;z-index:50;padding:16px;background:#dce6e1;overflow:auto}#print-document[hidden]{display:none}.print-screen{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:12px}.print-screen h2{margin:0;font-size:20px}.print-paper{position:relative;box-sizing:border-box;overflow:hidden;background:white;box-shadow:0 2px 8px #46635255;margin:12px auto;color:#10251d;print-color-adjust:exact;-webkit-print-color-adjust:exact}.print-label{position:absolute;display:flex;align-items:center;gap:8px;font-size:10pt;line-height:1.1;white-space:nowrap;color:#10251d}.print-label-text{flex:1;min-width:0;text-align:center;text-overflow:ellipsis;overflow:hidden}.print-page-number{flex:none}.print-table{border-collapse:collapse;table-layout:fixed}.print-table td{box-sizing:border-box;border:1px solid transparent;padding:3px 7px;overflow:hidden;vertical-align:middle;white-space:nowrap}.print-table.print-gridlines td{border-color:#bcc7c1}.print-table .cell-value{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.print-table [data-wrap] .cell-value{white-space:pre-wrap;overflow-wrap:anywhere}
 @media print{body[data-printing]{background:white!important;margin:0!important;padding:0!important;overflow:visible!important}body[data-printing]>:not(#print-document){display:none!important}body[data-printing] #print-document{position:static!important;display:block!important;background:white!important;margin:0!important;padding:0!important;overflow:visible!important}body[data-printing] .print-screen{display:none!important}body[data-printing] .print-paper{margin:0!important;box-shadow:none!important;break-after:page;break-inside:avoid}body[data-printing] .print-paper:last-child{break-after:auto}}
 

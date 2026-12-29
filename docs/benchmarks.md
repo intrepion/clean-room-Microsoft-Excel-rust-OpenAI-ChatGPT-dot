@@ -162,3 +162,7 @@ edits; expected digest `3a774e9d3a774e9d`. Local Omarchy M1 Pro ARM64 release
 samples: 28,177 / 28,249 / 28,207 µs for all 32 edits and summaries (not browser
 or GPU timings). CI prints three samples serially, without instrumentation.
 This is an observed measurement, not a universal timing guarantee.
+
+## v0.11 advanced analysis (development milestone)
+
+Run `cargo run --locked --release -p cellweave-core --example analysis_bench` on an idle machine. It checks 100 deterministic Goal Seek previews without mutating the original input, and 20 two-axis, two-level pivot reports over 1,200 source rows, with subtotals and a channel slicer. All three M1 Pro/Omarchy uninstrumented samples on December 29, 2026 gave solved input sum 5050.00000, pivot digest 769600 and shape 24 × 10. Median 21.457 ms for 100 previews and 34.861 ms for 20 pivot reports. Existing deterministic calculation/recalculation/selection digests remained unchanged (median 4.247 ms per 10,000 evaluations, 5.774 vs 101.203 ms for warm vs cold affected-root recalculation, 28.516 ms for 32 edits and selection summaries). These are local observations, not universal performance guarantees. No new production dependencies.

@@ -11,7 +11,7 @@ references, sparse RGB font/fill styles, generic sans/serif/monospace fonts,
 font size/weight/italic/underline, thin four-sided borders, horizontal alignment,
 wrap, general/two-decimal/currency/percent/1900-system date display, column
 widths, merges, frozen rows/columns, numeric conditional fills, one exact-value
-multi-column exact and numeric-comparison filter per worksheet range, explicit inline validation lists and eight chart types (including single-series area and stacked column/bar)
+multi-column exact and numeric-comparison filter per worksheet range, explicit inline validation lists and standard chart types (including single-series area, stacked column/bar, bounded combo with secondary axis and linear trendlines)
 based on contiguous same-sheet tables. Stacked charts require two or more series; percentage stacking and unsupported bar grouping are rejected. Exported chart series contain standard
 cell formulas and calculated caches, with original palette and automatic placement.
 Known newer formula function identifiers (XLOOKUP, CONCAT, LET, FILTER, SORT, UNIQUE, SEQUENCE) are normalized at
@@ -139,3 +139,5 @@ external relationships, passworded/hashed worksheet protection, unsupported
 link locations and unsupported note forms are rejected. Workbook JSON v6
 preserves annotations and protection; XLSX note authors and visual styling
 are not preserved. See [v0.10](v10-milestone.md).
+
+For v0.11 advanced pivot reports, histograms and sparklines, see the [milestone-specific interchange boundaries](v11-milestone.md). JSON v7 preserves their live definitions; XLSX uses explicitly labeled snapshots or standard line charts for features lacking an exact native mapping.

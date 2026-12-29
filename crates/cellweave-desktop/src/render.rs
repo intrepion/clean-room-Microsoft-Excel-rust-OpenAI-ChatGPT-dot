@@ -651,6 +651,39 @@ impl Draw<'_> {
         let palette = [
             0x236751, 0x3977b8, 0xca7537, 0x8b62a5, 0x9c493d, 0x4c9896, 0x8c832d, 0x626e88,
         ];
+        if kind == 11 {
+            self.chart_plot(
+                Rect::new(
+                    area.x + area.w * 0.18,
+                    area.y + area.h * 0.3,
+                    area.w * 0.64,
+                    area.h * 0.36,
+                ),
+                2,
+                data,
+            );
+            return;
+        }
+        if kind == 10 {
+            if let Some(bins) = data.histogram() {
+                let plot = Rect::new(area.x, area.y, area.w, area.h - 22.);
+                self.chart_plot(plot, 0, &bins);
+                let step = area.w / bins.labels.len() as f32;
+                for (i, label) in bins.labels.iter().enumerate() {
+                    self.text(
+                        label,
+                        area.x + i as f32 * step,
+                        area.y + area.h - 13.,
+                        9.,
+                        step - 2.,
+                        0x43665b,
+                    );
+                }
+            } else {
+                self.centered("No numeric observations", area, 15., 0x43665b);
+            }
+            return;
+        }
         let n = data.labels.len();
         if n == 0 {
             return;
@@ -711,6 +744,83 @@ impl Draw<'_> {
             }
             return;
         }
+        if kind == 8 {
+            let Some((primary, secondary)) = data.combo_scales() else {
+                self.centered("Combo requires two numeric axes", area, 15., 0x43665b);
+                return;
+            };
+            let step = area.w / n as f32;
+            let x = |i: usize| area.x + (i as f32 + 0.5) * step;
+            for (i, series) in data.series.iter().enumerate() {
+                let scale = if i == 0 { primary } else { secondary };
+                let y = |v: f64| area.y + area.h * (1. - scale.at(v) as f32);
+                let ink = palette[i % palette.len()];
+                let mut previous = None;
+                for (j, v) in series.values.iter().enumerate() {
+                    let Some(v) = v else {
+                        previous = None;
+                        continue;
+                    };
+                    let py = y(*v);
+                    if i == 0 {
+                        let base = y(0.);
+                        self.rect(
+                            x(j) - step * 0.3,
+                            py.min(base),
+                            step * 0.6,
+                            (py - base).abs().max(1.),
+                            ink,
+                        );
+                    } else {
+                        let pt = [x(j), py];
+                        if let Some(last) = previous {
+                            self.segment(last, pt, ink);
+                        }
+                        self.rect(pt[0] - 2., pt[1] - 2., 4., 4., ink);
+                        previous = Some(pt);
+                    }
+                }
+            }
+            for fraction in [0., 0.5, 1.] {
+                let yy = area.y + area.h * (1. - fraction as f32);
+                let left = (primary.min + (primary.max - primary.min) * fraction) * primary.unit;
+                let right =
+                    (secondary.min + (secondary.max - secondary.min) * fraction) * secondary.unit;
+                self.text(
+                    &format!("{left:.3}"),
+                    area.x,
+                    yy.clamp(area.y, area.y + area.h - 12.),
+                    10.,
+                    area.w / 4.,
+                    palette[0],
+                );
+                self.text(
+                    &format!("{right:.3}"),
+                    area.x + area.w * 0.82,
+                    yy.clamp(area.y, area.y + area.h - 12.),
+                    10.,
+                    area.w * 0.18,
+                    palette[1],
+                );
+            }
+            self.text(
+                "Primary: columns",
+                area.x,
+                area.y + area.h + 8.,
+                12.,
+                area.w / 2.,
+                palette[0],
+            );
+            self.text(
+                "Secondary: lines",
+                area.x + area.w / 2.,
+                area.y + area.h + 8.,
+                12.,
+                area.w / 2.,
+                palette[1],
+            );
+            return;
+        }
         let stack = if matches!(kind, 6 | 7) {
             let Some(stack) = data.stacked() else {
                 self.centered("Stacked data unavailable", area, 15., 0x43665b);
@@ -726,13 +836,26 @@ impl Draw<'_> {
         } else {
             None
         };
+        let trends: Vec<_> = if kind == 9 {
+            (0..data.series.len())
+                .filter_map(|i| data.linear_trend(i))
+                .collect()
+        } else {
+            Vec::new()
+        };
         let scale = data
             .series
             .iter()
             .flat_map(|s| s.values.iter().flatten())
+            .chain(trends.iter().flatten())
             .fold(1f64, |m, &v| m.max(v.abs()));
         let (mut lo, mut hi) = (0f64, 0f64);
-        for &v in data.series.iter().flat_map(|s| s.values.iter().flatten()) {
+        for &v in data
+            .series
+            .iter()
+            .flat_map(|s| s.values.iter().flatten())
+            .chain(trends.iter().flatten())
+        {
             lo = lo.min(v / scale);
             hi = hi.max(v / scale);
         }
@@ -844,13 +967,30 @@ impl Draw<'_> {
                                     self.polygon([last, [pt[0], base], [last[0], base]], fill);
                                 }
                             }
-                            if matches!(kind, 2 | 5) {
+                            if matches!(kind, 2 | 5 | 9 | 11) {
                                 self.segment(last, pt, ink);
                             }
                         }
                         self.rect(pt[0] - 2., pt[1] - 2., 4., 4., ink);
                         previous = Some(pt);
                     }
+                }
+            }
+            if kind == 9
+                && let Some([a, b]) = data.linear_trend(i)
+            {
+                for j in (0..12).step_by(2) {
+                    let f = j as f32 / 12.;
+                    let g = (j + 1) as f32 / 12.;
+                    let p = [
+                        category_x(0) + (category_x(n - 1) - category_x(0)) * f,
+                        yy(a) * (1. - f) + yy(b) * f,
+                    ];
+                    let q = [
+                        category_x(0) + (category_x(n - 1) - category_x(0)) * g,
+                        yy(a) * (1. - g) + yy(b) * g,
+                    ];
+                    self.segment(p, q, ink);
                 }
             }
             if i < 6 {

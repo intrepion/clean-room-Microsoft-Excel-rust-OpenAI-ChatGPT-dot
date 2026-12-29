@@ -8,6 +8,7 @@ struct State {
     active: SheetId,
     input: Vec<u8>,
     output: Vec<u8>,
+    goal_preview: Option<cellweave_core::GoalSeekPreview>,
 }
 impl Default for State {
     fn default() -> Self {
@@ -18,6 +19,7 @@ impl Default for State {
             active,
             input: Vec::new(),
             output: Vec::new(),
+            goal_preview: None,
         }
     }
 }
@@ -72,6 +74,7 @@ pub extern "C" fn cw_output_len() -> usize {
 #[unsafe(no_mangle)]
 pub extern "C" fn cw_clear() {
     STATE.with_borrow_mut(|s| {
+        s.goal_preview = None;
         s.book = Workbook::default();
         s.active = s.book.first_sheet();
     });
@@ -276,6 +279,7 @@ pub extern "C" fn cw_book_import() -> u32 {
             return 0;
         };
         s.active = book.first_sheet();
+        s.goal_preview = None;
         s.book = book;
         1
     })
@@ -1378,7 +1382,7 @@ mod chart_snapshot_abi {
         assert_eq!(cw_chart_edit(2, 0, 0, 1, 1, 0), 0);
         assert_eq!(cw_chart_edit(0, 0, 0, u32::MAX, 1, 0), 0);
         assert_eq!(cw_chart_edit(0, 0, 0, 1, 1, 256), 0);
-        assert_eq!(cw_chart_edit(0, 0, 0, 1, 1, 9), 0);
+        assert_eq!(cw_chart_edit(0, 0, 0, 1, 1, 12), 0);
         cw_input(1);
         STATE.with_borrow_mut(|s| s.input[0] = 0xff);
         assert_eq!(cw_chart_edit(0, 0, 0, 1, 1, 0), 0);
@@ -1396,6 +1400,7 @@ pub extern "C" fn cw_xlsx_import() -> u32 {
         match cellweave_xlsx::decode_xlsx(&s.input) {
             Ok(book) => {
                 s.active = book.first_sheet();
+                s.goal_preview = None;
                 s.book = book;
                 1
             }
@@ -3006,5 +3011,177 @@ mod annotation_abi {
         assert_eq!(cw_annotate(u32::MAX, 0), 0);
         input(b"\xff");
         assert_eq!(cw_annotate(0, 0), 0);
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn cw_goal_seek_preview(
+    input_sheet: u32,
+    input_row: u32,
+    input_col: u32,
+    formula_sheet: u32,
+    formula_row: u32,
+    formula_col: u32,
+    target: f64,
+) -> *const u8 {
+    STATE.with_borrow_mut(|s| {
+        s.goal_preview = None;
+        s.output.clear();
+        let (Some(input), Some(formula)) = (
+            Address::new(input_row, input_col),
+            Address::new(formula_row, formula_col),
+        ) else {
+            return std::ptr::null();
+        };
+        let Ok(preview) = s.book.goal_seek(cellweave_core::GoalSeekRequest {
+            input_sheet,
+            input,
+            formula_sheet,
+            formula,
+            target,
+        }) else {
+            return std::ptr::null();
+        };
+        s.output
+            .extend_from_slice(&preview.input_value().to_le_bytes());
+        s.output.extend_from_slice(&preview.result().to_le_bytes());
+        s.goal_preview = Some(preview);
+        s.output.as_ptr()
+    })
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn cw_goal_seek_accept() -> u32 {
+    STATE.with_borrow_mut(|s| {
+        let Some(preview) = s.goal_preview.take() else {
+            return 0;
+        };
+        u32::from(s.book.accept_goal_seek(preview).is_ok())
+    })
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn cw_goal_seek_cancel() {
+    STATE.with_borrow_mut(|s| s.goal_preview = None);
+}
+/// Each 20-byte record is sheet ID, row, column, and IEEE-754 value.
+#[unsafe(no_mangle)]
+pub extern "C" fn cw_scenario_preview(sheet: u32, row: u32, col: u32) -> *const u8 {
+    STATE.with_borrow_mut(|s| {
+        s.output.clear();
+        let Some(formula) = Address::new(row, col) else {
+            return std::ptr::null();
+        };
+        if s.input.is_empty() || s.input.len() > 160 || !s.input.len().is_multiple_of(20) {
+            return std::ptr::null();
+        }
+        let mut edits = Vec::new();
+        for record in s.input.as_chunks::<20>().0 {
+            let u = |start| u32::from_le_bytes(record[start..start + 4].try_into().unwrap());
+            let Some(address) = Address::new(u(4), u(8)) else {
+                return std::ptr::null();
+            };
+            edits.push(cellweave_core::ScenarioEdit {
+                sheet: u(0),
+                address,
+                value: f64::from_le_bytes(record[12..20].try_into().unwrap()),
+            });
+        }
+        let Ok(result) = s.book.scenario_preview(&edits, sheet, formula) else {
+            return std::ptr::null();
+        };
+        s.output.extend_from_slice(result.to_string().as_bytes());
+        s.output.as_ptr()
+    })
+}
+#[cfg(test)]
+mod analysis_abi {
+    use super::*;
+    #[test]
+    fn goal_preview_and_scenario_do_not_mutate_until_accept() {
+        cw_clear();
+        STATE.with_borrow_mut(|s| {
+            s.book.set(1, Address::new(0, 0).unwrap(), "7").unwrap();
+            s.book
+                .set(1, Address::new(0, 1).unwrap(), "=A1*12")
+                .unwrap();
+        });
+        assert!(!cw_goal_seek_preview(1, 0, 0, 1, 0, 1, 120.).is_null());
+        STATE.with_borrow(|s| assert_eq!(s.book.input(1, Address::new(0, 0).unwrap()), "7"));
+        cw_goal_seek_cancel();
+        assert_eq!(cw_goal_seek_accept(), 0);
+        assert!(cw_goal_seek_preview(1, u32::MAX, 0, 1, 0, 1, 120.).is_null());
+        assert!(!cw_goal_seek_preview(1, 0, 0, 1, 0, 1, 120.).is_null());
+        assert_eq!(cw_goal_seek_accept(), 1);
+        assert_eq!(cw_undo(), 1);
+        STATE.with_borrow_mut(|s| {
+            s.input.clear();
+            for n in [1u32, 0, 0] {
+                s.input.extend_from_slice(&n.to_le_bytes());
+            }
+            s.input.extend_from_slice(&20f64.to_le_bytes());
+        });
+        assert!(!cw_scenario_preview(1, 0, 1).is_null());
+        STATE.with_borrow(|s| {
+            assert_eq!(s.output, b"240");
+            assert_eq!(s.book.input(1, Address::new(0, 0).unwrap()), "7");
+        });
+        assert!(cw_scenario_preview(1, u32::MAX, 0).is_null());
+        STATE.with_borrow_mut(|s| s.input.clear());
+        assert!(cw_scenario_preview(1, 0, 1).is_null());
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn cw_pivot_slicer_values(offset: u32) -> *const u8 {
+    STATE.with_borrow_mut(|s| {
+        s.output.clear();
+        let Ok(json) = std::str::from_utf8(&s.input) else {
+            return std::ptr::null();
+        };
+        let Ok(values) = cellweave_workbook::pivot_slicer_list(&s.book, json, offset) else {
+            return std::ptr::null();
+        };
+        s.output = values.into_bytes();
+        s.output.as_ptr()
+    })
+}
+
+#[cfg(test)]
+mod analysis_wire_edges {
+    use super::*;
+    #[test]
+    fn rejects_invalid_wire_and_lists_source_values() {
+        cw_clear();
+        assert!(cw_goal_seek_preview(1, 0, 0, 1, 0, 1, 100.).is_null());
+        STATE.with_borrow_mut(|s| {
+            for (r, c, v) in [
+                (0, 0, "Group"),
+                (0, 1, "Amount"),
+                (1, 0, "East"),
+                (1, 1, "10"),
+                (2, 0, "West"),
+                (2, 1, "20"),
+            ] {
+                s.book.set(1, Address::new(r, c).unwrap(), v).unwrap();
+            }
+        });
+        STATE.with_borrow_mut(|s| s.input = vec![0; 180]);
+        assert!(cw_scenario_preview(1, 0, 1).is_null());
+        STATE.with_borrow_mut(|s| s.input = vec![0; 19]);
+        assert!(cw_scenario_preview(1, 0, 1).is_null());
+        STATE.with_borrow_mut(|s| {
+            s.input = vec![0; 20];
+            s.input[4..8].copy_from_slice(&u32::MAX.to_le_bytes());
+        });
+        assert!(cw_scenario_preview(1, 0, 1).is_null());
+        STATE.with_borrow_mut(|s| s.input = vec![0; 20]);
+        assert!(cw_scenario_preview(1, 0, 1).is_null());
+        STATE.with_borrow_mut(|s| s.input = vec![0xff]);
+        assert!(cw_pivot_slicer_values(0).is_null());
+        STATE.with_borrow_mut(|s| s.input = b"{}".to_vec());
+        assert!(cw_pivot_slicer_values(0).is_null());
+        STATE.with_borrow_mut(|s|s.input=br#"{"name":"Report","sheet":1,"first":"A1","last":"B3","row_group":0,"column_group":null,"value":1,"aggregate":0,"filter":null,"table":null}"#.to_vec());
+        assert!(!cw_pivot_slicer_values(0).is_null());
+        STATE.with_borrow(|s| assert_eq!(s.output, br#"["East","West"]"#));
+        assert!(cw_pivot_slicer_values(2).is_null());
     }
 }

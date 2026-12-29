@@ -220,6 +220,7 @@ impl BookData {
                 .iter()
                 .map(|p| {
                     128 + p.name.len()
+                        + p.layout.weight()
                         + p.filter.as_ref().map_or(0, |(_, s)| s.len())
                         + p.table.as_ref().map_or(0, |s| s.len())
                 })
@@ -2263,6 +2264,24 @@ impl Workbook {
                 let Some(value) = col(old.value) else {
                     return Err(WorkbookEditError::PartialReference);
                 };
+                pivot.layout.additional_rows = old
+                    .layout
+                    .additional_rows
+                    .into_iter()
+                    .map(|c| col(c).ok_or(WorkbookEditError::PartialReference))
+                    .collect::<Result<Vec<_>, _>>()?;
+                pivot.layout.additional_columns = old
+                    .layout
+                    .additional_columns
+                    .into_iter()
+                    .map(|c| col(c).ok_or(WorkbookEditError::PartialReference))
+                    .collect::<Result<Vec<_>, _>>()?;
+                pivot.layout.slicers = old
+                    .layout
+                    .slicers
+                    .into_iter()
+                    .map(|(c, v)| Ok((col(c).ok_or(WorkbookEditError::PartialReference)?, v)))
+                    .collect::<Result<Vec<_>, WorkbookEditError>>()?;
                 pivot.row_group = row_group;
                 pivot.value = value;
                 pivot.column_group = match old.column_group {
@@ -3275,3 +3294,240 @@ impl std::fmt::Display for WorkbookEditError {
     }
 }
 impl std::error::Error for WorkbookEditError {}
+
+/// Analysis never mutates the source workbook until an explicit accept action.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AnalysisError {
+    Invalid,
+    Rejected,
+    NoSolution,
+    Stale,
+}
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GoalSeekRequest {
+    pub input_sheet: SheetId,
+    pub input: Address,
+    pub formula_sheet: SheetId,
+    pub formula: Address,
+    pub target: f64,
+}
+#[derive(Debug, Clone)]
+pub struct GoalSeekPreview {
+    request: GoalSeekRequest,
+    original: String,
+    formula: String,
+    value: f64,
+    result: f64,
+}
+impl GoalSeekPreview {
+    pub fn input_value(&self) -> f64 {
+        self.value
+    }
+    pub fn result(&self) -> f64 {
+        self.result
+    }
+}
+#[derive(Debug, Clone, Copy)]
+pub struct ScenarioEdit {
+    pub sheet: SheetId,
+    pub address: Address,
+    pub value: f64,
+}
+impl Workbook {
+    fn validate_analysis_input(
+        &self,
+        sheet: SheetId,
+        address: Address,
+    ) -> Result<f64, AnalysisError> {
+        let s = self.sheet(sheet).ok_or(AnalysisError::Invalid)?;
+        if s.protected() || self.spill_owner(sheet, address).is_some() {
+            return Err(AnalysisError::Rejected);
+        }
+        let raw = s.input(address);
+        raw.parse::<f64>()
+            .ok()
+            .filter(|n| n.is_finite())
+            .ok_or(AnalysisError::Invalid)
+    }
+    pub fn scenario_preview(
+        &self,
+        edits: &[ScenarioEdit],
+        formula_sheet: SheetId,
+        formula: Address,
+    ) -> Result<Value, AnalysisError> {
+        if edits.is_empty()
+            || edits.len() > 8
+            || !self.input(formula_sheet, formula).starts_with('=')
+        {
+            return Err(AnalysisError::Invalid);
+        }
+        let mut seen = BTreeSet::new();
+        let mut staged = Self::with_data(self.data.clone());
+        for edit in edits {
+            self.validate_analysis_input(edit.sheet, edit.address)?;
+            if !edit.value.is_finite() || !seen.insert((edit.sheet, edit.address)) {
+                return Err(AnalysisError::Invalid);
+            }
+            staged
+                .set(edit.sheet, edit.address, &edit.value.to_string())
+                .map_err(|_| AnalysisError::Rejected)?;
+        }
+        Ok(staged.value(formula_sheet, formula))
+    }
+    pub fn goal_seek(&self, request: GoalSeekRequest) -> Result<GoalSeekPreview, AnalysisError> {
+        let initial = self.validate_analysis_input(request.input_sheet, request.input)?;
+        let formula = self.input(request.formula_sheet, request.formula);
+        if !request.target.is_finite() || !formula.starts_with('=') {
+            return Err(AnalysisError::Invalid);
+        }
+        let mut staged = Self::with_data(self.data.clone());
+        let mut evaluate = |x: f64| -> Option<f64> {
+            if !x.is_finite() {
+                return None;
+            }
+            staged
+                .set(request.input_sheet, request.input, &x.to_string())
+                .ok()?;
+            match staged.value(request.formula_sheet, request.formula) {
+                Value::Number(n) if n.is_finite() => Some(n),
+                _ => None,
+            }
+        };
+        let target = request.target;
+        let tolerance = 1e-10 * target.abs().max(1.);
+        let finish = |value, result| GoalSeekPreview {
+            request,
+            original: self.input(request.input_sheet, request.input).into(),
+            formula: formula.into(),
+            value,
+            result,
+        };
+        let initial_result = evaluate(initial).ok_or(AnalysisError::Invalid)?;
+        if (initial_result - target).abs() <= tolerance {
+            return Ok(finish(initial, initial_result));
+        }
+        let f0 = initial_result - target;
+        // Secant estimates accelerate well-behaved formulas; a bounded search
+        // in both directions establishes a bracket for nonlinear functions.
+        let mut points = vec![(initial, f0)];
+        let mut step = (initial.abs() * 0.01).max(1.);
+        for _ in 0..26 {
+            for sign in [1., -1.] {
+                let x = initial + sign * step;
+                let Some(result) = evaluate(x) else {
+                    continue;
+                };
+                let f = result - target;
+                if f.abs() <= tolerance {
+                    return Ok(finish(x, result));
+                }
+                if let Some(&(other, other_f)) = points
+                    .iter()
+                    .rev()
+                    .find(|(_, other_f)| other_f.signum() != f.signum())
+                {
+                    let (mut a, mut fa, mut b, mut fb) = (other, other_f, x, f);
+                    for _ in 0..48 {
+                        let midpoint = a / 2. + b / 2.;
+                        let estimate = b - fb * (b - a) / (fb - fa);
+                        let lo = a.min(b);
+                        let hi = a.max(b);
+                        let next = if estimate > lo
+                            && estimate < hi
+                            && (estimate - a).abs() > 1e-15
+                            && (estimate - b).abs() > 1e-15
+                        {
+                            estimate
+                        } else {
+                            midpoint
+                        };
+                        let Some(actual) = evaluate(next) else {
+                            break;
+                        };
+                        let residual = actual - target;
+                        if residual.abs() <= tolerance {
+                            return Ok(finish(next, actual));
+                        }
+                        if residual.signum() == fa.signum() {
+                            a = next;
+                            fa = residual;
+                        } else {
+                            b = next;
+                            fb = residual;
+                        }
+                    }
+                    return Err(AnalysisError::NoSolution);
+                }
+                // Try the estimated zero even when the first samples are
+                // on one side: this makes linear goals exactly reproducible.
+                let estimate = x - f * (x - initial) / (f - f0);
+                if estimate.is_finite()
+                    && let Some(actual) = evaluate(estimate)
+                    && (actual - target).abs() <= tolerance
+                {
+                    return Ok(finish(estimate, actual));
+                }
+                points.push((x, f));
+            }
+            step *= 2.;
+        }
+        Err(AnalysisError::NoSolution)
+    }
+    pub fn accept_goal_seek(&mut self, preview: GoalSeekPreview) -> Result<(), AnalysisError> {
+        let r = preview.request;
+        if self.input(r.input_sheet, r.input) != preview.original
+            || self.input(r.formula_sheet, r.formula) != preview.formula
+        {
+            return Err(AnalysisError::Stale);
+        }
+        let value = self.scenario_preview(
+            &[ScenarioEdit {
+                sheet: r.input_sheet,
+                address: r.input,
+                value: preview.value,
+            }],
+            r.formula_sheet,
+            r.formula,
+        )?;
+        if !matches!(value,Value::Number(n) if (n-r.target).abs()<=1e-10*r.target.abs().max(1.)) {
+            return Err(AnalysisError::Stale);
+        }
+        self.set(r.input_sheet, r.input, &preview.value.to_string())
+            .map_err(|_| AnalysisError::Rejected)
+    }
+}
+
+impl Workbook {
+    /// Bounded set for interactive slicer choices, computed from source values
+    /// independently of the current filter so selections can be restored.
+    pub fn pivot_slicer_values(
+        &self,
+        spec: &super::PivotSpec,
+        offset: u32,
+    ) -> Result<Vec<String>, WorkbookEditError> {
+        let spec = spec.resolved(&self.data)?;
+        if offset > spec.range.last().col() - spec.range.first().col() {
+            return Err(WorkbookEditError::PartialReference);
+        }
+        let mut eval = self.audit_evaluation(MAX_WORK);
+        let mut values = BTreeSet::new();
+        for row in spec.range.first().row() + 1..=spec.range.last().row() {
+            let value = eval
+                .cell(CellRef {
+                    sheet: spec.sheet,
+                    address: Address::new(row, spec.range.first().col() + offset).unwrap(),
+                })
+                .map_err(|_| WorkbookEditError::Limit)?
+                .to_string();
+            if value.len() > 128 {
+                return Err(WorkbookEditError::Limit);
+            }
+            values.insert(value);
+            if values.len() > 256 {
+                return Err(WorkbookEditError::Limit);
+            }
+            eval.cache.clear();
+        }
+        Ok(values.into_iter().collect())
+    }
+}

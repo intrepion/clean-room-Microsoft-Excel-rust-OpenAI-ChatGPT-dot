@@ -12,7 +12,7 @@ mod presentation;
 mod printing;
 mod professional_formulas;
 mod text_search;
-pub use pivot::{MAX_PIVOT_COLUMNS, MAX_PIVOT_ROWS, MAX_PIVOTS, PivotData, PivotSpec};
+pub use pivot::{MAX_PIVOT_COLUMNS, MAX_PIVOT_ROWS, MAX_PIVOTS, PivotData, PivotLayout, PivotSpec};
 pub use printing::{MAX_PRINT_BREAKS, MAX_PRINT_CELLS, MAX_PRINT_PAGES, PrintPlan, PrintSettings};
 mod references;
 mod rich_conditions;
@@ -21,15 +21,16 @@ pub use rich_conditions::{MAX_DUPLICATE_CELLS, MAX_RICH_CONDITIONS, RichConditio
 pub use selection::{MAX_SUMMARY_CELLS, SelectionSummary};
 mod workbook;
 pub use presentation::{
-    CellAnnotation, CellStyle, ChartData, ChartSeries, ChartSpec, ConditionalRule,
+    CellAnnotation, CellStyle, ChartData, ChartScale, ChartSeries, ChartSpec, ConditionalRule,
     DEFAULT_BACKGROUND, DEFAULT_COLUMN_WIDTH, FilterRule, MAX_COLUMN_WIDTH, MAX_PRESENTATION_ITEMS,
     MIN_COLUMN_WIDTH, StackedChart, ValidationRule,
 };
 pub use references::{Axis, CellRange, FormulaReference, translate_formula};
 use workbook::BookData;
 pub use workbook::{
-    MAX_BOOK_CELLS, MAX_BOOK_INPUT, MAX_NAMES, MAX_SHEETS, MAX_TABLES, NamedRange, SheetId,
-    TableSpec, Workbook, WorkbookEditError,
+    AnalysisError, GoalSeekPreview, GoalSeekRequest, MAX_BOOK_CELLS, MAX_BOOK_INPUT, MAX_NAMES,
+    MAX_SHEETS, MAX_TABLES, NamedRange, ScenarioEdit, SheetId, TableSpec, Workbook,
+    WorkbookEditError,
 };
 
 pub const ROWS: u32 = 1_048_576;
@@ -265,6 +266,13 @@ impl Sheet {
     }
     pub fn charts(&self) -> impl Iterator<Item = &ChartSpec> {
         self.presentation.charts.iter()
+    }
+    pub fn remove_chart(&mut self, index: usize) -> Result<(), CellError> {
+        if index >= self.presentation.charts.len() {
+            return Err(CellError::Value);
+        }
+        self.presentation.charts.remove(index);
+        Ok(())
     }
     pub fn add_chart(&mut self, chart: ChartSpec) -> Result<(), CellError> {
         if self.presentation.charts.len() >= 32 || self.presentation.len() >= MAX_PRESENTATION_ITEMS
@@ -1077,6 +1085,9 @@ impl<'a> Parser<'a, '_, '_> {
     // Split function arguments without evaluating them. Quotes and nested
     // parentheses are honored, so IF only visits dependencies in its chosen arm.
     fn arguments(&mut self) -> Result<Vec<&'a str>, CellError> {
+        self.arguments_with_omissions(false)
+    }
+    fn arguments_with_omissions(&mut self, allow_empty: bool) -> Result<Vec<&'a str>, CellError> {
         let source = self.remainder;
         self.ctx.charge(source.len())?;
         let mut depth = 0_usize;
@@ -1120,7 +1131,7 @@ impl<'a> Parser<'a, '_, '_> {
                 ')' if depth == 0 => {
                     let last = source[start..i].trim();
                     if !last.is_empty() || !args.is_empty() {
-                        if last.is_empty() || args.len() >= 256 {
+                        if (!allow_empty && last.is_empty()) || args.len() >= 256 {
                             return Err(CellError::Parse);
                         }
                         args.push(last);
@@ -1131,7 +1142,7 @@ impl<'a> Parser<'a, '_, '_> {
                 ')' => depth -= 1,
                 ',' if depth == 0 => {
                     let arg = source[start..i].trim();
-                    if arg.is_empty() || args.len() >= 256 {
+                    if (!allow_empty && arg.is_empty()) || args.len() >= 256 {
                         return Err(CellError::Parse);
                     }
                     args.push(arg);
@@ -1188,7 +1199,8 @@ impl<'a> Parser<'a, '_, '_> {
             name.as_str(),
             "FILTER" | "SORT" | "UNIQUE" | "SEQUENCE" | "TAKE" | "DROP" | "SORTBY"
         ) {
-            let args = self.arguments()?;
+            let args =
+                self.arguments_with_omissions(matches!(name.as_str(), "TAKE" | "DROP" | "SORTBY"))?;
             return self.array_function(&name, &args);
         }
         if name == "IF" {

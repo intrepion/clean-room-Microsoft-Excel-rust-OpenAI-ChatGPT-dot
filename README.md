@@ -18,13 +18,15 @@ An original, clean-room spreadsheet application inspired by the general capabili
 - Bounded standard XLSX interchange for supported cells, formulas, worksheets, styles and charts; [exact compatibility limits](docs/xlsx.md). Native desktop uses the same XLSX codec, with range editing, internal clipboard, variable row/column geometry, frozen/filter views, worksheet commands and all eight raw-wgpu chart previews. The web UI is still the leading client (system clipboard, UI controls, full font styling and autocomplete).
 - Original UI, no spreadsheet UI framework and no third-party calculation library.
 
+v0.11 introduces advanced lookup and financial formulas, what-if analysis, multi-axis pivots with slicers and subtotals, combo charts, trendlines, histograms and sparklines, and the Juniper Works forecast. See [the v0.11 milestone](docs/v11-milestone.md) for format compatibility and analysis limits.
+
 v0.10 adds transactional IndexedDB saving and recovery drafts, bounded professional number formats, workbook-wide find/replace, precedent navigation and real formula evaluation traces, cell notes, explicit hyperlinks and accidental-edit worksheet protection. See [the v0.10 milestone](docs/v10-milestone.md) for XLSX and storage boundaries. Workbook v6 preserves notes and protection.
 
 v0.9 adds accessible formula completion, selection statistics, keyboard fill/navigation and large sparse workbook regressions, while preserving existing saved formats. See [v0.9 milestone notes](docs/v09-milestone.md).
 
 v0.8 adds conditional averages/extrema, decisions, percentile/quartile/correlation and working-day arithmetic, as well as an original service analysis workbook with stacked charts. The analysis sample and supported XLSX mappings are documented in [v0.8](docs/v08-milestone.md).
 
-The browser and desktop open legacy v1 and v2 workbooks; v3 preserves sparse presentation metadata; v4 preserves named ranges, tables and pivot definitions; v5 adds sparse worksheet layout, numeric validation and richer conditional formatting. Legacy iOS/Android candidate clients remain single-sheet and reject newer formats rather than silently discard sheets. Macros and collaboration are not implemented. v0.10 is a development milestone; public downloadable releases remain at v0.2.0 until v1.0. See [desktop](crates/cellweave-desktop/README.md), [iOS/iPadOS](ios/README.md) and [Android](android/README.md) build instructions.
+The browser and desktop open legacy v1 and v2 workbooks; v3 preserves sparse presentation metadata; v4 preserves named ranges, tables and pivot definitions; v5 adds sparse worksheet layout, numeric validation and richer conditional formatting. Legacy iOS/Android candidate clients remain single-sheet and reject newer formats rather than silently discard sheets. Macros and collaboration are not implemented. v0.11 is a development milestone; public downloadable releases remain at v0.2.0 until v1.0. See [desktop](crates/cellweave-desktop/README.md), [iOS/iPadOS](ios/README.md) and [Android](android/README.md) build instructions.
 
 [Native release candidate and signing plan](docs/releases.md) · [GitHub Releases](https://github.com/intrepion/clean-room-Microsoft-Excel-rust-OpenAI-ChatGPT-dot/releases)
 

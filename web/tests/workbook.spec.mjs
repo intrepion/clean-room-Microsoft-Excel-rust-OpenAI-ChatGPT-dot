@@ -773,7 +773,7 @@ test('table manager header picker sorts records and filters appended rows withou
 });
 
 test('Harborlight planner offline example links cash, validated assumptions and inventory',async({page,context})=>{
- await ready(page);await expect(page.locator('.sub')).toContainText('v0.10');await ribbon(page,'File');await page.getByRole('button',{name:'Operations planner'}).click();
+ await ready(page);await expect(page.locator('.sub')).toContainText('v0.11');await ribbon(page,'File');await page.getByRole('button',{name:'Operations planner'}).click();
  await expect(cell(page,3,1)).toHaveText('$173100.00');await expect(cell(page,7,1)).toHaveText('$7523.00');await expect(cell(page,8,1)).toHaveText('18');
  const payment=await cell(page,6,1).textContent();await page.getByRole('button',{name:'Assumptions',exact:true}).click();await edit(page,2,1,'1');await expect(page.locator('#result')).toContainText('rejected by validation');await edit(page,2,1,'0.08');
  await page.getByRole('button',{name:'Overview',exact:true}).click();await expect(cell(page,6,1)).not.toHaveText(payment);
@@ -942,4 +942,40 @@ test('cell notes and safe links follow copy and persist with sheet protection in
  await cell(page,0,2).click();await ribbon(page,'Edit');await page.getByRole('button',{name:'Note / link'}).click();await expect(page.getByLabel('Cell note',{exact:true})).toHaveValue('A real note');
  await expect(page.getByRole('button',{name:'Save note / link'})).toBeDisabled();await page.getByRole('button',{name:'Close',exact:true}).click();
  await page.getByRole('button',{name:'Unprotect sheet'}).click();await edit(page,0,2,'Edited');await expect(cell(page,0,2)).toHaveText('Edited');
+});
+
+test('goal seek previews across worksheets, cancels without a draft, accepts one undo and compares scenarios',async({page,context})=>{
+ await ready(page);await edit(page,1,1,'7');await page.getByLabel('Worksheet name').fill('Forecast');await page.getByRole('button',{name:'Add sheet'}).click();await edit(page,1,1,'=Sheet1!B2*12');await expect(cell(page,1,1)).toHaveText('84');
+ await page.getByRole('button',{name:'Save locally'}).click();await expect(page.locator('#result')).toContainText('saved locally');
+ await ribbon(page,'Data');await page.getByRole('button',{name:'What-if analysis'}).click();await page.getByLabel('Changing worksheet',{exact:true}).selectOption({label:'Sheet1'});await page.getByLabel('Changing cell',{exact:true}).fill('B2');await page.getByLabel('Desired result',{exact:true}).fill('120');
+ await page.getByRole('button',{name:'Preview goal'}).click();await expect(page.locator('#goal-status')).toContainText('10');await expect(page.locator('#goal-status')).toContainText('120');
+ await page.getByRole('button',{name:'Cancel analysis'}).click();await expect(cell(page,1,1)).toHaveText('84');
+ await page.waitForTimeout(700);
+ const draft=await page.evaluate(()=>new Promise((resolve,reject)=>{const req=indexedDB.open('cellweave-workbooks',1);req.onerror=reject;req.onsuccess=()=>{const db=req.result;const tx=db.transaction('workbooks','readonly');const get=tx.objectStore('workbooks').get(document.body.dataset.base.replace(/\/?$/,'/'));get.onsuccess=()=>resolve(get.result.draft??null);tx.oncomplete=()=>db.close();};}));expect(draft).toBeNull();
+ await page.getByRole('button',{name:'What-if analysis'}).click();await page.getByLabel('Changing worksheet',{exact:true}).selectOption({label:'Sheet1'});await page.getByLabel('Changing cell',{exact:true}).fill('B2');await page.getByLabel('Scenario values',{exact:true}).fill('5,10,20');await page.getByRole('button',{name:'Compare scenarios'}).click();await expect(page.locator('#scenario-results')).toContainText('240');await expect(page.locator('#scenario-results')).toContainText('60');
+ await page.getByLabel('Desired result',{exact:true}).fill('120');await page.getByRole('button',{name:'Preview goal'}).click();await page.getByRole('button',{name:'Accept goal'}).click();await expect(cell(page,1,1)).toHaveText('120');
+ await page.getByRole('button',{name:'Undo',exact:true}).click();await expect(cell(page,1,1)).toHaveText('84');await page.getByRole('button',{name:'Redo',exact:true}).click();await expect(cell(page,1,1)).toHaveText('120');
+ await page.getByRole('button',{name:'Save locally'}).click();await expect(page.locator('#result')).toContainText('saved locally');await expect(page.locator('#runtime')).toHaveText('Offline ready',{timeout:20000});await context.setOffline(true);await page.reload();await page.getByRole('button',{name:'Forecast',exact:true}).click();await expect(cell(page,1,1)).toHaveText('120');
+});
+
+test('multi-axis pivot weighted subtotals and selectable slicers survive local save',async({page})=>{
+ await ready(page);
+ const rows=[['Region','Product','Year','Month','Channel','Sales'],['East','A','2026','Jan','Online','10'],['East','A','2026','Jan','Store','20'],['East','B','2026','Feb','Online','90'],['West','A','2027','Jan','Online','100']];
+ for(const [r,row] of rows.entries())for(const [c,v] of row.entries())await edit(page,r,c,v);
+ await page.getByLabel('Go to cell').fill('A1:F5');await page.getByRole('button',{name:'Go',exact:true}).click();await page.locator('#pivot-workspace summary').click();await page.locator('#pivot-use-selection').click();
+ await page.getByLabel('Pivot name').fill('Analysis');await page.getByLabel('Column group (optional)').fill('C');await page.getByLabel('Additional row groups').fill('B');await page.getByLabel('Additional column groups').fill('D');await page.getByLabel('Subtotals',{exact:true}).check();await page.locator('#pivot-aggregate').selectOption('2');await page.locator('#pivot-save').click();await expect(page.locator('#pivot-result tfoot')).toContainText('55');await expect(page.locator('#pivot-result tbody .pivot-subtotal').first()).toContainText('40');
+ await page.getByRole('button',{name:'Add slicer'}).click();await page.getByLabel('Slicer 1 column').fill('E');await page.getByRole('button',{name:'Load slicer values'}).click();await page.getByLabel('Slicer 1 Online').check();await page.getByRole('button',{name:'Add slicer'}).click();await page.getByLabel('Slicer 2 column').fill('C');await page.getByRole('button',{name:'Load slicer values'}).nth(1).click();await page.getByLabel('Slicer 2 2026').check();await page.locator('#pivot-save').click();await expect(page.locator('#pivot-result tfoot')).toContainText('50');await expect(page.locator('#pivot-result tbody')).not.toContainText('West');
+ await page.getByRole('button',{name:'Save locally'}).click();await expect(page.locator('#result')).toContainText('saved locally');await page.reload();await ready(page);await page.locator('#pivot-workspace summary').click();await expect(page.locator('#pivot-result tfoot')).toContainText('50');await expect(page.getByLabel('Slicer 1 Online')).toBeChecked();await expect(page.getByLabel('Slicer 2 2026')).toBeChecked();const snap=await savedSnapshot(page);expect(snap.version).toBe(7);
+});
+
+test('advanced chart visuals include combo secondary axes trendline histogram and inline sparkline',async({page})=>{
+ await ready(page);for(const [r,row] of [['Month','Revenue','Margin'],['Jan','100','0.1'],['Feb','200','0.2'],['Mar','300','0.3'],['Apr','400','0.4']].entries())for(const [c,v] of row.entries())await edit(page,r,c,v);
+ for(const [kind,range,name] of [['8','A1:C5','Combo'],['9','A1:B5','Trend'],['10','A1:B5','Histogram'],['11','A1:B5','Sparkline']]){await page.locator('#chart-selected').selectOption('-1');await page.locator('#chart-range').fill(range);await page.locator('#chart-kind').selectOption(kind);await page.locator('#chart-title').fill(name);await page.locator('#chart-add').click();}
+ await expect(page.locator('.chart-card[data-kind="8"] [data-secondary-line]')).toBeVisible();await expect(page.locator('.chart-card[data-kind="9"] [data-trendline]')).toBeVisible();await expect(page.locator('.chart-card[data-kind="10"] rect[data-value]')).toHaveCount(2);
+ // Sparkline target C1 is occupied; it must not hide the existing header.
+ await expect(cell(page,0,2)).toHaveText('Margin');await page.locator('#chart-selected').selectOption('3');await page.locator('#chart-range').fill('D1:E5');await edit(page,0,3,'Period');await edit(page,0,4,'Trend');for(const [r,v] of [[1,'3'],[2,'5'],[3,'4'],[4,'8']])await edit(page,r,4,v);await page.locator('#chart-range').fill('D1:E5');await page.locator('#chart-update').click();await expect(cell(page,0,5).locator('[data-sparkline]')).toBeVisible();await page.getByRole('button',{name:'Save locally'}).click();await expect(page.locator('#result')).toContainText('saved locally');await page.reload();await ready(page);await expect(cell(page,0,5).locator('[data-sparkline]')).toBeVisible();
+});
+
+test('Juniper Works financial forecast illustrates the new analysis features',async({page})=>{
+ await ready(page);await ribbon(page,'File');await page.getByRole('button',{name:'Templates',exact:true}).click();await page.getByRole('button',{name:'Use financial forecast'}).click();await expect(page.getByRole('button',{name:'Forecast',exact:true})).toBeVisible();await page.getByRole('button',{name:'Forecast',exact:true}).click();await expect(cell(page,1,1)).toHaveText('118600');await expect(page.locator('.chart-card[data-kind="8"] [data-secondary-line]')).toBeVisible();await expect(page.locator('.chart-card[data-kind="9"] [data-trendline]')).toBeVisible();await page.getByLabel('Go to cell').fill('L6');await page.getByRole('button',{name:'Go',exact:true}).click();await expect(cell(page,5,11).locator('[data-sparkline]')).toBeVisible();await page.getByRole('button',{name:'Returns',exact:true}).click();await expect(cell(page,7,1)).toContainText('0.124176');await expect(cell(page,8,1)).toContainText('17.798469');await page.getByRole('button',{name:'Sales detail',exact:true}).click();await page.locator('#pivot-workspace summary').click();await expect(page.locator('#pivot-result tfoot')).toContainText('98600');
 });

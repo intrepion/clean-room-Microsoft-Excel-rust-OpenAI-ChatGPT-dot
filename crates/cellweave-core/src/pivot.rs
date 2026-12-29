@@ -9,6 +9,27 @@ pub const MAX_PIVOTS: usize = 32;
 pub const MAX_PIVOT_ROWS: usize = 256;
 pub const MAX_PIVOT_COLUMNS: usize = 16;
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PivotLayout {
+    pub additional_rows: Vec<u32>,
+    pub additional_columns: Vec<u32>,
+    pub subtotals: bool,
+    /// Each slicer accepts any selected value; different slicers combine with AND.
+    pub slicers: Vec<(u32, Vec<String>)>,
+}
+impl PivotLayout {
+    pub fn is_default(&self) -> bool {
+        self == &Self::default()
+    }
+    pub(super) fn weight(&self) -> usize {
+        48 + 4 * (self.additional_rows.len() + self.additional_columns.len())
+            + self
+                .slicers
+                .iter()
+                .map(|(_, v)| 48 + v.iter().map(|s| 32 + s.len()).sum::<usize>())
+                .sum::<usize>()
+    }
+}
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PivotSpec {
     pub name: String,
@@ -23,6 +44,7 @@ pub struct PivotSpec {
     pub filter: Option<(u32, String)>,
     /// A live source may follow an expanding structured table.
     pub table: Option<String>,
+    pub layout: PivotLayout,
 }
 impl PivotSpec {
     pub(super) fn valid(&self) -> bool {
@@ -35,6 +57,37 @@ impl PivotSpec {
             && self.row_group < width
             && self.column_group.is_none_or(|v| v < width)
             && self.value < width
+            && self.layout.additional_rows.len() <= 3
+            && self.layout.additional_columns.len() <= 3
+            && (self.column_group.is_some() || self.layout.additional_columns.is_empty())
+            && self.layout.slicers.len() <= 8
+            && {
+                let rows = std::iter::once(self.row_group)
+                    .chain(self.layout.additional_rows.iter().copied());
+                let columns = self
+                    .column_group
+                    .into_iter()
+                    .chain(self.layout.additional_columns.iter().copied());
+                let rows: Vec<_> = rows.collect();
+                let columns: Vec<_> = columns.collect();
+                rows.iter().chain(&columns).all(|c| *c < width)
+                    && rows.iter().collect::<BTreeSet<_>>().len() == rows.len()
+                    && columns.iter().collect::<BTreeSet<_>>().len() == columns.len()
+                    && self.layout.slicers.iter().all(|(c, values)| {
+                        *c < width
+                            && !values.is_empty()
+                            && values.len() <= 16
+                            && values.iter().all(|v| v.len() <= 128)
+                    })
+                    && self
+                        .layout
+                        .slicers
+                        .iter()
+                        .map(|(c, _)| c)
+                        .collect::<BTreeSet<_>>()
+                        .len()
+                        == self.layout.slicers.len()
+            }
             && self.aggregate <= 4
             && self
                 .filter
@@ -65,6 +118,8 @@ pub struct PivotData {
     pub row_totals: Vec<Option<f64>>,
     pub column_totals: Vec<Option<f64>>,
     pub grand_total: Option<f64>,
+    pub row_subtotals: Vec<bool>,
+    pub column_subtotals: Vec<bool>,
 }
 impl PivotData {
     pub fn snapshot_rows(&self) -> Vec<Vec<String>> {
@@ -131,6 +186,9 @@ fn label(value: Value) -> String {
 }
 pub(super) fn calculate(data: &BookData, spec: &PivotSpec) -> Result<PivotData, WorkbookEditError> {
     let spec = spec.resolved(data)?;
+    if !spec.layout.is_default() {
+        return calculate_advanced(data, &spec);
+    }
     let start = spec.range.first();
     let mut evaluation = Evaluation {
         trace: None,
@@ -204,5 +262,172 @@ pub(super) fn calculate(data: &BookData, spec: &PivotSpec) -> Result<PivotData, 
         row_totals: rows.values().map(|s| s.result(spec.aggregate)).collect(),
         column_totals: columns.values().map(|s| s.result(spec.aggregate)).collect(),
         grand_total: grand.result(spec.aggregate),
+        row_subtotals: vec![false; rows.len()],
+        column_subtotals: vec![false; columns.len()],
+    })
+}
+
+/// Keep typed tuple keys until report display (literal "(blank)" and real
+/// blank values, or labels containing separators, cannot merge groups).
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct GroupPart {
+    text: String,
+    kind: u8,
+}
+fn group(value: Value) -> GroupPart {
+    let kind = match value {
+        Value::Blank => 0,
+        Value::Number(_) => 1,
+        Value::Bool(_) => 2,
+        Value::Text(_) => 3,
+        _ => 4,
+    };
+    GroupPart {
+        text: label(value),
+        kind,
+    }
+}
+fn group_label(parts: &[GroupPart], depth: usize) -> String {
+    let name = parts
+        .iter()
+        .map(|p| {
+            if p.text.contains(" / ") || (p.kind != 0 && p.text == "(blank)") {
+                format!("{:?}", p.text)
+            } else {
+                p.text.clone()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" / ");
+    if parts.len() < depth {
+        format!("{name} (subtotal)")
+    } else {
+        name
+    }
+}
+fn calculate_advanced(data: &BookData, spec: &PivotSpec) -> Result<PivotData, WorkbookEditError> {
+    let start = spec.range.first();
+    let row_axes: Vec<_> = std::iter::once(spec.row_group)
+        .chain(spec.layout.additional_rows.iter().copied())
+        .collect();
+    let column_axes: Vec<_> = spec
+        .column_group
+        .into_iter()
+        .chain(spec.layout.additional_columns.iter().copied())
+        .collect();
+    let mut evaluation = Evaluation {
+        trace: None,
+        source: Source::Book(data),
+        spills: super::arrays::build(Source::Book(data)),
+        building: None,
+        visited: None,
+        active: BTreeSet::new(),
+        cache: BTreeMap::new(),
+        work: MAX_WORK * 4,
+        depth: 0,
+    };
+    let mut rows = BTreeMap::<Vec<GroupPart>, Stats>::new();
+    let mut columns = BTreeMap::<Vec<GroupPart>, Stats>::new();
+    let mut grouped = BTreeMap::<(Vec<GroupPart>, Vec<GroupPart>), Stats>::new();
+    let mut grand = Stats::default();
+    let mut size = 0usize;
+    for row in start.row() + 1..=spec.range.last().row() {
+        let mut get = |offset: u32| {
+            evaluation
+                .cell(CellRef {
+                    sheet: spec.sheet,
+                    address: Address::new(row, start.col() + offset).unwrap(),
+                })
+                .map_err(|_| WorkbookEditError::Limit)
+        };
+        if let Some((c, keyword)) = &spec.filter
+            && !get(*c)?.to_string().eq_ignore_ascii_case(keyword)
+        {
+            evaluation.cache.clear();
+            continue;
+        }
+        let mut include = true;
+        for (c, selected) in &spec.layout.slicers {
+            let value = get(*c)?.to_string();
+            if !selected.iter().any(|v| v.eq_ignore_ascii_case(&value)) {
+                include = false;
+                break;
+            }
+        }
+        if !include {
+            evaluation.cache.clear();
+            continue;
+        }
+        let r = row_axes
+            .iter()
+            .map(|&c| get(c).map(group))
+            .collect::<Result<Vec<_>, _>>()?;
+        let c = if column_axes.is_empty() {
+            vec![GroupPart {
+                text: "Value".into(),
+                kind: 3,
+            }]
+        } else {
+            column_axes
+                .iter()
+                .map(|&c| get(c).map(group))
+                .collect::<Result<Vec<_>, _>>()?
+        };
+        let value = get(spec.value)?;
+        let row_start = if spec.layout.subtotals { 1 } else { r.len() };
+        let col_start = if spec.layout.subtotals { 1 } else { c.len() };
+        let work = (r.len() - row_start + 1) * (c.len() - col_start + 1);
+        evaluation
+            .charge(work)
+            .map_err(|_| WorkbookEditError::Limit)?;
+        size = size
+            .saturating_add((r.iter().chain(&c).map(|p| p.text.len() + 32).sum::<usize>()) * work);
+        if size > super::MAX_BOOK_INPUT {
+            return Err(WorkbookEditError::Limit);
+        }
+        for ri in row_start..=r.len() {
+            rows.entry(r[..ri].to_vec()).or_default().add(&value)?;
+            for ci in col_start..=c.len() {
+                grouped
+                    .entry((r[..ri].to_vec(), c[..ci].to_vec()))
+                    .or_default()
+                    .add(&value)?;
+            }
+        }
+        for ci in col_start..=c.len() {
+            columns.entry(c[..ci].to_vec()).or_default().add(&value)?;
+        }
+        if rows.len() > MAX_PIVOT_ROWS || columns.len() > MAX_PIVOT_COLUMNS {
+            return Err(WorkbookEditError::Limit);
+        }
+        grand.add(&value)?;
+        evaluation.cache.clear();
+    }
+    let cd = column_axes.len().max(1);
+    let values = rows
+        .keys()
+        .map(|r| {
+            columns
+                .keys()
+                .map(|c| {
+                    grouped
+                        .get(&(r.clone(), c.clone()))
+                        .and_then(|s| s.result(spec.aggregate))
+                })
+                .collect()
+        })
+        .collect();
+    Ok(PivotData {
+        rows: rows
+            .keys()
+            .map(|r| group_label(r, row_axes.len()))
+            .collect(),
+        columns: columns.keys().map(|c| group_label(c, cd)).collect(),
+        values,
+        row_totals: rows.values().map(|s| s.result(spec.aggregate)).collect(),
+        column_totals: columns.values().map(|s| s.result(spec.aggregate)).collect(),
+        grand_total: grand.result(spec.aggregate),
+        row_subtotals: rows.keys().map(|r| r.len() < row_axes.len()).collect(),
+        column_subtotals: columns.keys().map(|c| c.len() < cd).collect(),
     })
 }
