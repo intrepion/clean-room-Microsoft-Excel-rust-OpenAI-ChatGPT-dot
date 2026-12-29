@@ -942,7 +942,7 @@ fn render_smoke() -> Result<(), String> {
     }
     let mut chart_hashes = std::collections::BTreeSet::new();
     let r = CellRange::new(Address::new(0, 0).unwrap(), Address::new(3, 1).unwrap());
-    for kind in 0..5 {
+    for kind in 0..6 {
         let spec = cellweave_core::ChartSpec::new(r, kind, "Native chart".into())
             .ok_or("Invalid chart fixture")?;
         editor
@@ -964,7 +964,7 @@ fn render_smoke() -> Result<(), String> {
             return Err("Different chart types rendered identically".into());
         }
     }
-    println!("CELLWEAVE CHART SMOKE PASS 5/5 chart types and deterministic live redraw");
+    println!("CELLWEAVE CHART SMOKE PASS 6/6 chart types and deterministic live redraw");
     println!(
         "CELLWEAVE RENDER SMOKE PASS backend={:?} adapter={} initial={:016x} updated={:016x} formula={:016x}/{:016x}",
         adapter.get_info().backend,
@@ -998,10 +998,11 @@ fn run() -> Result<(), String> {
         Some("--window-smoke-test") => window_smoke = true,
         Some("--open") => {
             let path = PathBuf::from(args.next().ok_or("Missing file path")?);
-            let action = if path
-                .extension()
-                .is_some_and(|s| s.eq_ignore_ascii_case("csv"))
-            {
+            let action = if path.extension().is_some_and(|s| {
+                ["csv", "tsv", "txt"]
+                    .iter()
+                    .any(|ext| s.eq_ignore_ascii_case(ext))
+            }) {
                 FileAction::ImportCsv
             } else if path
                 .extension()

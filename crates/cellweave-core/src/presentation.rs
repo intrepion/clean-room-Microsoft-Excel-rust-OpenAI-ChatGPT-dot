@@ -671,7 +671,7 @@ impl FilterRule {
     }
 }
 
-/// Chart type codes: column, bar, line, pie, scatter. The selected table has
+/// Chart type codes: column, bar, line, pie, scatter, area. The selected table has
 /// a header row, category/x column, and one or more numeric series.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ChartSpec {
@@ -681,7 +681,8 @@ pub struct ChartSpec {
 }
 impl ChartSpec {
     pub fn new(range: CellRange, kind: u8, title: String) -> Option<Self> {
-        if kind > 4
+        if kind > 5
+            || (kind == 5 && range.last().col() - range.first().col() != 1)
             || title.len() > 128
             || title.contains('\0')
             || range.first().row() == range.last().row()

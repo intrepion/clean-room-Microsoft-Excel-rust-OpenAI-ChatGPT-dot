@@ -76,16 +76,60 @@ pub extern "C" fn cw_clear() {
         s.active = s.book.first_sheet();
     });
 }
+fn delimiter(code: u32, text: &str) -> Option<char> {
+    if code == 0 {
+        Some(cellweave_core::detect_delimiter(text))
+    } else {
+        char::from_u32(code)
+    }
+}
 #[unsafe(no_mangle)]
 pub extern "C" fn cw_csv_import() -> u32 {
+    cw_delimited_import(',' as u32, 0)
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn cw_delimited_import(code: u32, text_only: u32) -> u32 {
     STATE.with_borrow_mut(|s| {
-        let Ok(csv) = std::str::from_utf8(&s.input) else {
+        let Ok(text) = std::str::from_utf8(&s.input) else {
             return 0;
         };
-        let Ok(sheet) = Sheet::from_csv(csv) else {
+        let Some(delimiter) = delimiter(code, text) else {
+            return 0;
+        };
+        let Ok(sheet) = Sheet::from_delimited(text, delimiter, text_only != 0) else {
             return 0;
         };
         u32::from(s.book.replace_sheet(s.active, sheet).is_ok())
+    })
+}
+/// Little-endian delimiter, row count, then each row's field count and length-prefixed UTF-8 fields.
+#[unsafe(no_mangle)]
+pub extern "C" fn cw_delimited_preview(code: u32) -> *const u8 {
+    STATE.with_borrow_mut(|s| {
+        s.output.clear();
+        let Ok(text) = std::str::from_utf8(&s.input) else {
+            return std::ptr::null();
+        };
+        let Some(delimiter) = delimiter(code, text) else {
+            return std::ptr::null();
+        };
+        let Ok(rows) = cellweave_core::delimited_preview(text, delimiter) else {
+            return std::ptr::null();
+        };
+        s.output
+            .extend_from_slice(&(delimiter as u32).to_le_bytes());
+        s.output
+            .extend_from_slice(&(rows.len() as u32).to_le_bytes());
+        for row in rows {
+            s.output
+                .extend_from_slice(&(row.len() as u32).to_le_bytes());
+            for field in row {
+                s.output
+                    .extend_from_slice(&(field.len() as u32).to_le_bytes());
+                s.output.extend_from_slice(field.as_bytes());
+            }
+        }
+        s.output.as_ptr()
     })
 }
 #[unsafe(no_mangle)]
@@ -2513,5 +2557,36 @@ mod table_workflow_abi {
         assert_eq!(cw_table_workflow(3, 0, 0), 1);
         cw_hidden_rows();
         assert_eq!(cw_output_len(), 0);
+    }
+}
+
+#[cfg(test)]
+mod delimited_abi_tests {
+    use super::*;
+    fn input(text: &[u8]) {
+        cw_input(text.len());
+        STATE.with_borrow_mut(|s| s.input.copy_from_slice(text));
+    }
+    #[test]
+    fn preview_and_import_are_bounded_and_atomic() {
+        cw_clear();
+        input(b"Name;Amount\nWest;001\nEast;=1+2");
+        assert!(!cw_delimited_preview(0).is_null());
+        STATE.with_borrow(|s| {
+            assert_eq!(s.output[0], b';');
+            assert_eq!(s.output[4], 3);
+        });
+        assert_eq!(cw_delimited_import(0, 1), 1);
+        cw_get(2, 1, 0);
+        STATE.with_borrow(|s| assert_eq!(s.output, b"=1+2"));
+        assert_eq!(cw_delimited_import(u32::MAX, 0), 0);
+        assert!(cw_delimited_preview(u32::MAX).is_null());
+        assert_eq!(cw_delimited_import(':' as u32, 0), 0);
+        assert!(cw_delimited_preview(':' as u32).is_null());
+        input(b"\xff");
+        assert_eq!(cw_delimited_import(0, 0), 0);
+        assert!(cw_delimited_preview(0).is_null());
+        cw_get(2, 1, 0);
+        STATE.with_borrow(|s| assert_eq!(s.output, b"=1+2"));
     }
 }

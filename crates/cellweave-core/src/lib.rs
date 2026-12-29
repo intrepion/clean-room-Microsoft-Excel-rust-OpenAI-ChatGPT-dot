@@ -1604,79 +1604,142 @@ pub enum CsvError {
     Limit,
 }
 
+/// A bounded parser shared by import, dialect detection and preview.
+fn visit_delimited(
+    input: &str,
+    delimiter: char,
+    mut visit: impl FnMut(Address, &str) -> Result<(), CsvError>,
+) -> Result<(), CsvError> {
+    if !matches!(delimiter, ',' | '\t' | ';' | '|') {
+        return Err(CsvError::Invalid);
+    }
+    if input.len() > 4 * 1024 * 1024 {
+        return Err(CsvError::Limit);
+    }
+    let mut chars = input
+        .strip_prefix('\u{feff}')
+        .unwrap_or(input)
+        .chars()
+        .peekable();
+    let (mut row, mut col) = (0_u32, 0_u32);
+    let mut field = String::new();
+    let (mut quoted, mut closed) = (false, false);
+    let mut fields = 0;
+    let mut flush = |row: u32, col: u32, field: &mut String| -> Result<(), CsvError> {
+        fields += 1;
+        if fields > MAX_WORK {
+            return Err(CsvError::Limit);
+        }
+        visit(Address::new(row, col).ok_or(CsvError::Limit)?, field)?;
+        field.clear();
+        Ok(())
+    };
+    while let Some(ch) = chars.next() {
+        if quoted {
+            if ch == '"' {
+                if chars.peek() == Some(&'"') {
+                    chars.next();
+                    field.push('"');
+                } else {
+                    quoted = false;
+                    closed = true;
+                }
+            } else {
+                field.push(ch);
+            }
+        } else {
+            match ch {
+                c if c == delimiter => {
+                    flush(row, col, &mut field)?;
+                    col = col.checked_add(1).ok_or(CsvError::Limit)?;
+                    closed = false;
+                }
+                '\r' | '\n' => {
+                    if ch == '\r' && chars.peek() == Some(&'\n') {
+                        chars.next();
+                    }
+                    flush(row, col, &mut field)?;
+                    row = row.checked_add(1).ok_or(CsvError::Limit)?;
+                    col = 0;
+                    closed = false;
+                }
+                '"' if field.is_empty() && !closed => quoted = true,
+                '"' => return Err(CsvError::Invalid),
+                _ if closed => return Err(CsvError::Invalid),
+                _ => field.push(ch),
+            }
+        }
+        if field.len() > MAX_INPUT {
+            return Err(CsvError::Limit);
+        }
+    }
+    if quoted {
+        return Err(CsvError::Invalid);
+    }
+    if closed || !field.is_empty() || col > 0 {
+        flush(row, col, &mut field)?;
+    }
+    Ok(())
+}
+
+/// Detect the most consistent multi-column dialect. Comma wins ties;
+/// ambiguous/no-separator input falls back to comma.
+pub fn detect_delimiter(input: &str) -> char {
+    let mut best = (0, ',');
+    for delimiter in [',', '\t', ';', '|'] {
+        let (mut rows, mut width, mut last_row, mut current_width, mut consistent) =
+            (0, 0, 0, 0, true);
+        let result = visit_delimited(input, delimiter, |a, _| {
+            if a.row() != last_row {
+                if rows == 0 {
+                    width = current_width;
+                }
+                consistent &= current_width == width;
+                rows += 1;
+                last_row = a.row();
+            }
+            current_width = a.col() + 1;
+            Ok(())
+        });
+        if rows == 0 {
+            width = current_width;
+        }
+        if result.is_ok() && consistent && current_width == width && width > 1 && width > best.0 {
+            best = (width, delimiter);
+        }
+    }
+    best.1
+}
+
+/// Raw preview of the first eight rows/columns, without executing formulas.
+pub fn delimited_preview(input: &str, delimiter: char) -> Result<Vec<Vec<String>>, CsvError> {
+    let mut rows: Vec<Vec<String>> = Vec::new();
+    visit_delimited(input, delimiter, |a, field| {
+        if a.row() < 8 && a.col() < 8 {
+            rows.resize_with(a.row() as usize + 1, Vec::new);
+            rows[a.row() as usize].push(field.to_owned());
+        }
+        Ok(())
+    })?;
+    Ok(rows)
+}
+
 impl Sheet {
     /// A bounded CSV import. Calculations never invoke external commands or network services.
     pub fn from_csv(input: &str) -> Result<Self, CsvError> {
-        if input.len() > 4 * 1024 * 1024 {
-            return Err(CsvError::Limit);
-        }
+        Self::from_delimited(input, ',', false)
+    }
+    /// Parse a chosen delimiter; text-only mode preserves formula-looking and numeric text literally.
+    pub fn from_delimited(input: &str, delimiter: char, text_only: bool) -> Result<Self, CsvError> {
         let mut sheet = Self::default();
-        let mut chars = input
-            .strip_prefix('\u{feff}')
-            .unwrap_or(input)
-            .chars()
-            .peekable();
-        let (mut row, mut col) = (0_u32, 0_u32);
-        let mut field = String::new();
-        let (mut quoted, mut closed) = (false, false);
-        let mut fields = 0;
-        let mut flush =
-            |sheet: &mut Self, row: u32, col: u32, field: &mut String| -> Result<(), CsvError> {
-                fields += 1;
-                if fields > MAX_WORK {
-                    return Err(CsvError::Limit);
-                }
-                sheet
-                    .set(Address::new(row, col).ok_or(CsvError::Limit)?, field)
-                    .map_err(|_| CsvError::Limit)?;
-                field.clear();
-                Ok(())
-            };
-        while let Some(ch) = chars.next() {
-            if quoted {
-                if ch == '"' {
-                    if chars.peek() == Some(&'"') {
-                        chars.next();
-                        field.push('"');
-                    } else {
-                        quoted = false;
-                        closed = true;
-                    }
-                } else {
-                    field.push(ch);
-                }
+        visit_delimited(input, delimiter, |address, field| {
+            if text_only && !field.is_empty() {
+                sheet.set(address, &format!("'{field}"))
             } else {
-                match ch {
-                    ',' => {
-                        flush(&mut sheet, row, col, &mut field)?;
-                        col = col.checked_add(1).ok_or(CsvError::Limit)?;
-                        closed = false;
-                    }
-                    '\r' | '\n' => {
-                        if ch == '\r' && chars.peek() == Some(&'\n') {
-                            chars.next();
-                        }
-                        flush(&mut sheet, row, col, &mut field)?;
-                        row = row.checked_add(1).ok_or(CsvError::Limit)?;
-                        col = 0;
-                        closed = false;
-                    }
-                    '"' if field.is_empty() && !closed => quoted = true,
-                    '"' => return Err(CsvError::Invalid),
-                    _ if closed => return Err(CsvError::Invalid),
-                    _ => field.push(ch),
-                }
+                sheet.set(address, field)
             }
-            if field.len() > MAX_INPUT {
-                return Err(CsvError::Limit);
-            }
-        }
-        if quoted {
-            return Err(CsvError::Invalid);
-        }
-        if closed || !field.is_empty() || col > 0 {
-            flush(&mut sheet, row, col, &mut field)?;
-        }
+            .map_err(|_| CsvError::Limit)
+        })?;
         Ok(sheet)
     }
     /// Values-only CSV; the project save format is the lossless formula-preserving format.

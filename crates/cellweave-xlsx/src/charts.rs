@@ -81,6 +81,7 @@ fn chart_xml(
         0 | 1 => "barChart",
         2 => "lineChart",
         3 => "pieChart",
+        5 => "areaChart",
         _ => "scatterChart",
     };
     let mut xml = format!(r#"<c:chartSpace xmlns:c="{C}" xmlns:a="{A}" xmlns:r="{REL}"><c:chart>"#);
@@ -93,7 +94,7 @@ fn chart_xml(
             if spec.kind() == 0 { "col" } else { "bar" }
         )
         .unwrap(),
-        2 => xml.push_str(r#"<c:grouping val="standard"/>"#),
+        2 | 5 => xml.push_str(r#"<c:grouping val="standard"/>"#),
         3 => xml.push_str(r#"<c:varyColors val="1"/>"#),
         _ => xml.push_str(r#"<c:scatterStyle val="marker"/>"#),
     }
@@ -252,6 +253,7 @@ fn read_chart(root: &Node, name: &str) -> Result<ChartSpec> {
         "lineChart" => 2,
         "pieChart" => 3,
         "scatterChart" => 4,
+        "areaChart" if n.require("grouping")?.attr("val") == Some("standard") => 5,
         _ => return Err(XlsxError::Unsupported),
     };
     let mut source = None;

@@ -119,3 +119,13 @@ All digests match. The new formula and presentation code adds about 64 KiB
 to the scalar benchmark binary (594,840 vs. 529,304 bytes); dependency count
 is unchanged. The native offscreen GL render smoke verified a deterministic
 changed data-bar pixel crop and all five charts. Timing is host-specific.
+
+### v0.6 native pivot and delimited interchange
+
+Run `cargo build --locked --release -p cellweave-xlsx --example interchange_bench`
+and then `target/release/examples/interchange_bench` three times on an idle
+machine. Each run checks 1,024 source rows, 16 groups, grand total 524,800 and
+a raw quoted delimiter preview. Omarchy ARM64, Dec 28 2026, uninstrumented:
+25,453-byte text, 33,921-byte XLSX; dialect detection and preview
+0.116–0.121 ms, parse 0.437–0.460 ms, export 5.196–5.210 ms, import
+5.291–5.317 ms. This synthetic fixture is not an Excel comparison.

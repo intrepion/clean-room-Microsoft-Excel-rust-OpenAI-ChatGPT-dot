@@ -1694,3 +1694,39 @@ mod professional_example_tests {
         assert_eq!(z.value(1, a("B7")), b.value(1, a("B7")));
     }
 }
+
+#[cfg(test)]
+mod reusable_templates {
+    use super::*;
+    use cellweave_core::Value;
+    #[test]
+    fn original_templates_recalculate_and_roundtrip() {
+        let a = |s| Address::parse(s).unwrap();
+        let mut cash = decode_workbook(include_str!(
+            "../../../web/src/examples/cash-flow-template.json"
+        ))
+        .unwrap();
+        cash.set(1, a("B2"), "100").unwrap();
+        cash.set(1, a("C2"), "70").unwrap();
+        cash.set(1, a("D2"), "30").unwrap();
+        assert_eq!(cash.value(1, a("F13")), Value::Number(140.));
+        assert_eq!(
+            cash.chart_data(2, 0).unwrap().series[0].values[11],
+            Some(140.)
+        );
+        let reopened = decode_workbook(&encode_workbook(&cash).unwrap()).unwrap();
+        assert_eq!(reopened.value(2, a("B13")), Value::Number(140.));
+        let mut project = decode_workbook(include_str!(
+            "../../../web/src/examples/project-tracker-template.json"
+        ))
+        .unwrap();
+        project.set(1, a("A2"), "Design").unwrap();
+        project.set(1, a("D2"), "8").unwrap();
+        project.set(1, a("E2"), "3").unwrap();
+        assert_eq!(project.value(2, a("B4")), Value::Number(5.));
+        assert_eq!(project.value(2, a("B6")), Value::Number(1.));
+        project.set(1, a("C2"), "Done").unwrap();
+        assert_eq!(project.value(2, a("B5")), Value::Number(1.));
+        assert_eq!(project.value(2, a("B6")), Value::Number(0.));
+    }
+}

@@ -5,7 +5,7 @@ const base = import.meta.env.BASE_URL;
 <html lang="en">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="description" content="An original offline-first spreadsheet workspace."><meta name="theme-color" content="#163842"><link rel="manifest" href={`${base.replace(/\/$/,'')}/manifest.webmanifest`}><link rel="apple-touch-icon" href={`${base.replace(/\/$/,'')}/icons/cellweave-192.png`}><title>Cellweave | Spreadsheet</title></head>
 <body data-base={base}>
-<header class="top"><div class="mark" aria-hidden="true">▦</div><div><strong>Cellweave</strong><span class="sub">Workbook workspace · v0.5</span></div><span id="runtime" role="status">Loading calculation engine…</span></header>
+<header class="top"><div class="mark" aria-hidden="true">▦</div><div><strong>Cellweave</strong><span class="sub">Workbook workspace · v0.6</span></div><span id="runtime" role="status">Loading calculation engine…</span></header>
 <main>
 <div class="ribbon-header">
   <div id="ribbon-tabs" class="ribbon-tabs" role="tablist" aria-label="Worksheet ribbon">
@@ -20,10 +20,10 @@ const base = import.meta.env.BASE_URL;
   </div>
 </div>
 <section id="ribbon-file" class="toolbar ribbon-panel" role="tabpanel" aria-labelledby="ribbon-file-tab">
-  <button id="new" type="button" disabled>New</button><button id="sample" type="button" disabled>Example</button><button id="budget-example" type="button" disabled>Household budget</button><button id="sales-example" type="button" disabled>Sales dashboard</button><button id="analytics-example" type="button" disabled>Business analytics (2,400 orders)</button><button id="planner-example" type="button" disabled>Operations planner</button>
+  <button id="new" type="button" disabled>New</button><button id="templates" type="button" disabled>Templates</button><button id="sample" type="button" disabled>Example</button><button id="budget-example" type="button" disabled>Household budget</button><button id="sales-example" type="button" disabled>Sales dashboard</button><button id="analytics-example" type="button" disabled>Business analytics (2,400 orders)</button><button id="planner-example" type="button" disabled>Operations planner</button>
   <button id="page-setup" type="button" disabled>Page layout / print</button><button id="export" type="button" disabled>Download workbook</button>
   <label class="file" for="import">Open workbook<input type="file" id="import" accept=".json,application/json" disabled></label>
-  <label class="file" for="csv-import">Import CSV<input type="file" id="csv-import" accept=".csv,text/csv" disabled></label>
+  <label class="file" for="csv-import">Import CSV / TSV<input type="file" id="csv-import" accept=".csv,.tsv,.txt,text/csv,text/tab-separated-values,text/plain" disabled></label>
   <button id="csv-export" type="button" disabled>Export CSV values</button><label class="file" for="xlsx-import">Open XLSX<input type="file" id="xlsx-import" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" disabled></label><button id="xlsx-export" disabled>Download XLSX</button>
 </section>
 
@@ -61,6 +61,18 @@ const base = import.meta.env.BASE_URL;
   <label>Replace <input id="data-replace" maxlength="16384" disabled></label><label><input type="checkbox" id="find-case" disabled> Match case</label><button id="replace-all" disabled>Replace all</button>
   <label>Validation list <input id="validation-list" maxlength="4096" placeholder="Yes, No, Maybe" disabled></label><button id="validation-add" disabled>Add dropdown</button><button id="validation-clear" disabled>Clear validation</button><button id="numeric-validation" disabled>Numeric / date validation</button>
 </section>
+<dialog id="templates-dialog" aria-labelledby="templates-title"><h2 id="templates-title">Start from a template</h2>
+<p>Choose a reusable blank workbook with formulas and formatting already in place. Each creates a fresh copy; your current workbook is not changed until you confirm.</p>
+<div class="template-grid"><article><h3>Annual cash flow</h3><p>Enter your opening balance, monthly income and expenses. The forecast tracks running cash and shows an area chart.</p><button id="cash-template" type="button">Use cash flow template</button></article><article><h3>Project tracker</h3><p>Track twenty tasks, owners, status, planned and actual hours. A separate progress sheet summarizes the work.</p><button id="project-template" type="button">Use project tracker template</button></article></div>
+<form method="dialog"><button>Close</button></form></dialog>
+<dialog id="delimited-dialog" aria-labelledby="delimited-title"><h2 id="delimited-title">Import delimited text</h2>
+  <p id="delimited-filename"></p>
+  <div class="format-tools"><label>Delimiter <select id="delimited-separator" aria-label="Delimiter"><option value="0">Auto-detect</option><option value="44">Comma</option><option value="9">Tab</option><option value="59">Semicolon</option><option value="124">Pipe</option></select></label>
+  <label><input id="delimited-text-only" type="checkbox"> Import all fields as text</label></div>
+  <p><small>Preview of the first eight rows and columns. Import replaces the active worksheet in one undoable edit. Text-only mode preserves leading zeros and formula-looking text literally.</small></p>
+  <p id="delimited-status" role="status"></p><div class="delimited-scroll"><table id="delimited-preview" aria-label="Import preview"></table></div>
+  <button id="delimited-apply" type="button" class="primary" disabled>Import worksheet</button> <form method="dialog" style="display:inline"><button>Cancel</button></form>
+</dialog>
 <dialog id="rich-dialog" aria-labelledby="rich-title"><h2 id="rich-title">Conditional formatting</h2>
   <p>Apply rules to the selected range. Duplicate matching is limited to 256 cells; numeric scales and bars use explicit bounds.</p>
   <div class="print-form"><label>Rule type <select id="rich-kind"><option value="0">Text contains</option><option value="1">Duplicate values</option><option value="2">Color scale</option><option value="3">Data bar</option></select></label>
@@ -183,7 +195,7 @@ const base = import.meta.env.BASE_URL;
   <div class="chart-heading"><div><h2>Charts</h2><p>Select a table with a header row, first category or X column and numeric series.</p></div><span id="chart-count"></span></div>
   <div class="format-tools chart-tools">
     <label>Chart <select id="chart-selected" disabled><option value="-1">New chart</option></select></label>
-    <label>Chart type <select id="chart-kind" disabled><option value="0">Column</option><option value="1">Bar</option><option value="2">Line</option><option value="3">Pie</option><option value="4">Scatter</option></select></label>
+    <label>Chart type <select id="chart-kind" disabled><option value="0">Column</option><option value="1">Bar</option><option value="2">Line</option><option value="3">Pie</option><option value="4">Scatter</option><option value="5">Area</option></select></label>
     <label>Chart title <input id="chart-title" maxlength="128" placeholder="Chart title" disabled></label>
     <label>Source range <input id="chart-range" maxlength="24" placeholder="A1:B5" disabled></label><button id="chart-use-selection" disabled>Use selection</button>
     <button id="chart-add" class="primary" disabled>Add chart</button><button id="chart-update" disabled>Update chart</button><button id="chart-remove" disabled>Remove chart</button>
@@ -191,7 +203,7 @@ const base = import.meta.env.BASE_URL;
   <div id="charts" class="chart-gallery"></div>
 </section>
 <details id="pivot-workspace" class="chart-workspace"><summary><strong>Pivot tables &amp; charts</strong></summary>
-  <p>Summarize a source range by row and optional column groups. Pivots follow a structured table when its full data range is selected. Changes recalculate the live report. XLSX exports include values-only pivot report sheets and standard charts where supported; save a Workbook JSON to retain live pivot definitions.</p>
+  <p>Summarize a source range by row and optional column groups. Pivots follow a structured table when its full data range is selected. Changes recalculate the live report. XLSX exports simple single-row SUM pivots as editable native pivot tables. Other layouts export values-only report sheets and charts where supported; Workbook JSON retains all live pivot definitions. Row order and percentage display change only this preview; snapshots and exports retain source values.</p>
   <div class="format-tools chart-tools">
     <label>Pivot <select id="pivot-selected"><option value="">New pivot</option></select></label>
     <label>Pivot name <input id="pivot-name" maxlength="128" placeholder="Revenue by region"></label>
@@ -204,6 +216,8 @@ const base = import.meta.env.BASE_URL;
     <label>Filter column (optional) <input id="pivot-filter-col" maxlength="3"></label>
     <label>Filter value <input id="pivot-filter-value" maxlength="128"></label>
     <button id="pivot-save" class="primary" type="button">Create / update pivot</button><button id="pivot-remove" type="button">Remove pivot</button>
+    <label>Report row order <select id="pivot-order" aria-label="Report row order"><option value="label">Group label</option><option value="desc">Largest total first</option><option value="asc">Smallest total first</option></select></label>
+    <label>Show values <select id="pivot-display" aria-label="Show values"><option value="raw">Values</option><option value="share">% of grand total</option></select></label>
     <label>Pivot chart <select id="pivot-chart-kind"><option value="0">Column</option><option value="1">Bar</option><option value="2">Line</option><option value="3">Pie</option></select></label>
     <button id="pivot-materialize" type="button" title="Insert current values into empty cells beginning at the active cell">Insert values snapshot</button>
   </div>
@@ -223,8 +237,10 @@ import {enginePath} from "../generated/engine";
 import {chartCard,chartKinds,type ChartSnapshot} from "../chart";
 import budgetExample from "../examples/household-budget.json";
 import salesExample from "../examples/sales-dashboard.json";
+import cashTemplate from "../examples/cash-flow-template.json";
+import projectTemplate from "../examples/project-tracker-template.json";
 type Engine={
-  memory:WebAssembly.Memory;cw_input:(n:number)=>number;cw_set:(r:number,c:number)=>number;cw_get:(r:number,c:number,raw:number)=>number;cw_output_len:()=>number;cw_clear:()=>void;cw_csv_import:()=>number;cw_csv_export:()=>number;cw_snapshot:()=>number;
+  memory:WebAssembly.Memory;cw_input:(n:number)=>number;cw_set:(r:number,c:number)=>number;cw_get:(r:number,c:number,raw:number)=>number;cw_output_len:()=>number;cw_clear:()=>void;cw_csv_import:()=>number;cw_delimited_preview:(code:number)=>number;cw_delimited_import:(code:number,textOnly:number)=>number;cw_csv_export:()=>number;cw_snapshot:()=>number;
   cw_sheet_count:()=>number;cw_sheet_id:(i:number)=>number;cw_sheet_active:()=>number;cw_sheet_name:(id:number)=>number;cw_sheet_select:(id:number)=>number;cw_sheet_add:()=>number;cw_sheet_rename:()=>number;cw_sheet_delete:()=>number;cw_sheet_move:(i:number)=>number;
   cw_set_many:()=>number;cw_set_many_styled:()=>number;cw_translate:(rows:number,cols:number)=>number;cw_copy_range:(r1:number,c1:number,r2:number,c2:number,r:number,c:number)=>number;
   cw_edit_axis:(axis:number,index:number,insert:number)=>number;
@@ -873,13 +889,26 @@ function renderPivots(){
   if(!selectedPivot)return;
   input(selectedPivot);const ptr=engine.cw_pivot_snapshot();if(!ptr){byId('pivot-status').textContent='Pivot unavailable: check source or calculation limits.';return;}
   const data:PivotData=JSON.parse(decoder.decode(output(ptr)));
+  const order=byId<HTMLSelectElement>('pivot-order').value;
+  const display=byId<HTMLSelectElement>('pivot-display');
+  const spec=pivotSpecs.find(p=>p.name===selectedPivot);
+  const shareAllowed=Boolean(spec&&spec.aggregate<=1);
+  display.options[1].disabled=!shareAllowed;if(!shareAllowed)display.value='raw';
+  const share=display.value==='share';
+  const indices=data.rows.map((_,i)=>i);
+  if(order!=='label')indices.sort((i,j)=>{
+    const a=data.row_totals[i],b=data.row_totals[j];
+    if(a===null)return b===null?i-j:1;if(b===null)return -1;
+    return (order==='desc'?b-a:a-b)||i-j;
+  });
+  const convert=(n:number|null)=>share?(n!==null&&data.grand_total!==null&&data.grand_total!==0&&Number.isFinite(n/data.grand_total*100)?n/data.grand_total*100:null):n;
   const table=document.createElement('table');table.className='chart-data-table';table.setAttribute('aria-label','Pivot summary');
   const header=table.createTHead().insertRow();for(const text of ['Group',...data.columns,'Total']){const th=document.createElement('th');th.scope='col';th.textContent=text;header.append(th);}
-  const body=table.createTBody(),format=(n:number|null)=>n===null?'—':String(Number(n.toPrecision(12)));
-  for(let i=0;i<data.rows.length;i++){const tr=body.insertRow();const th=document.createElement('th');th.scope='row';th.textContent=data.rows[i];tr.append(th);for(const v of [...data.values[i],data.row_totals[i]])tr.insertCell().textContent=format(v);}
+  const body=table.createTBody(),format=(n:number|null)=>{const v=convert(n);return v===null?'—':share?v.toFixed(1)+'%':String(Number(v.toPrecision(12)));};
+  for(const i of indices){const tr=body.insertRow();const th=document.createElement('th');th.scope='row';th.textContent=data.rows[i];tr.append(th);for(const v of [...data.values[i],data.row_totals[i]])tr.insertCell().textContent=format(v);}
   const total=table.createTFoot().insertRow();const th=document.createElement('th');th.scope='row';th.textContent='Grand total';total.append(th);for(const v of [...data.column_totals,data.grand_total])total.insertCell().textContent=format(v);
   result.append(table);const kind=Number(byId<HTMLSelectElement>('pivot-chart-kind').value);
-  chart.append(chartCard({index:0,kind,title:selectedPivot,range:[0,0,0,0],data:{labels:data.rows,x:data.rows.map(()=>null),series:data.columns.map((name,j)=>({name,values:data.values.map(row=>row[j])}))}},'Live pivot',()=>byId('pivot-chart-kind').focus()));
+  chart.append(chartCard({index:0,kind,title:selectedPivot,range:[0,0,0,0],data:{labels:indices.map(i=>data.rows[i]),x:data.rows.map(()=>null),series:data.columns.map((name,j)=>({name:share?name+' (%)':name,values:indices.map(i=>convert(data.values[i][j]))}))}},share?'Live pivot · % of grand total':'Live pivot',()=>byId('pivot-chart-kind').focus()));
   chart.querySelector('button')?.remove();
 }
 function wirePivots(){
@@ -894,7 +923,7 @@ function wirePivots(){
     input(JSON.stringify(p));if(!engine.cw_pivot_define())throw Error('Invalid pivot name, source or column.');
     selectedPivot=p.name;dirty=true;updateHistory();renderPivots();byId('pivot-status').textContent='Saved '+p.name+'.';
   }catch(e){byId('pivot-status').textContent=String(e);}});
-  byId('pivot-chart-kind').addEventListener('change',renderPivots);
+  for(const id of ['pivot-chart-kind','pivot-order','pivot-display'])byId(id).addEventListener('change',renderPivots);
   byId('pivot-remove').addEventListener('click',()=>{if(!selectedPivot)return;input(selectedPivot);if(engine.cw_pivot_action(0,0,0)){selectedPivot='';dirty=true;updateHistory();renderPivots();fillPivot(pivotSpecs.find(p=>p.name===selectedPivot));byId('pivot-status').textContent='Removed pivot.';}});
   byId('pivot-materialize').addEventListener('click',()=>{if(!selectedPivot)return;input(selectedPivot);if(engine.cw_pivot_action(1,row,col)){dataResult('Inserted pivot values snapshot.');byId('pivot-status').textContent='Inserted snapshot.';}else byId('pivot-status').textContent='Choose an empty destination rectangle.';});
 }
@@ -1057,6 +1086,11 @@ function wire(){
   byId('apply').addEventListener('click',apply);byId('go').addEventListener('click',goto);
   byId('new').addEventListener('click',()=>{if(replaceAllowed()){engine.cw_clear();copied=null;dirty=true;render();select(0,0);updateSheetTools();report('New workbook.');}});
   byId('sample').addEventListener('click',sample);
+  const templatesDialog=byId<HTMLDialogElement>('templates-dialog');
+  byId('templates').addEventListener('click',()=>templatesDialog.showModal());
+  for(const [id,template] of [['cash-template',cashTemplate],['project-template',projectTemplate]] as const)byId(id).addEventListener('click',()=>{
+    if(!replaceAllowed())return;try{restore(JSON.stringify(template));templatesDialog.close();dirty=true;render();select(0,0);updateSheetTools();report(template.title+' template loaded.');}catch(err){report(String(err));}
+  });
   for(const [id,example] of [['budget-example',budgetExample],['sales-example',salesExample]] as const)byId(id).addEventListener('click',()=>{if(!replaceAllowed())return;try{restore(JSON.stringify(example));dirty=true;render();select(0,0);updateSheetTools();report(example.title+' loaded.');}catch(err){report(String(err));}});
   byId('analytics-example').addEventListener('click',async()=>{
     if(!replaceAllowed())return;
@@ -1085,17 +1119,41 @@ function wire(){
   xlsxInput.addEventListener('change',async()=>{const file=xlsxInput.files?.[0];xlsxInput.value='';if(!file||!replaceAllowed())return;
     try{if(file.size>JSON_MAX)throw Error('XLSX file exceeds import limit.');inputBytes(new Uint8Array(await file.arrayBuffer()));if(!engine.cw_xlsx_import())throw Error(decoder.decode(output(engine.cw_xlsx_error())));copied=null;dirty=true;render();select(0,0);updateSheetTools();report('Imported '+file.name);}catch(err){report(String(err));}
   });
-  byId('xlsx-export').addEventListener('click',()=>{try{const ptr=engine.cw_xlsx_export();if(!ptr)throw Error(decoder.decode(output(engine.cw_xlsx_error())));download('workbook.xlsx',output(ptr).slice(),'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');report(JSON.parse(decoder.decode(output(engine.cw_pivots()))).length?'XLSX exported with static pivot report sheets; save Workbook JSON to preserve live pivots.':'XLSX exported.');}catch(err){report(String(err));}});
+  byId('xlsx-export').addEventListener('click',()=>{try{const ptr=engine.cw_xlsx_export();if(!ptr)throw Error(decoder.decode(output(engine.cw_xlsx_error())));download('workbook.xlsx',output(ptr).slice(),'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');report(JSON.parse(decoder.decode(output(engine.cw_pivots()))).length?'XLSX exported: supported simple pivots are editable; other pivot layouts are static. Workbook JSON retains all live pivots.':'XLSX exported.');}catch(err){report(String(err));}});
   byId('csv-export').addEventListener('click',()=>{const ptr=engine.cw_csv_export();if(!ptr){report('CSV exceeds export limits.');return;}download('worksheet.csv',decoder.decode(output(ptr)),'text/csv');});
-  for(const [id,isCsv] of [['import',false],['csv-import',true]] as const){
-    const fileInput=byId<HTMLInputElement>(id);
-    fileInput.addEventListener('change',async()=>{const file=fileInput.files?.[0];fileInput.value='';if(!file||!replaceAllowed())return;
-      try{if(file.size>(isCsv?FILE_MAX:JSON_MAX))throw Error('File exceeds import limit.');const text=await file.text();
-        if(isCsv){input(text);if(!engine.cw_csv_import())throw Error('Invalid or oversized CSV.');copied=null;}else restore(text);
-        dirty=true;render();select(0,0);updateSheetTools();report('Imported '+file.name);
-      }catch(e){report(String(e));}
-    });
+  const csvInput=byId<HTMLInputElement>('csv-import'),csvDialog=byId<HTMLDialogElement>('delimited-dialog');
+  let pendingCsv:{name:string,text:string}|null=null;
+  const separator=byId<HTMLSelectElement>('delimited-separator'),applyCsv=byId<HTMLButtonElement>('delimited-apply');
+  function previewCsv(){
+    const table=byId('delimited-preview'),status=byId('delimited-status');table.replaceChildren();applyCsv.disabled=true;
+    if(!pendingCsv)return;
+    try{
+      input(pendingCsv.text);const ptr=engine.cw_delimited_preview(Number(separator.value));
+      if(!ptr)throw Error('Invalid or oversized delimited text.');
+      const bytes=output(ptr),view=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength);let offset=0;
+      function word(){const n=view.getUint32(offset,true);offset+=4;return n;}
+      const dialect=word(),rows=word();
+      for(let r=0;r<rows;r++){const tr=document.createElement('tr'),fields=word();for(let c=0;c<fields;c++){
+        const length=word(),td=document.createElement('td');td.textContent=decoder.decode(bytes.subarray(offset,offset+length));offset+=length;tr.append(td);
+      }table.append(tr);}
+      status.textContent='Detected delimiter: '+({9:'Tab',44:'Comma',59:'Semicolon',124:'Pipe'}[dialect]??'Unknown');
+      applyCsv.disabled=false;
+    }catch(e){status.textContent=String(e);}
   }
+  csvInput.addEventListener('change',async()=>{const file=csvInput.files?.[0];csvInput.value='';if(!file)return;
+    try{if(file.size>FILE_MAX)throw Error('File exceeds import limit.');pendingCsv={name:file.name,text:await file.text()};byId('delimited-filename').textContent=file.name;separator.value='0';byId<HTMLInputElement>('delimited-text-only').checked=false;previewCsv();csvDialog.showModal();}
+    catch(e){report(String(e));}
+  });
+  separator.addEventListener('change',previewCsv);
+  csvDialog.addEventListener('close',()=>{pendingCsv=null;byId('delimited-preview').replaceChildren();});
+  applyCsv.addEventListener('click',()=>{if(!pendingCsv)return;try{
+    input(pendingCsv.text);if(!engine.cw_delimited_import(Number(separator.value),Number(byId<HTMLInputElement>('delimited-text-only').checked)))throw Error('Invalid or oversized delimited text.');
+    const filename=pendingCsv.name;csvDialog.close();copied=null;dirty=true;render();select(0,0);updateSheetTools();report('Imported '+filename);
+  }catch(e){byId('delimited-status').textContent=String(e);}});
+  const bookInput=byId<HTMLInputElement>('import');
+  bookInput.addEventListener('change',async()=>{const file=bookInput.files?.[0];bookInput.value='';if(!file||!replaceAllowed())return;
+    try{if(file.size>JSON_MAX)throw Error('File exceeds import limit.');restore(await file.text());dirty=true;render();select(0,0);updateSheetTools();report('Imported '+file.name);}catch(e){report(String(e));}
+  });
   document.addEventListener('keydown',e=>{
     if(!(e.ctrlKey||e.metaKey))return;const key=e.key.toLowerCase();
     if(key==='s'){e.preventDefault();save();}
@@ -1183,5 +1241,6 @@ td[data-spill-child]{box-shadow:inset 0 -2px #88abc1;}#pivot-workspace summary{c
   .formula-row #validation-picker,#formula-suggestions{grid-column:1/-1}
   .formula-row .formula input{width:100%;min-width:0}
 }
+#delimited-dialog,#templates-dialog{width:min(660px,calc(100% - 24px));max-height:90vh;overflow:auto;border:1px solid #9ab6a7;border-radius:8px;padding:20px;color:#213a37}#delimited-dialog::backdrop,#templates-dialog::backdrop{background:#183d3588}.template-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px;margin:16px 0}.template-grid article{border:1px solid #c6dbd1;padding:12px;border-radius:6px}.template-grid h3{margin:0}.delimited-scroll{overflow:auto;max-height:40vh;margin:.5rem 0}.delimited-scroll td{border:1px solid var(--grid-line,#a0a0a0);white-space:pre-wrap;overflow-wrap:anywhere;min-width:5rem;padding:.4rem;max-width:20rem}
 </style>
 </body></html>

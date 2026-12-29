@@ -1,8 +1,8 @@
-# XLSX interoperability (development milestone v0.4)
+# XLSX interoperability (development milestone v0.6)
 
 Cellweave reads/writes standard Office Open XML ZIP workbooks from public
 format descriptions using the same Rust codec on native desktop and WASM.
-It is not a complete implementation of Microsoft Excel. Native JSON v4
+It is not a complete implementation of Microsoft Excel. Native JSON v5
 remains the lossless format for Cellweave documents.
 
 Supported: multiple visible worksheets, text (inline/shared/rich runs flattened),
@@ -11,7 +11,7 @@ references, sparse RGB font/fill styles, generic sans/serif/monospace fonts,
 font size/weight/italic/underline, thin four-sided borders, horizontal alignment,
 wrap, general/two-decimal/currency/percent/1900-system date display, column
 widths, merges, frozen rows/columns, numeric conditional fills, one exact-value
-multi-column exact and numeric-comparison filter per worksheet range, explicit inline validation lists and five chart types
+multi-column exact and numeric-comparison filter per worksheet range, explicit inline validation lists and six chart types (including single-series, non-stacked area)
 based on contiguous same-sheet tables. Exported chart series contain standard
 cell formulas and calculated caches, with original palette and automatic placement.
 Known newer formula function identifiers (XLOOKUP, CONCAT, LET, FILTER, SORT, UNIQUE, SEQUENCE) are normalized at
@@ -41,10 +41,14 @@ and complex validation/filter/conditional rules are outside this subset.
 Unsupported cell types/styles and recognized unsupported worksheet features
 are rejected; other presentation-only attributes may be ignored. Validation
 lists must fit the XLSX inline-list limit and cannot contain commas or quotes.
-Cellweave live pivot definitions are preserved in JSON. XLSX export creates
-separate ordinary values-only pivot report worksheets with column charts when
-the result fits the chart limits; importing those reports does not recreate
-live pivot definitions. New formula types are deliberately not evaluated outside the supported
+Cellweave live pivot definitions are preserved in JSON. XLSX supports native
+worksheet-backed, single-row-axis SUM pivots with text groups, numeric values,
+unique text headers and homogeneous nonempty source fields (up to 32,768 cache
+cells). Other pivot shapes export separate values-only report sheets and column
+charts where supported. Supported native imports restore a live pivot and retain
+the imported report sheet as ordinary cells; re-export can create a fresh report
+sheet. Unsupported layouts retain cached worksheet cells without claiming a live
+pivot; malformed relationships and cache records are rejected. New formula types are deliberately not evaluated outside the supported
 deterministic engine. Import uses original formulas, never trusts stale caches.
 Neither imports nor exports fetch external resources or execute macros.
 
@@ -97,3 +101,18 @@ Calc. Cellweave's own XLSX round-trip tests verify its spill references.
 A Calc re-save may rewrite formulas, styles and metadata beyond this import
 subset; it is not a lossless round-trip claim. Microsoft Excel itself was
 not exercised on these machines.
+
+A synthetic native pivot was independently opened and refreshed in Calc on
+Omarchy. The editable DataPilot named Revenue initially held East=19,
+West=52, total=71. Editing Source!B2 from 12 to 20 and refreshing produced
+West=60 and total=79. Cellweave imported the independently resaved workbook
+and a further edit to 25 produced West=65 and total=84. Reproduction
+requires LibreOffice and its Python UNO bindings (optional, not an app
+dependency):
+
+```sh
+qa=$(mktemp -d)
+cargo run --locked -p cellweave-xlsx --example pivot_interop -- "$qa/cellweave.xlsx"
+python3 scripts/verify-native-pivot.py "$qa"
+cargo run --locked -p cellweave-xlsx --example pivot_interop -- "$qa/refreshed.xlsx" verify-refreshed
+```

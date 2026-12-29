@@ -22,11 +22,23 @@ test('formula error and recovery, jump to sparse cells, download and open',async
 test('CSV imports quoted values and exports calculated values; failed import preserves data',async({page})=>{
  await ready(page);page.on('dialog',d=>d.accept());
  await ribbon(page,'File');await page.locator('#csv-import').setInputFiles({name:'fixture.csv',mimeType:'text/csv',buffer:Buffer.from('"a,b",5\r\nTotal,=B1*2\r\n')});
+ await expect(page.getByRole('dialog')).toBeVisible();await expect(page.locator('#delimited-preview')).toContainText('a,b');await page.getByRole('button',{name:'Import worksheet'}).click();
  await expect(cell(page,0,0)).toHaveText('a,b');await expect(cell(page,1,1)).toHaveText('10');
  const pending=page.waitForEvent('download');await ribbon(page,'File');await page.getByRole('button',{name:'Export CSV values'}).click();const dl=await pending;
  const {readFile}=await import('node:fs/promises');expect(await readFile(await dl.path(),'utf8')).toBe('"a,b",5\r\nTotal,10\r\n');
  await ribbon(page,'File');await page.locator('#csv-import').setInputFiles({name:'bad.csv',mimeType:'text/csv',buffer:Buffer.from('"bad')});
- await expect(page.locator('#result')).toContainText('Invalid or oversized CSV');await expect(cell(page,1,1)).toHaveText('10');
+ await expect(page.locator('#delimited-status')).toContainText('Invalid or oversized delimited text');await expect(page.getByRole('button',{name:'Import worksheet'})).toBeDisabled();await page.getByRole('button',{name:'Cancel'}).click();await expect(cell(page,1,1)).toHaveText('10');
+});
+test('delimited preview detects TSV and semicolon and imports text atomically',async({page})=>{
+ await ready(page);await edit(page,0,0,'original');
+ await ribbon(page,'File');await page.locator('#csv-import').setInputFiles({name:'fixture.tsv',mimeType:'text/tab-separated-values',buffer:Buffer.from('Name\tCode\nWest\t001\nEast\t=1+2')});
+ await expect(page.locator('#delimited-status')).toHaveText('Detected delimiter: Tab');await expect(page.locator('#delimited-preview')).toContainText('001');
+ await page.getByLabel('Delimiter',{exact:true}).selectOption('44');await expect(page.locator('#delimited-status')).toHaveText('Detected delimiter: Comma');
+ await page.getByLabel('Delimiter',{exact:true}).selectOption('9');await page.getByLabel('Import all fields as text').check();
+ await page.getByRole('button',{name:'Import worksheet'}).click();await expect(cell(page,1,1)).toHaveText('001');await expect(cell(page,2,1)).toHaveText('=1+2');
+ await page.getByRole('button',{name:'Undo',exact:true}).click();await expect(cell(page,0,0)).toHaveText('original');
+ await ribbon(page,'File');await page.locator('#csv-import').setInputFiles({name:'fixture.csv',mimeType:'text/csv',buffer:Buffer.from('Name;Code\nWest;12\nEast;=B2+8')});
+ await expect(page.locator('#delimited-status')).toHaveText('Detected delimiter: Semicolon');await page.getByRole('button',{name:'Cancel'}).click();await expect(cell(page,0,0)).toHaveText('original');
 });
 test('narrow viewport contains the scrollable worksheet',async({page})=>{
  await page.setViewportSize({width:390,height:844});await ready(page);
@@ -355,11 +367,12 @@ test('filter hides rows dynamically after edit and stops safely at the formula b
  await page.getByRole('button',{name:'Undo',exact:true}).click();await expect(page.locator('#filter-count')).toHaveText('1 hidden');await expect(cell(page,2,0)).toHaveCount(0);
 });
 
-test('all five chart types stay live, editable and stored with the workbook',async({page,context})=>{
+test('all six chart types stay live, editable and stored with the workbook',async({page,context})=>{
  await ready(page);for(const [r,c,v] of [[0,0,'Quarter'],[0,1,'Sales'],[1,0,'1'],[1,1,'5'],[2,0,'2'],[2,1,'=B2*2']])await edit(page,r,c,v);
  await page.getByLabel('Chart title').fill('Sales chart');await page.getByLabel('Source range').fill('A1:B3');await page.getByRole('button',{name:'Add chart',exact:true}).click();
  const chart=page.locator('.chart-card');await expect(chart).toHaveCount(1);await expect(chart.locator('rect[data-value="10"]')).toHaveCount(1);
- for(const [kind,selector] of [[1,'rect'],[2,'circle'],[3,'path'],[4,'circle']]){await page.getByLabel('Chart type').selectOption(String(kind));await page.getByRole('button',{name:'Update chart',exact:true}).click();await expect(chart).toHaveAttribute('data-kind',String(kind));await expect(chart.locator(selector+'[data-value="10"]')).toHaveCount(1);}
+ for(const [kind,selector] of [[1,'rect'],[2,'circle'],[3,'path'],[4,'circle'],[5,'circle']]){await page.getByLabel('Chart type').selectOption(String(kind));await page.getByRole('button',{name:'Update chart',exact:true}).click();await expect(chart).toHaveAttribute('data-kind',String(kind));await expect(chart.locator(selector+'[data-value="10"]')).toHaveCount(1);}
+ await expect(chart.locator('path[data-area="true"]')).toHaveCount(1);
  await edit(page,1,1,'7');await expect(chart.locator('circle[data-value="14"]')).toHaveCount(1);
  await chart.getByText('View chart data').click();await expect(chart.locator('table')).toContainText('14');
  await page.getByRole('button',{name:'Save locally'}).click();await expect(page.locator('#runtime')).toHaveText('Offline ready',{timeout:20000});
@@ -477,6 +490,10 @@ test('pivot worksheet groups and filters recalculate with live chart and save',a
  await expect(page.locator('#pivot-result tfoot')).toContainText('18');
  await expect(page.locator('#pivot-chart svg')).toBeVisible();
  await expect(page.locator('#pivot-result tbody')).toContainText('East');
+ await page.getByLabel('Report row order').selectOption('asc');await expect(page.locator('#pivot-result tbody tr').first()).toContainText('West');
+ await page.getByLabel('Show values').selectOption('share');await expect(page.locator('#pivot-result tfoot')).toContainText('100.0%');
+ await expect(page.locator('#pivot-result tbody tr').first()).toContainText('44.4%');
+ await page.getByLabel('Show values').selectOption('raw');await page.getByLabel('Report row order').selectOption('label');
  await page.getByLabel('Filter column (optional)').fill('B');await page.getByLabel('Filter value',{exact:true}).fill('Jan');await page.locator('#pivot-save').click();
  await expect(page.locator('#pivot-result tfoot')).toContainText('12');
  await edit(page,2,2,'10');await expect(page.locator('#pivot-result tfoot')).toContainText('14');
@@ -484,6 +501,20 @@ test('pivot worksheet groups and filters recalculate with live chart and save',a
  await page.locator('#pivot-workspace summary').click();await expect(page.locator('#pivot-result tfoot')).toContainText('14');
  await page.getByLabel('Go to cell').fill('E1');await page.getByRole('button',{name:'Go',exact:true}).click();
  await page.locator('#pivot-materialize').click();await expect(cell(page,1,4)).toHaveText('East');
+});
+
+test('native XLSX pivot survives interchange and recalculates from source',async({page})=>{
+ await ready(page);
+ for(const [r,c,v] of [[0,0,'Region'],[0,1,'Amount'],[1,0,'West'],[1,1,'12'],[2,0,'West'],[2,1,'40'],[3,0,'East'],[3,1,'19']])await edit(page,r,c,v);
+ await page.getByLabel('Go to cell').fill('A1:B4');await page.getByRole('button',{name:'Go',exact:true}).click();
+ await page.locator('#pivot-workspace summary').click();await page.locator('#pivot-use-selection').click();
+ await page.getByLabel('Pivot name').fill('Revenue');await page.locator('#pivot-value').fill('B');await page.locator('#pivot-save').click();
+ await expect(page.locator('#pivot-result tfoot')).toContainText('71');
+ await ribbon(page,'File');const [dl]=await Promise.all([page.waitForEvent('download'),page.getByRole('button',{name:'Download XLSX',exact:true}).click()]);
+ await page.locator('#xlsx-import').setInputFiles(await dl.path());
+ await expect(page.locator('#pivot-selected')).toHaveValue('Revenue');
+ await expect(page.locator('#pivot-result tfoot')).toContainText('71');
+ await edit(page,1,1,'20');await expect(page.locator('#pivot-result tfoot')).toContainText('79');
 });
 
 test('dynamic FILTER spill tracks table expansion collisions undo and offline save',async({page,context})=>{
@@ -656,7 +687,7 @@ test('table manager header picker sorts records and filters appended rows withou
 });
 
 test('Harborlight planner offline example links cash, validated assumptions and inventory',async({page,context})=>{
- await ready(page);await expect(page.locator('.sub')).toContainText('v0.5');await ribbon(page,'File');await page.getByRole('button',{name:'Operations planner'}).click();
+ await ready(page);await expect(page.locator('.sub')).toContainText('v0.6');await ribbon(page,'File');await page.getByRole('button',{name:'Operations planner'}).click();
  await expect(cell(page,3,1)).toHaveText('$173100.00');await expect(cell(page,7,1)).toHaveText('$7523.00');await expect(cell(page,8,1)).toHaveText('18');
  const payment=await cell(page,6,1).textContent();await page.getByRole('button',{name:'Assumptions',exact:true}).click();await edit(page,2,1,'1');await expect(page.locator('#result')).toContainText('rejected by validation');await edit(page,2,1,'0.08');
  await page.getByRole('button',{name:'Overview',exact:true}).click();await expect(cell(page,6,1)).not.toHaveText(payment);
@@ -664,4 +695,21 @@ test('Harborlight planner offline example links cash, validated assumptions and 
  await expect(page.locator('#runtime')).toHaveText('Offline ready',{timeout:20000});await context.setOffline(true);await page.reload();await ready(page);
  await page.getByRole('button',{name:'Overview',exact:true}).click();await expect(cell(page,3,1)).toHaveText('$173100.00');await expect(cell(page,6,1)).not.toHaveText(payment);
  await ribbon(page,'File');const [dl]=await Promise.all([page.waitForEvent('download'),page.getByRole('button',{name:'Download XLSX',exact:true}).click()]);await page.locator('#xlsx-import').setInputFiles(await dl.path());await expect(cell(page,3,1)).toHaveText('$173100.00');
+});
+
+test('reusable templates work offline and are fresh independently editable workbooks',async({page,context})=>{
+ await ready(page);await expect(page.locator('#runtime')).toHaveText('Offline ready',{timeout:20000});
+ await context.setOffline(true);await ribbon(page,'File');await page.getByRole('button',{name:'Templates',exact:true}).click();
+ await page.getByRole('button',{name:'Use cash flow template'}).click();await expect(cell(page,0,0)).toHaveText('Month');
+ await edit(page,1,1,'100');await edit(page,1,2,'70');await edit(page,1,3,'30');
+ await page.getByRole('button',{name:'Forecast',exact:true}).click();await expect(cell(page,1,1)).toHaveText('140');
+ await expect(page.locator('.chart-card[data-kind="5"]')).toHaveCount(1);
+ await ribbon(page,'File');const [dl]=await Promise.all([page.waitForEvent('download'),page.getByRole('button',{name:'Download XLSX',exact:true}).click()]);
+ page.on('dialog',d=>d.accept());await page.locator('#xlsx-import').setInputFiles(await dl.path());
+ await page.getByRole('button',{name:'Forecast',exact:true}).click();await expect(page.locator('.chart-card[data-kind="5"]')).toHaveCount(1);
+ await ribbon(page,'File');await page.getByRole('button',{name:'Templates',exact:true}).click();
+ await page.getByRole('button',{name:'Use project tracker template'}).click();
+ await edit(page,1,0,'Design');await edit(page,1,3,'8');await edit(page,1,4,'3');await page.getByRole('button',{name:'Progress',exact:true}).click();await expect(cell(page,3,1)).toHaveText('5');
+ await ribbon(page,'File');await page.getByRole('button',{name:'Templates',exact:true}).click();await page.getByRole('button',{name:'Use cash flow template'}).click();
+ await expect(cell(page,1,1)).toHaveText('0');
 });

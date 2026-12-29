@@ -961,8 +961,10 @@ impl Editor {
                 self.dirty = false;
             }
             FileAction::ImportCsv => {
+                let text = as_text(&bytes)?;
                 let next =
-                    Sheet::from_csv(as_text(&bytes)?).map_err(|e| format!("CSV import: {e:?}"))?;
+                    Sheet::from_delimited(text, cellweave_core::detect_delimiter(text), false)
+                        .map_err(|e| format!("Delimited import: {e:?}"))?;
                 self.book
                     .replace_sheet(self.active, next)
                     .map_err(|e| e.to_string())?;

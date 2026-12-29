@@ -4,7 +4,7 @@ export type ChartSnapshot = {
   index: number; kind: number; title: string; range: [number, number, number, number];
   data: ChartData | null;
 };
-export const chartKinds = ['Column', 'Bar', 'Line', 'Pie', 'Scatter'] as const;
+export const chartKinds = ['Column', 'Bar', 'Line', 'Pie', 'Scatter', 'Area'] as const;
 const palette = ['#176f61','#d97732','#4369ad','#a34c80','#887126','#50a5a4','#844c39','#6579a0','#4a863e','#b24c4c','#7764a5','#3388ac','#bf9d37','#587a69','#873b70','#46566c'];
 const NS = 'http://www.w3.org/2000/svg';
 const W=720,H=330,L=80,R=24,T=24,B=64,PW=W-L-R,PH=H-T-B;
@@ -44,11 +44,11 @@ function dataTable(data:ChartData){
   return details;
 }
 function drawCartesian(el:SVGSVGElement,data:ChartData,kind:number){
-  const scatter=kind===4,horizontal=kind===1,grouped=kind===0||horizontal;
+  const scatter=kind===4,horizontal=kind===1,grouped=kind===0||horizontal,area=kind===5;
   const points=data.series.flatMap(s=>s.values.filter((n):n is number=>n!==null));
   const xPoints=data.x.filter((n):n is number=>n!==null);
   if(!points.length||(scatter&&!xPoints.length)){emptyPlot(el,'No numeric data to plot.');return;}
-  const scale=numberRange(points,grouped),xScale=numberRange(xPoints,false);
+  const scale=numberRange(points,grouped||area),xScale=numberRange(xPoints,false);
   const count=Math.max(1,data.labels.length),nSeries=Math.max(1,data.series.length);
   const zero=scale.at(0);
   const x=(v:number)=>L+v*PW,y=(v:number)=>T+(1-v)*PH;
@@ -76,10 +76,12 @@ function drawCartesian(el:SVGSVGElement,data:ChartData,kind:number){
       el.append(mark(svg('rect',{...attrs,fill:color,'data-value':value}),data.labels[i]+' · '+series.name+': '+fmt(value)));
     }));
   }else data.series.forEach((series,j)=>{
-    let path='',connected=false;const color=palette[j%palette.length];
+    let path='',connected=false,prior:[number,number]|null=null;const color=palette[j%palette.length];
     series.values.forEach((value,i)=>{
-      const xv=scatter?data.x[i]:null;if(value===null||(scatter&&xv===null)){connected=false;return;}
+      const xv=scatter?data.x[i]:null;if(value===null||(scatter&&xv===null)){connected=false;prior=null;return;}
       const px=scatter?x(xScale.at(xv!)):L+(i+.5)*PW/count,py=y(scale.at(value));
+      if(area&&prior)el.prepend(svg('path',{d:'M '+prior[0]+' '+y(zero)+' L '+prior[0]+' '+prior[1]+' L '+px+' '+py+' L '+px+' '+y(zero)+' Z',fill:color,'fill-rule':'evenodd','fill-opacity':0.35,'data-area':'true'}));
+      prior=[px,py];
       if(!scatter){path+=(connected?'L':'M')+px+' '+py+' ';connected=true;}
       el.append(mark(svg('circle',{cx:px,cy:py,r:scatter?4:3.2,fill:color,'data-value':value}),data.labels[i]+' · '+series.name+': '+fmt(value)));
     });
