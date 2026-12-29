@@ -350,3 +350,24 @@ test('filter hides rows dynamically after edit and stops safely at the formula b
  await edit(page,1,0,'=SUM(A1:XFD1048576)');await expect(page.locator('#filter-count')).toHaveText('Filter paused');await expect(page.locator('#result')).toContainText('Filter paused');await expect(cell(page,2,0)).toHaveText('No');
  await page.getByRole('button',{name:'Undo',exact:true}).click();await expect(page.locator('#filter-count')).toHaveText('1 hidden');await expect(cell(page,2,0)).toHaveCount(0);
 });
+
+test('all five chart types stay live, editable and stored with the workbook',async({page,context})=>{
+ await ready(page);for(const [r,c,v] of [[0,0,'Quarter'],[0,1,'Sales'],[1,0,'1'],[1,1,'5'],[2,0,'2'],[2,1,'=B2*2']])await edit(page,r,c,v);
+ await page.getByLabel('Chart title').fill('Sales chart');await page.getByLabel('Source range').fill('A1:B3');await page.getByRole('button',{name:'Add chart',exact:true}).click();
+ const chart=page.locator('.chart-card');await expect(chart).toHaveCount(1);await expect(chart.locator('rect[data-value="10"]')).toHaveCount(1);
+ for(const [kind,selector] of [[1,'rect'],[2,'circle'],[3,'path'],[4,'circle']]){await page.getByLabel('Chart type').selectOption(String(kind));await page.getByRole('button',{name:'Update chart',exact:true}).click();await expect(chart).toHaveAttribute('data-kind',String(kind));await expect(chart.locator(selector+'[data-value="10"]')).toHaveCount(1);}
+ await edit(page,1,1,'7');await expect(chart.locator('circle[data-value="14"]')).toHaveCount(1);
+ await chart.getByText('View chart data').click();await expect(chart.locator('table')).toContainText('14');
+ await page.getByRole('button',{name:'Save locally'}).click();await expect(page.locator('#runtime')).toHaveText('Offline ready',{timeout:20000});
+ await context.setOffline(true);await page.reload();await expect(chart.locator('circle[data-value="14"]')).toHaveCount(1);
+ await chart.getByRole('button',{name:'Edit chart'}).click();await page.getByRole('button',{name:'Remove chart',exact:true}).click();await expect(chart).toHaveCount(0);
+ await page.getByRole('button',{name:'Undo',exact:true}).click();await expect(chart).toHaveCount(1);
+});
+test('household budget and sales dashboard examples are complete interactive workbooks',async({page})=>{
+ await ready(page);await page.getByRole('button',{name:'Household budget',exact:true}).click();await expect(cell(page,0,0)).toHaveText('January household budget');await expect(page.locator('.chart-card')).toHaveCount(2);
+ await expect(cell(page,8,4)).toHaveText('Over budget');await page.getByRole('button',{name:'Transactions',exact:true}).click();
+ await cell(page,1,1).click();await expect(page.getByLabel('Allowed value')).toHaveValue('Rent');
+ await edit(page,1,2,'1500');await page.getByRole('button',{name:'Budget',exact:true}).click();await expect(cell(page,3,2)).toHaveText('$1500.00');await expect(cell(page,3,3)).toHaveText('$-100.00');
+ page.once('dialog',d=>d.accept());await page.getByRole('button',{name:'Sales dashboard',exact:true}).click();await expect(cell(page,0,0)).toHaveText('Quarterly sales dashboard');await expect(page.locator('.chart-card')).toHaveCount(2);
+ await expect(cell(page,3,1)).toHaveText('$1350.00');await page.getByRole('button',{name:'Orders',exact:true}).click();await edit(page,1,2,'20');await page.getByRole('button',{name:'Dashboard',exact:true}).click();await expect(cell(page,3,1)).toHaveText('$1386.00');
+});

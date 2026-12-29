@@ -1200,3 +1200,83 @@ mod filter_budget_abi {
         assert_eq!(cw_filter(0, 0, 1, 0, 0, 1), 0);
     }
 }
+
+#[unsafe(no_mangle)]
+pub extern "C" fn cw_chart_count() -> u32 {
+    STATE.with_borrow(|s| {
+        s.book
+            .sheet(s.active)
+            .expect("active sheet")
+            .charts()
+            .count() as u32
+    })
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn cw_chart_edit(index: u32, r1: u32, c1: u32, r2: u32, c2: u32, kind: u32) -> u32 {
+    let (Some(first), Some(last), Ok(kind)) = (
+        Address::new(r1, c1),
+        Address::new(r2, c2),
+        u8::try_from(kind),
+    ) else {
+        return 0;
+    };
+    STATE.with_borrow_mut(|s| {
+        let Ok(title) = std::str::from_utf8(&s.input) else {
+            return 0;
+        };
+        let Some(chart) = cellweave_core::ChartSpec::new(
+            cellweave_core::CellRange::new(first, last),
+            kind,
+            title.to_owned(),
+        ) else {
+            return 0;
+        };
+        u32::from(
+            s.book
+                .edit_chart(s.active, index as usize, Some(chart))
+                .is_ok(),
+        )
+    })
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn cw_chart_remove(index: u32) -> u32 {
+    STATE.with_borrow_mut(|s| u32::from(s.book.edit_chart(s.active, index as usize, None).is_ok()))
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn cw_chart_snapshot(index: u32) -> *const u8 {
+    STATE.with_borrow_mut(|s| {
+        s.output.clear();
+        let Ok(snapshot) = cellweave_workbook::chart_snapshot(&s.book, s.active, index as usize)
+        else {
+            return std::ptr::null();
+        };
+        s.output = snapshot.into_bytes();
+        s.output.as_ptr()
+    })
+}
+#[cfg(test)]
+mod chart_snapshot_abi {
+    use super::*;
+    #[test]
+    fn chart_crud_and_invalid_requests() {
+        cw_clear();
+        assert_eq!(cw_chart_count(), 0);
+        assert!(cw_chart_snapshot(0).is_null());
+        assert_eq!(cw_chart_remove(0), 0);
+        cw_input(6);
+        STATE.with_borrow_mut(|s| s.input.copy_from_slice(b"Report"));
+        assert_eq!(cw_chart_edit(0, 0, 0, 1, 1, 0), 1);
+        assert_eq!(cw_chart_count(), 1);
+        assert_eq!(cw_chart_edit(2, 0, 0, 1, 1, 0), 0);
+        assert_eq!(cw_chart_edit(0, 0, 0, u32::MAX, 1, 0), 0);
+        assert_eq!(cw_chart_edit(0, 0, 0, 1, 1, 256), 0);
+        assert_eq!(cw_chart_edit(0, 0, 0, 1, 1, 9), 0);
+        cw_input(1);
+        STATE.with_borrow_mut(|s| s.input[0] = 0xff);
+        assert_eq!(cw_chart_edit(0, 0, 0, 1, 1, 0), 0);
+        assert!(!cw_chart_snapshot(0).is_null());
+        STATE.with_borrow(|s| assert!(std::str::from_utf8(&s.output).unwrap().contains("Report")));
+        assert_eq!(cw_chart_remove(0), 1);
+        assert_eq!(cw_chart_count(), 0);
+    }
+}

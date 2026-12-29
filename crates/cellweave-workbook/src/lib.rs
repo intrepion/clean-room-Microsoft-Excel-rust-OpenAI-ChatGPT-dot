@@ -792,3 +792,54 @@ mod chart_codec {
         assert_eq!(encode_workbook(&copy).unwrap(), data);
     }
 }
+
+/// Host-facing chart description and current calculated data. A chart whose
+/// evaluation exceeds the budget remains editable and reports an unavailable
+/// data payload; callers must not substitute zeros.
+pub fn chart_snapshot(book: &Workbook, id: SheetId, index: usize) -> Result<String, WorkbookError> {
+    let chart = book
+        .sheet(id)
+        .ok_or(WorkbookError::Sheet)?
+        .charts()
+        .nth(index)
+        .ok_or(WorkbookError::Address)?;
+    let range = chart.range();
+    let data=book.chart_data(id,index).ok().map(|data|serde_json::json!({
+        "labels":data.labels,"x":data.x,
+        "series":data.series.into_iter().map(|s|serde_json::json!({"name":s.name,"values":s.values})).collect::<Vec<_>>()
+    }));
+    let json=serde_json::to_string(&serde_json::json!({"index":index,"kind":chart.kind(),"title":chart.title(),"range":[range.first().row(),range.first().col(),range.last().row(),range.last().col()],"data":data})).map_err(|_|WorkbookError::Format)?;
+    if json.len() > MAX_WORKBOOK_BYTES {
+        return Err(WorkbookError::Limit);
+    }
+    Ok(json)
+}
+#[cfg(test)]
+mod snapshot_tests {
+    use super::*;
+    #[test]
+    fn snapshots_keep_metadata_when_calculation_fails() {
+        let mut b = Workbook::default();
+        let id = b.first_sheet();
+        let a = Address::parse("A1").unwrap();
+        let last = Address::parse("B2").unwrap();
+        let chart = cellweave_core::ChartSpec::new(
+            cellweave_core::CellRange::new(a, last),
+            0,
+            "Report".into(),
+        )
+        .unwrap();
+        b.edit_chart(id, 0, Some(chart)).unwrap();
+        let v: serde_json::Value =
+            serde_json::from_str(&chart_snapshot(&b, id, 0).unwrap()).unwrap();
+        assert_eq!(v["range"], serde_json::json!([0, 0, 1, 1]));
+        assert_eq!(v["data"]["series"][0]["values"], serde_json::json!([null]));
+        b.set(id, last, "=SUM(A1:XFD1048576)").unwrap();
+        let v: serde_json::Value =
+            serde_json::from_str(&chart_snapshot(&b, id, 0).unwrap()).unwrap();
+        assert!(v["data"].is_null());
+        assert_eq!(v["title"], "Report");
+        assert_eq!(chart_snapshot(&b, 999, 0), Err(WorkbookError::Sheet));
+        assert_eq!(chart_snapshot(&b, id, 1), Err(WorkbookError::Address));
+    }
+}
