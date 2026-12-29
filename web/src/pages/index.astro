@@ -645,7 +645,7 @@ function goto(){
     report('Selected '+ranges.map(rangeText).join(', ')+'.');
   }catch(e){report(String(e));}
 }
-function save(){try{const data=workbook(),version=JSON.parse(data).version;if(version===4){localStorage.setItem(advancedStorage,data);}else if(version===3){localStorage.setItem(styledStorage,data);localStorage.removeItem(advancedStorage);}else{localStorage.setItem(storage,data);localStorage.removeItem(styledStorage);localStorage.removeItem(advancedStorage);}dirty=false;report('Workbook saved locally.');}catch(e){report('Could not save locally: '+String(e));}}
+function save(){try{const data=workbook(),version=JSON.parse(data).version;if(version>=4){localStorage.setItem(advancedStorage,data);}else if(version===3){localStorage.setItem(styledStorage,data);localStorage.removeItem(advancedStorage);}else{localStorage.setItem(storage,data);localStorage.removeItem(styledStorage);localStorage.removeItem(advancedStorage);}dirty=false;report('Workbook saved locally.');}catch(e){report('Could not save locally: '+String(e));}}
 function download(name:string,content:string|Uint8Array,type:string){const url=URL.createObjectURL(new Blob([typeof content==='string'?content:new Uint8Array(content)],{type}));const a=document.createElement('a');a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}
 function replaceAllowed(){return !dirty||confirm('Replace the current unsaved workbook?');}
 function sample(){if(!replaceAllowed())return;engine.cw_clear();copied=null;for(const [r,c,v] of [

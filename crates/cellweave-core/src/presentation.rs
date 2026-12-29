@@ -106,6 +106,7 @@ pub(super) fn date_serial(mut year: i64, month: i64, day: i64) -> Option<f64> {
 pub(super) struct Presentation {
     pub styles: BTreeMap<Address, CellStyle>,
     pub widths: BTreeMap<u32, u16>,
+    pub axis_layout: super::axis_layout::AxisLayout,
     pub conditions: Vec<ConditionalRule>,
     pub merges: Vec<CellRange>,
     pub validations: Vec<ValidationRule>,
@@ -118,6 +119,7 @@ impl Presentation {
     pub fn len(&self) -> usize {
         self.styles.len()
             + self.widths.len()
+            + self.axis_layout.len()
             + self.conditions.len()
             + self.merges.len()
             + self.validations.len()
@@ -129,6 +131,7 @@ impl Presentation {
     pub fn weight(&self) -> usize {
         self.styles.len() * 96
             + self.widths.len() * 32
+            + self.axis_layout.len() * 32
             + self.conditions.len() * 64
             + self.merges.len() * 32
             + self
@@ -177,6 +180,49 @@ impl Presentation {
         }
         self.widths.insert(column, width);
         Ok(())
+    }
+    pub fn resize_rows(
+        &mut self,
+        first: u32,
+        last: u32,
+        height: Option<u16>,
+    ) -> Result<(), CellError> {
+        self.axis_layout.resize(
+            first,
+            last,
+            height,
+            MAX_PRESENTATION_ITEMS.saturating_sub(self.len()),
+        )
+    }
+    pub fn hide_axis(
+        &mut self,
+        axis: super::Axis,
+        first: u32,
+        last: u32,
+        hide: bool,
+    ) -> Result<(), CellError> {
+        self.axis_layout.hide(
+            axis,
+            first,
+            last,
+            hide,
+            MAX_PRESENTATION_ITEMS.saturating_sub(self.len()),
+        )
+    }
+    pub fn set_axis_group(
+        &mut self,
+        axis: super::Axis,
+        first: u32,
+        last: u32,
+        collapsed: Option<bool>,
+    ) -> Result<(), CellError> {
+        self.axis_layout.group(
+            axis,
+            first,
+            last,
+            collapsed,
+            MAX_PRESENTATION_ITEMS.saturating_sub(self.len()),
+        )
     }
     pub fn shifted(&self, edit: &super::references::AxisEdit) -> Result<Self, CellError> {
         let mut next = Self::default();
@@ -280,6 +326,10 @@ impl Presentation {
         }
         next.set_frozen(frozen.0, frozen.1)?;
         next.print = self.print.as_ref().map(|p| p.shifted(edit)).transpose()?;
+        next.axis_layout = self.axis_layout.shifted(edit)?;
+        if next.len() > MAX_PRESENTATION_ITEMS {
+            return Err(CellError::Limit);
+        }
         Ok(next)
     }
     pub fn set_print(&mut self, settings: Option<super::PrintSettings>) -> Result<(), CellError> {
@@ -370,6 +420,7 @@ impl Presentation {
                     .or_insert(height);
             }
         }
+        heights.extend(self.axis_layout.heights.iter().map(|(&r, &h)| (r, h)));
         heights
     }
 }
