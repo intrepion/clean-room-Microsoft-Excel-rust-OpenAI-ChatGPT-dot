@@ -822,6 +822,51 @@ mod print_layout_tests {
         assert!(sheet.print_settings().unwrap().header.is_empty());
     }
     #[test]
+    fn unsupported_print_variants_do_not_masquerade_as_supported_labels_or_fit() {
+        for attr in ["differentFirst", "differentOddEven"] {
+            let xml = crate::parse_xml(&format!(r#"<worksheet><pageMargins/><headerFooter {attr}="1"><oddHeader>&amp;CReport</oddHeader></headerFooter></worksheet>"#)).unwrap();
+            let mut sheet = Sheet::default();
+            read_options(&xml, &mut sheet, &[]).unwrap();
+            assert!(sheet.print_settings().unwrap().header.is_empty());
+        }
+        for setup in [
+            r#"fitToWidth="2" fitToHeight="0""#,
+            r#"fitToWidth="1" fitToHeight="1""#,
+        ] {
+            let xml = crate::parse_xml(&format!(r#"<worksheet><sheetPr><pageSetUpPr fitToPage="true"/></sheetPr><pageSetup {setup}/></worksheet>"#)).unwrap();
+            let mut sheet = Sheet::default();
+            read_options(&xml, &mut sheet, &[]).unwrap();
+            assert!(!sheet.print_settings().unwrap().fit_width);
+        }
+        let mut book = cellweave_core::Workbook::default();
+        let id = book.first_sheet();
+        for p in [
+            cellweave_core::PrintSettings {
+                header: "Header only".into(),
+                ..Default::default()
+            },
+            cellweave_core::PrintSettings {
+                footer: "Footer only".into(),
+                ..Default::default()
+            },
+            cellweave_core::PrintSettings {
+                page_numbers: true,
+                ..Default::default()
+            },
+        ] {
+            book.set_print_settings(id, Some(p.clone())).unwrap();
+            let bytes = crate::encode_xlsx(&book).unwrap();
+            assert_eq!(
+                crate::decode_xlsx(&bytes)
+                    .unwrap()
+                    .sheet(id)
+                    .unwrap()
+                    .print_settings(),
+                Some(&p)
+            );
+        }
+    }
+    #[test]
     fn standard_print_options_and_area_round_trip() {
         let mut book = cellweave_core::Workbook::default();
         let id = book.first_sheet();
