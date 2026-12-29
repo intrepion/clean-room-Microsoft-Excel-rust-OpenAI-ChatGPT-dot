@@ -894,7 +894,7 @@ impl Workbook {
         let mut eval = self.audit_evaluation(MAX_WORK);
         super::references::formula_references(&mut eval, id, origin, formula)
     }
-    fn audit_evaluation(&self, work: usize) -> Evaluation<'_> {
+    pub(super) fn audit_evaluation(&self, work: usize) -> Evaluation<'_> {
         Evaluation {
             source: Source::Book(&self.data),
             spills: self.spill_state(),

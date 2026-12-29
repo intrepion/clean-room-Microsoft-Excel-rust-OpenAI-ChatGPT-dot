@@ -162,3 +162,11 @@ WASM 1914/1914 and 184/184; workbook 988/1004 and 76/82; desktop
 - The original service example exercises local/offline navigation and edits,
   and independently recalculates and resaves through Calc before Cellweave
   reimport/recalculation. See [v0.8](v08-milestone.md).
+
+
+v0.9 adds selection summary regression tests for mixed types, overlapping ranges,
+arrays, errors, overflow and bounded aggregate work; two intentional mutations
+detect incorrect sum and error counts. Browser checks exercise combobox
+active-descendant/focus, atomic keyboard fill and large sparse workbook offline
+navigation. The real prior-artifact upgrade script also validates both stacked
+chart kinds and cross-sheet recalculation from the actual v0.8 web artifact.

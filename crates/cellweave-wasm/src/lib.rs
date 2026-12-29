@@ -2255,30 +2255,63 @@ mod print_abi {
     }
 }
 
+fn selection_ranges(input: &[u8]) -> Option<Vec<cellweave_core::CellRange>> {
+    let (records, rest) = input.as_chunks::<16>();
+    if !rest.is_empty() || records.len() > 16 {
+        return None;
+    }
+    let mut ranges = Vec::new();
+    for record in records {
+        let mut words = [0; 4];
+        for (v, bytes) in words.iter_mut().zip(record.as_chunks::<4>().0) {
+            *v = u32::from_le_bytes(*bytes);
+        }
+        let [r1, c1, r2, c2] = words;
+        ranges.push(cellweave_core::CellRange::new(
+            Address::new(r1, c1)?,
+            Address::new(r2, c2)?,
+        ));
+    }
+    Some(ranges)
+}
 #[unsafe(no_mangle)]
 pub extern "C" fn cw_format_ranges(field: u32, value: u32) -> u32 {
     STATE.with_borrow_mut(|s| {
-        let (records, rest) = s.input.as_chunks::<16>();
-        if !rest.is_empty() || records.len() > 16 {
+        let Some(ranges) = selection_ranges(&s.input) else {
             return 0;
-        }
-        let mut ranges = Vec::new();
-        for record in records {
-            let mut words = [0; 4];
-            for (v, bytes) in words.iter_mut().zip(record.as_chunks::<4>().0) {
-                *v = u32::from_le_bytes(*bytes);
-            }
-            let [r1, c1, r2, c2] = words;
-            let (Some(a), Some(b)) = (Address::new(r1, c1), Address::new(r2, c2)) else {
-                return 0;
-            };
-            ranges.push(cellweave_core::CellRange::new(a, b));
-        }
+        };
         u32::from(
             s.book
                 .format_ranges(s.active, &ranges, field as usize, value)
                 .is_ok(),
         )
+    })
+}
+/// Returns four integer counts and four optional floating-point values, tab-separated.
+/// Null means malformed or excessive selection; empty optional fields mean unavailable.
+#[unsafe(no_mangle)]
+pub extern "C" fn cw_selection_summary() -> *const u8 {
+    STATE.with_borrow_mut(|s| {
+        let Some(summary) = selection_ranges(&s.input)
+            .and_then(|ranges| s.book.selection_summary(s.active, &ranges))
+        else {
+            s.output.clear();
+            return std::ptr::null();
+        };
+        let number = |v: Option<f64>| v.map(|n| n.to_string()).unwrap_or_default();
+        s.output = format!(
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+            summary.cells,
+            summary.nonblank,
+            summary.numeric,
+            summary.errors,
+            number(summary.sum),
+            number(summary.average),
+            number(summary.min),
+            number(summary.max)
+        )
+        .into_bytes();
+        s.output.as_ptr()
     })
 }
 #[unsafe(no_mangle)]
@@ -2331,6 +2364,29 @@ mod multi_abi {
     }
     fn words(raw: &[u32]) {
         input(&raw.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<_>>())
+    }
+    #[test]
+    fn selection_summary_wire() {
+        cw_clear();
+        for (i, raw) in ["3", "=2*3", "'003", "=1/0"].into_iter().enumerate() {
+            input(raw.as_bytes());
+            assert_eq!(cw_set(0, i as u32), 1);
+        }
+        words(&[0, 0, 0, 2, 0, 1, 0, 4]);
+        assert!(!cw_selection_summary().is_null());
+        STATE.with_borrow(|s| assert_eq!(s.output, b"5\t4\t2\t1\t9\t4.5\t3\t6"));
+        words(&[0, 2, 0, 4]);
+        assert!(!cw_selection_summary().is_null());
+        STATE.with_borrow(|s| assert_eq!(s.output, b"3\t2\t0\t1\t\t\t\t"));
+        words(&[0, 0, 1, u32::MAX]);
+        assert!(cw_selection_summary().is_null());
+        assert_eq!(cw_output_len(), 0);
+        words(&[0, 0, 4096, 0]);
+        assert!(cw_selection_summary().is_null());
+        input(&[0; 15]);
+        assert!(cw_selection_summary().is_null());
+        input(&[]);
+        assert!(cw_selection_summary().is_null());
     }
     #[test]
     fn disjoint_format_and_value_kinds() {

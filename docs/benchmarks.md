@@ -151,3 +151,14 @@ three release-only runs took 2,873 / 2,848 / 2,811 µs for all 64 edits and
 queries (roughly 44 µs per combined iteration). The existing serial CI
 benchmark job now includes this workload. It measures the shared Rust
 calculation/model path, not a UI frame or PDF generation.
+
+
+### v0.9 selection summary workload
+
+`cargo run --locked --release -p cellweave-core --example selection_bench`
+uses 8,192 sparse data values and 2,048 cross-sheet formulas. It summarizes
+3,072 unique cells in two overlapping ranges following each of 32 deterministic
+edits; expected digest `3a774e9d3a774e9d`. Local Omarchy M1 Pro ARM64 release
+samples: 28,177 / 28,249 / 28,207 µs for all 32 edits and summaries (not browser
+or GPU timings). CI prints three samples serially, without instrumentation.
+This is an observed measurement, not a universal timing guarantee.

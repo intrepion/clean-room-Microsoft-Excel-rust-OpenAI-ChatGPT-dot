@@ -2738,3 +2738,61 @@ fn stacked_charts_use_separate_positive_negative_baselines_and_finite_geometry()
     assert!(ChartSpec::new(CellRange::new(a("A1"), a("B3")), 6, "One series".into()).is_none());
     assert!(ChartSpec::new(CellRange::new(a("A1"), a("C3")), 7, "Stacked".into()).is_some());
 }
+
+#[test]
+fn selection_summary_unique_numeric_cells_and_errors() {
+    use cellweave_core::{CellRange, MAX_SUMMARY_CELLS};
+    let mut w = Workbook::default();
+    let id = w.first_sheet();
+    for (cell, value) in [
+        ("A1", "4"),
+        ("A2", "=A1*2"),
+        ("A3", "'11"),
+        ("A4", "TRUE"),
+        ("A5", "=1/0"),
+    ] {
+        w.set(id, a(cell), value).unwrap();
+    }
+    let range = |x, y| CellRange::new(a(x), a(y));
+    let selection = [
+        range("A1", "A3"),
+        range("A2", "A6"),
+        range("XFD1048576", "XFD1048576"),
+    ];
+    let s = w.selection_summary(id, &selection).unwrap();
+    assert_eq!((s.cells, s.nonblank, s.numeric, s.errors), (7, 5, 2, 1));
+    assert_eq!(
+        (s.sum, s.average, s.min, s.max),
+        (Some(12.), Some(6.), Some(4.), Some(8.))
+    );
+    assert_eq!(w.selection_summary(id, &[]), None);
+    assert_eq!(w.selection_summary(u32::MAX, &selection), None);
+    assert_eq!(w.selection_summary(id, &[range("A1", "XFD1048576")]), None);
+    assert_eq!(
+        w.selection_summary(id, &[range("A1", "A4096")])
+            .unwrap()
+            .cells,
+        MAX_SUMMARY_CELLS as usize
+    );
+    assert_eq!(w.selection_summary(id, &[range("A1", "A1"); 17]), None);
+    let s = w.selection_summary(id, &[range("A3", "A7")]).unwrap();
+    assert_eq!((s.nonblank, s.numeric, s.errors), (3, 0, 1));
+    assert_eq!((s.sum, s.average, s.min, s.max), (None, None, None, None));
+    w.set(id, a("A1"), "1e308").unwrap();
+    w.set(id, a("A2"), "1e308").unwrap();
+    let s = w.selection_summary(id, &[range("A1", "A2")]).unwrap();
+    assert_eq!(
+        (s.numeric, s.sum, s.average, s.min, s.max),
+        (2, None, None, Some(1e308), Some(1e308))
+    );
+    w.set(id, a("B1"), "=SEQUENCE(2,2)").unwrap();
+    let s = w.selection_summary(id, &[range("B1", "C2")]).unwrap();
+    assert_eq!((s.numeric, s.sum), (4, Some(10.)));
+    w.set(id, a("D1"), "=SUM(E1:E60000)").unwrap();
+    w.set(id, a("D2"), "=SUM(F1:F60000)").unwrap();
+    assert_eq!(w.selection_summary(id, &[range("D1", "D2")]), None);
+    assert_eq!(
+        w.selection_summary(id, &[range("A1", "A1")]).unwrap().sum,
+        Some(1e308)
+    );
+}
