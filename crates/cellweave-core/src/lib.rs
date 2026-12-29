@@ -5,8 +5,9 @@ mod presentation;
 mod references;
 mod workbook;
 pub use presentation::{
-    CellStyle, ConditionalRule, DEFAULT_BACKGROUND, DEFAULT_COLUMN_WIDTH, FilterRule,
-    MAX_COLUMN_WIDTH, MAX_PRESENTATION_ITEMS, MIN_COLUMN_WIDTH, ValidationRule,
+    CellStyle, ChartData, ChartSeries, ChartSpec, ConditionalRule, DEFAULT_BACKGROUND,
+    DEFAULT_COLUMN_WIDTH, FilterRule, MAX_COLUMN_WIDTH, MAX_PRESENTATION_ITEMS, MIN_COLUMN_WIDTH,
+    ValidationRule,
 };
 pub use references::{Axis, CellRange, translate_formula};
 use workbook::BookData;
@@ -169,6 +170,17 @@ impl Sheet {
     }
     pub fn set_column_width(&mut self, column: u32, width: u16) -> Result<(), CellError> {
         self.presentation.set_width(column, width)
+    }
+    pub fn charts(&self) -> impl Iterator<Item = &ChartSpec> {
+        self.presentation.charts.iter()
+    }
+    pub fn add_chart(&mut self, chart: ChartSpec) -> Result<(), CellError> {
+        if self.presentation.charts.len() >= 32 || self.presentation.len() >= MAX_PRESENTATION_ITEMS
+        {
+            return Err(CellError::Limit);
+        }
+        self.presentation.charts.push(chart);
+        Ok(())
     }
     pub fn validations(&self) -> impl Iterator<Item = &ValidationRule> {
         self.presentation.validations.iter()

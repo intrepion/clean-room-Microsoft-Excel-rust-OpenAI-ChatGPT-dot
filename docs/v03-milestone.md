@@ -124,3 +124,14 @@ Next: persistent editable charts and examples, then XLSX interoperability.
 Investigated ZIP/XML crates: use a narrowly featured portable ZIP dependency
 and a streaming XML parser, bounded decompression and strict package
 relationships, with explicit unsupported-feature behavior. No new release.
+
+## Chart model checkpoint (Dec 28, 6:53 PM PST)
+
+Added bounded, editable v3 chart specs and typed live data model: selected
+table with header and first x/category column, numeric series with absent or
+nonnumeric values represented as gaps. Five chart type codes, undo, structural
+range repair, cross-sheet cut of complete chart sources; partial referenced
+moves rejected. Core/codec tests and coverage passed (3196/3269 lines,
+880/950 branches). Browser chart UI and WASM data API **not yet implemented**.
+Next implement chart list/editor and accessible SVG rendering with live updates,
+then independent XLSX interchange and sample budget/sales dashboard. No release.

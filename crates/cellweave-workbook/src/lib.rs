@@ -142,6 +142,8 @@ struct V3SheetInput {
     filter: Option<(String, String, u32, String)>,
     #[serde(default)]
     frozen: (u32, u32),
+    #[serde(default)]
+    charts: Vec<(String, String, u8, String)>,
 }
 #[derive(Serialize)]
 struct V3Output<'a> {
@@ -161,6 +163,7 @@ struct V3SheetOutput<'a> {
     validations: Vec<(String, String, Vec<String>)>,
     filter: Option<(String, String, u32, String)>,
     frozen: (u32, u32),
+    charts: Vec<(String, String, u8, String)>,
 }
 fn decode_presentation(source: V3SheetInput) -> Result<(SheetId, String, Sheet), WorkbookError> {
     if source.styles.len()
@@ -170,6 +173,7 @@ fn decode_presentation(source: V3SheetInput) -> Result<(SheetId, String, Sheet),
         + source.validations.len()
         + usize::from(source.filter.is_some())
         + usize::from(source.frozen != (0, 0))
+        + source.charts.len()
         > MAX_PRESENTATION_ITEMS
     {
         return Err(WorkbookError::Limit);
@@ -234,6 +238,14 @@ fn decode_presentation(source: V3SheetInput) -> Result<(SheetId, String, Sheet),
     sheet
         .set_frozen(source.frozen.0, source.frozen.1)
         .map_err(|_| WorkbookError::Format)?;
+    for (a, b, kind, title) in source.charts {
+        let a = Address::parse(&a).ok_or(WorkbookError::Address)?;
+        let b = Address::parse(&b).ok_or(WorkbookError::Address)?;
+        let chart =
+            cellweave_core::ChartSpec::new(cellweave_core::CellRange::new(a, b), kind, title)
+                .ok_or(WorkbookError::Format)?;
+        sheet.add_chart(chart).map_err(|_| WorkbookError::Limit)?;
+    }
     Ok((source.id, source.name, sheet))
 }
 fn decode_v3(json: &str) -> Result<Workbook, WorkbookError> {
@@ -300,6 +312,18 @@ fn encode_v3(book: &Workbook) -> Result<String, WorkbookError> {
                     )
                 }),
                 frozen: sheet.frozen(),
+                charts: sheet
+                    .charts()
+                    .map(|c| {
+                        let r = c.range();
+                        (
+                            r.first().to_string(),
+                            r.last().to_string(),
+                            c.kind(),
+                            c.title().to_owned(),
+                        )
+                    })
+                    .collect(),
             })
             .collect(),
     })
@@ -739,5 +763,32 @@ mod data_tool_codec {
             assert_ne!(changed, raw);
             assert_eq!(decode_workbook(&changed).err(), Some(e), "{changed}");
         }
+    }
+}
+
+#[cfg(test)]
+mod chart_codec {
+    use super::*;
+    #[test]
+    fn chart_spec_roundtrips() {
+        let mut book = Workbook::default();
+        let id = book.first_sheet();
+        let range = cellweave_core::CellRange::new(
+            Address::parse("A1").unwrap(),
+            Address::parse("B2").unwrap(),
+        );
+        book.edit_chart(
+            id,
+            0,
+            Some(cellweave_core::ChartSpec::new(range, 3, "Budget".into()).unwrap()),
+        )
+        .unwrap();
+        let data = encode_workbook(&book).unwrap();
+        let copy = decode_workbook(&data).unwrap();
+        assert_eq!(
+            copy.sheet(id).unwrap().charts().next().unwrap().title(),
+            "Budget"
+        );
+        assert_eq!(encode_workbook(&copy).unwrap(), data);
     }
 }

@@ -612,6 +612,17 @@ impl Workbook {
                 source.contains_range(super::CellRange::new(a, b))
             })
             .collect();
+        if source_sheet
+            .charts()
+            .any(|c| c.range().intersects(source) && !source.contains_range(c.range()))
+        {
+            return Err(WorkbookEditError::PartialReference);
+        }
+        let moved_charts: Vec<_> = source_sheet
+            .charts()
+            .filter(|c| source.contains_range(c.range()))
+            .cloned()
+            .collect();
         let moved_validations: Vec<_> = source_sheet
             .validations()
             .filter(|r| source.contains_range(r.range()))
@@ -641,6 +652,11 @@ impl Workbook {
                     .presentation
                     .validations
                     .retain(|r| !source.contains_range(r.range()));
+                named
+                    .sheet
+                    .presentation
+                    .charts
+                    .retain(|c| !source.contains_range(c.range()));
             }
             if named.id == to {
                 named
@@ -712,6 +728,19 @@ impl Workbook {
                         bg,
                     )
                     .expect("translated rule"),
+                )
+                .map_err(|_| WorkbookEditError::Limit)?;
+        }
+        for chart in moved_charts {
+            let r = chart.range();
+            let moved = super::CellRange::new(
+                source.translate(r.first(), target),
+                source.translate(r.last(), target),
+            );
+            target_sheet
+                .add_chart(
+                    super::ChartSpec::new(moved, chart.kind(), chart.title().to_owned())
+                        .expect("translated chart"),
                 )
                 .map_err(|_| WorkbookEditError::Limit)?;
         }
@@ -1198,6 +1227,99 @@ impl Workbook {
             .filter(|(_, v)| !v.to_string().eq_ignore_ascii_case(rule.query()))
             .map(|(r, _)| r)
             .collect())
+    }
+
+    /// Add at the end, edit an existing index, or remove an existing chart.
+    pub fn edit_chart(
+        &mut self,
+        id: SheetId,
+        index: usize,
+        chart: Option<super::ChartSpec>,
+    ) -> Result<(), WorkbookEditError> {
+        let sheet = self.sheet(id).ok_or(WorkbookEditError::MissingSheet)?;
+        let mut staged = sheet.clone();
+        let len = staged.presentation.charts.len();
+        match chart {
+            Some(chart) if index == len => staged
+                .add_chart(chart)
+                .map_err(|_| WorkbookEditError::Limit)?,
+            Some(chart) if index < len => staged.presentation.charts[index] = chart,
+            None if index < len => {
+                staged.presentation.charts.remove(index);
+            }
+            _ => return Err(WorkbookEditError::Limit),
+        }
+        self.presentation_edit(id, staged.presentation)
+    }
+    /// Data is computed from the current workbook, never stored as a stale
+    /// chart cache. Blank/text/error points remain gaps rather than fake zeros.
+    pub fn chart_data(
+        &self,
+        id: SheetId,
+        index: usize,
+    ) -> Result<super::ChartData, WorkbookEditError> {
+        let chart = self
+            .sheet(id)
+            .ok_or(WorkbookEditError::MissingSheet)?
+            .charts()
+            .nth(index)
+            .ok_or(WorkbookEditError::Limit)?;
+        let range = chart.range();
+        let first = range.first();
+        let last = range.last();
+        let mut eval = Evaluation {
+            source: Source::Book(&self.data),
+            visited: None,
+            active: BTreeSet::new(),
+            cache: BTreeMap::new(),
+            work: MAX_WORK * 4,
+            depth: 0,
+        };
+        let mut get = |row, col| -> Result<Value, WorkbookEditError> {
+            let result = match eval.cell(CellRef {
+                sheet: id,
+                address: Address { row, col },
+            }) {
+                Ok(v) => Ok(v),
+                Err(CellError::Limit) => Err(WorkbookEditError::Limit),
+                Err(e) => Ok(Value::Error(e)),
+            };
+            eval.cache.clear();
+            result
+        };
+        let number = |value: Value| {
+            if let Value::Number(n) = value {
+                Some(n)
+            } else {
+                None
+            }
+        };
+        let mut labels = Vec::new();
+        let mut x = Vec::new();
+        let mut series = Vec::new();
+        let mut bytes = 0;
+        for col in first.col() + 1..=last.col() {
+            let name = get(first.row(), col)?.to_string();
+            bytes += name.len();
+            series.push(super::ChartSeries {
+                name,
+                values: Vec::new(),
+            });
+        }
+        for row in first.row() + 1..=last.row() {
+            let value = get(row, first.col())?;
+            let label = value.to_string();
+            bytes += label.len();
+            labels.push(label);
+            x.push(number(value));
+            for (i, col) in (first.col() + 1..=last.col()).enumerate() {
+                series[i].values.push(number(get(row, col)?));
+            }
+            if bytes > MAX_BOOK_INPUT {
+                return Err(WorkbookEditError::Limit);
+            }
+        }
+        Ok(super::ChartData { labels, x, series })
     }
 
     pub fn resize_column(
