@@ -918,3 +918,28 @@ test('trace precedents across sheets and evaluate actual lazy formula steps',asy
  await expect(page.getByRole('button',{name:'Sheet1',exact:true})).toHaveAttribute('aria-pressed','true');
  await expect(cell(page,0,0)).toHaveAttribute('data-active','');
 });
+
+test('cell notes and safe links follow copy and persist with sheet protection in XLSX',async({page})=>{
+ await ready(page);await edit(page,0,0,'Visit');await edit(page,1,1,'Target');
+ await cell(page,0,0).click();await ribbon(page,'Edit');await page.getByRole('button',{name:'Note / link'}).click();
+ await page.getByLabel('Cell note',{exact:true}).fill('A real note');
+ await page.getByLabel('Hyperlink',{exact:true}).fill('javascript:bad');
+ await page.getByRole('button',{name:'Save note / link'}).click();await expect(page.locator('#annotation-status')).toContainText('Invalid note');
+ await page.getByLabel('Hyperlink',{exact:true}).fill('#B2');
+ await page.getByRole('button',{name:'Save note / link'}).click();
+ await expect(cell(page,0,0)).toHaveAttribute('data-note','');await expect(cell(page,0,0)).toHaveAttribute('data-link','');
+ await page.getByRole('button',{name:'Copy range',exact:true}).click();await cell(page,0,2).click();
+ await page.getByRole('button',{name:'Paste copied range',exact:true}).click();await expect(cell(page,0,2)).toHaveAttribute('data-note','');
+ await page.getByRole('button',{name:'Note / link'}).click();await expect(page.getByLabel('Cell note',{exact:true})).toHaveValue('A real note');
+ await page.getByRole('button',{name:'Open saved link'}).click();await expect(cell(page,1,1)).toHaveAttribute('data-active','');
+ await page.getByRole('button',{name:'Protect sheet',exact:true}).click();await expect(cell(page,1,1)).toHaveAttribute('aria-readonly','true');
+ await page.getByRole('button',{name:'Apply',exact:true}).click();await expect(page.locator('#result')).toContainText('Worksheet protected');
+ await page.getByRole('button',{name:'Save locally'}).click();await expect(page.locator('#result')).toContainText('saved locally');
+ await page.reload();await expect(page.getByRole('button',{name:'Unprotect sheet'})).toBeVisible();
+ await ribbon(page,'File');const pending=page.waitForEvent('download');await page.getByRole('button',{name:'Download XLSX'}).click();
+ await page.locator('#xlsx-import').setInputFiles(await (await pending).path());await expect(page.locator('#result')).toContainText('Imported');
+ await expect(page.getByRole('button',{name:'Unprotect sheet'})).toBeVisible();await expect(cell(page,0,2)).toHaveAttribute('data-note','');
+ await cell(page,0,2).click();await ribbon(page,'Edit');await page.getByRole('button',{name:'Note / link'}).click();await expect(page.getByLabel('Cell note',{exact:true})).toHaveValue('A real note');
+ await expect(page.getByRole('button',{name:'Save note / link'})).toBeDisabled();await page.getByRole('button',{name:'Close',exact:true}).click();
+ await page.getByRole('button',{name:'Unprotect sheet'}).click();await edit(page,0,2,'Edited');await expect(cell(page,0,2)).toHaveText('Edited');
+});

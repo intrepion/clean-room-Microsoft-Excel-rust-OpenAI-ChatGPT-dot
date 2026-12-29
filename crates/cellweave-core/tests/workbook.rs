@@ -2909,3 +2909,182 @@ fn formula_evaluation_trace_uses_real_precedence_and_lazy_branching() {
     assert!(trace.truncated);
     assert_eq!(trace.steps.len(), 128);
 }
+
+#[test]
+fn annotations_and_protected_worksheets_are_bounded_and_undoable() {
+    use cellweave_core::{Axis, CellAnnotation, CellRange, Workbook, WorkbookEditError};
+    let mut book = Workbook::default();
+    let id = book.first_sheet();
+    book.set(id, a("A1"), "Visit").unwrap();
+    let annotation = CellAnnotation::new("A note", "#B2").unwrap();
+    book.annotate(id, a("A1"), annotation.clone()).unwrap();
+    assert_eq!(
+        book.sheet(id).unwrap().annotation(a("A1")),
+        Some(&annotation)
+    );
+    assert!(CellAnnotation::new("x", "javascript:alert(1)").is_none());
+    assert!(CellAnnotation::new("x", "https://user@example.org").is_none());
+    assert!(CellAnnotation::new("x", "https://example.org/path?q=1").is_some());
+    assert!(CellAnnotation::new(&"x".repeat(1025), "").is_none());
+    assert!(CellAnnotation::new("x", "#XFE1").is_none());
+    book.edit_axis(id, Axis::Row, 0, true).unwrap();
+    assert_eq!(
+        book.sheet(id).unwrap().annotation(a("A2")),
+        Some(&annotation)
+    );
+    book.move_range(id, CellRange::new(a("A2"), a("A2")), id, a("C2"))
+        .unwrap();
+    assert_eq!(
+        book.sheet(id).unwrap().annotation(a("C2")),
+        Some(&annotation)
+    );
+    assert!(book.sheet(id).unwrap().annotation(a("A2")).is_none());
+    book.protect_sheet(id, true).unwrap();
+    assert!(book.sheet(id).unwrap().protected());
+    assert_eq!(
+        book.set(id, a("C2"), "oops"),
+        Err(WorkbookEditError::Protected)
+    );
+    assert_eq!(
+        book.set_many(id, &[(a("C2"), "oops".into())]),
+        Err(WorkbookEditError::Protected)
+    );
+    assert_eq!(
+        book.annotate(id, a("C2"), CellAnnotation::default()),
+        Err(WorkbookEditError::Protected)
+    );
+    assert_eq!(
+        book.format_range(id, a("C2"), a("C2"), 0, 1),
+        Err(WorkbookEditError::Protected)
+    );
+    assert_eq!(
+        book.replace_all_workbook("Visit", "changed", true),
+        Err(WorkbookEditError::Protected)
+    );
+    assert_eq!(book.delete_sheet(id), Err(WorkbookEditError::Protected));
+    assert_eq!(
+        book.edit_axis(id, Axis::Row, 0, false),
+        Err(WorkbookEditError::Protected)
+    );
+    book.protect_sheet(id, false).unwrap();
+    book.annotate(id, a("C2"), CellAnnotation::default())
+        .unwrap();
+    assert!(book.sheet(id).unwrap().annotation(a("C2")).is_none());
+    book.undo().unwrap();
+    assert_eq!(
+        book.sheet(id).unwrap().annotation(a("C2")),
+        Some(&annotation)
+    );
+    book.undo().unwrap();
+    assert!(book.sheet(id).unwrap().protected());
+}
+
+#[test]
+fn annotations_follow_full_copy_sort_and_axis_edits() {
+    use cellweave_core::{Axis, CellAnnotation, CellRange, Workbook};
+    let mut book = Workbook::default();
+    let id = book.first_sheet();
+    book.set(id, a("A1"), "2").unwrap();
+    book.set(id, a("A2"), "1").unwrap();
+    let n = CellAnnotation::new("two", "https://example.org/").unwrap();
+    book.annotate(id, a("A1"), n.clone()).unwrap();
+    book.copy_range(id, a("A1"), a("A1"), id, a("B1")).unwrap();
+    assert_eq!(book.sheet(id).unwrap().annotation(a("B1")), Some(&n));
+    book.sort_rows(id, CellRange::new(a("A1"), a("A2")), 0, false)
+        .unwrap();
+    assert_eq!(book.sheet(id).unwrap().annotation(a("A2")), Some(&n));
+    assert!(book.sheet(id).unwrap().annotation(a("A1")).is_none());
+    book.edit_axis(id, Axis::Row, 1, false).unwrap();
+    assert!(book.sheet(id).unwrap().annotation(a("A2")).is_none());
+    book.undo().unwrap();
+    assert_eq!(book.sheet(id).unwrap().annotation(a("A2")), Some(&n));
+}
+
+#[test]
+fn annotation_limits_and_protection_preserve_data() {
+    use cellweave_core::{
+        Address, Axis, CellAnnotation, CellRange, Sheet, Workbook, WorkbookEditError,
+    };
+    for (note, link) in [
+        ("bad\0", ""),
+        ("", "https://"),
+        ("", "http://a%20b"),
+        ("", "https://a/white space"),
+        ("", "https://a/\u{0007}"),
+        ("", "https://a/\\path"),
+    ] {
+        assert!(CellAnnotation::new(note, link).is_none(), "{link}");
+    }
+    assert!(CellAnnotation::new("line\nline\tline\r", "http://example.org:8080").is_some());
+    assert!(CellAnnotation::new("", &format!("https://a/{}", "x".repeat(1024))).is_none());
+    let mut sheet = Sheet::default();
+    let value = CellAnnotation::new("small", "").unwrap();
+    for row in 0..1024 {
+        sheet
+            .annotate(Address::new(row, 0).unwrap(), value.clone())
+            .unwrap();
+    }
+    assert!(sheet.annotate(a("B1"), value.clone()).is_err());
+    sheet.annotate(a("A1"), value.clone()).unwrap();
+    let mut big = Sheet::default();
+    let value = CellAnnotation::new(&"z".repeat(1024), "").unwrap();
+    for row in 0..120 {
+        big.annotate(Address::new(row, 0).unwrap(), value.clone())
+            .unwrap();
+    }
+    assert!(big.annotate(a("B1"), value).is_err());
+    let mut book = Workbook::default();
+    let id = book.first_sheet();
+    assert!(
+        book.annotate(u32::MAX, a("A1"), CellAnnotation::default())
+            .is_err()
+    );
+    assert!(book.protect_sheet(u32::MAX, true).is_err());
+    book.annotate(id, a("XFD1"), CellAnnotation::new("edge", "").unwrap())
+        .unwrap();
+    assert!(book.edit_axis(id, Axis::Column, 0, true).is_err());
+    book.set(id, a("A1"), "Header").unwrap();
+    book.set(id, a("A2"), "3").unwrap();
+    book.define_table("Table1", id, CellRange::new(a("A1"), a("A2")))
+        .unwrap();
+    book.protect_sheet(id, true).unwrap();
+    assert_eq!(
+        book.remove_table("Table1"),
+        Err(WorkbookEditError::Protected)
+    );
+    assert_eq!(
+        book.rename_sheet(id, "Renamed"),
+        Err(WorkbookEditError::Protected)
+    );
+    let next = book.add_sheet("Other").unwrap();
+    book.set(next, a("A1"), "works").unwrap();
+    book.copy_range(id, a("A2"), a("A2"), next, a("B1"))
+        .unwrap();
+    assert_eq!(book.sheet(next).unwrap().input(a("B1")), "3");
+    book.protect_sheet(id, false).unwrap();
+    assert!(!book.sheet(id).unwrap().protected());
+}
+
+#[test]
+fn dedupe_discards_duplicate_rows_annotations_and_keeps_first() {
+    use cellweave_core::{CellAnnotation, CellRange, Workbook};
+    let mut book = Workbook::default();
+    let id = book.first_sheet();
+    for c in ["A1", "A2"] {
+        book.set(id, a(c), "same").unwrap();
+    }
+    book.annotate(id, a("A1"), CellAnnotation::new("first", "").unwrap())
+        .unwrap();
+    book.annotate(id, a("A2"), CellAnnotation::new("second", "").unwrap())
+        .unwrap();
+    assert_eq!(
+        book.remove_duplicates(id, CellRange::new(a("A1"), a("A2")), &[0])
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        book.sheet(id).unwrap().annotation(a("A1")).unwrap().note(),
+        "first"
+    );
+    assert!(book.sheet(id).unwrap().annotation(a("A2")).is_none());
+}

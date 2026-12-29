@@ -44,6 +44,24 @@ impl Editor {
         let b = r.last();
         let id = self.active;
         let result = match verb {
+            "protect" => self.book.protect_sheet(id, true),
+            "unprotect" => self.book.protect_sheet(id, false),
+            "note" | "link" => {
+                let existing = self.sheet().annotation(a).cloned().unwrap_or_default();
+                let (note, link) = if verb == "note" {
+                    (arg, existing.link())
+                } else {
+                    (existing.note(), arg)
+                };
+                let value = cellweave_core::CellAnnotation::new(note, link)
+                    .ok_or("Invalid note or link")?;
+                self.book.annotate(id, a, value)
+            }
+            "inspect-note" => {
+                let info = self.sheet().annotation(a).cloned().unwrap_or_default();
+                self.status = format!("Note: {} | Link: {}", info.note(), info.link());
+                return Ok(());
+            }
             "insert-row" => self.book.edit_axis(id, Axis::Row, a.row(), true),
             "delete-row" => self.book.edit_axis(id, Axis::Row, a.row(), false),
             "insert-col" => self.book.edit_axis(id, Axis::Column, a.col(), true),

@@ -1244,3 +1244,28 @@ fn professional_format_and_workbook_search_commands() {
     assert_eq!(e.raw(), "dog");
     assert!(e.apply_tool("replace-book no-pipe", g).is_err());
 }
+
+#[test]
+fn note_links_and_protection_are_shared_editor_commands() {
+    let mut e = Editor::default();
+    let g = Grid::new(900., 650.);
+    e.select(cell("A1"), g);
+    e.apply_tool("note Explanation", g).unwrap();
+    e.apply_tool("link #B2", g).unwrap();
+    e.apply_tool("inspect-note", g).unwrap();
+    assert!(e.status.contains("Explanation"));
+    assert!(e.status.contains("#B2"));
+    assert!(e.apply_tool("link javascript:bad", g).is_err());
+    e.apply_tool("protect", g).unwrap();
+    assert!(e.sheet().protected());
+    assert!(e.set_cell(cell("A1"), "bad").is_err());
+    assert!(e.apply_tool("note changed", g).is_err());
+    e.apply_tool("unprotect", g).unwrap();
+    e.apply_tool("note", g).unwrap();
+    assert_eq!(
+        e.sheet().annotation(cell("A1").address()).unwrap().note(),
+        ""
+    );
+    e.apply_tool("link", g).unwrap();
+    assert!(e.sheet().annotation(cell("A1").address()).is_none());
+}

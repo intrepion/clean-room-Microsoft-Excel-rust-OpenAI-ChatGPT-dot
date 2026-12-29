@@ -21,9 +21,9 @@ pub use rich_conditions::{MAX_DUPLICATE_CELLS, MAX_RICH_CONDITIONS, RichConditio
 pub use selection::{MAX_SUMMARY_CELLS, SelectionSummary};
 mod workbook;
 pub use presentation::{
-    CellStyle, ChartData, ChartSeries, ChartSpec, ConditionalRule, DEFAULT_BACKGROUND,
-    DEFAULT_COLUMN_WIDTH, FilterRule, MAX_COLUMN_WIDTH, MAX_PRESENTATION_ITEMS, MIN_COLUMN_WIDTH,
-    StackedChart, ValidationRule,
+    CellAnnotation, CellStyle, ChartData, ChartSeries, ChartSpec, ConditionalRule,
+    DEFAULT_BACKGROUND, DEFAULT_COLUMN_WIDTH, FilterRule, MAX_COLUMN_WIDTH, MAX_PRESENTATION_ITEMS,
+    MIN_COLUMN_WIDTH, StackedChart, ValidationRule,
 };
 pub use references::{Axis, CellRange, FormulaReference, translate_formula};
 use workbook::BookData;
@@ -172,6 +172,22 @@ pub struct Sheet {
     presentation: presentation::Presentation,
 }
 impl Sheet {
+    pub fn annotation(&self, address: Address) -> Option<&CellAnnotation> {
+        self.presentation.annotations.get(&address)
+    }
+    pub fn annotations(&self) -> impl Iterator<Item = (Address, &CellAnnotation)> + '_ {
+        self.presentation.annotations.iter().map(|(&a, n)| (a, n))
+    }
+    pub fn annotate(&mut self, address: Address, value: CellAnnotation) -> Result<(), CellError> {
+        self.presentation.annotate(address, value)
+    }
+    pub fn protected(&self) -> bool {
+        self.presentation.protected
+    }
+    /// Low-level loader primitive. Interactive edits use Workbook::protect_sheet.
+    pub fn set_protected(&mut self, value: bool) {
+        self.presentation.protected = value;
+    }
     pub fn style(&self, address: Address) -> CellStyle {
         self.presentation
             .styles

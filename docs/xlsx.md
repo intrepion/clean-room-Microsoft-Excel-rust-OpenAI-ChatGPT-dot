@@ -2,7 +2,7 @@
 
 Cellweave reads/writes standard Office Open XML ZIP workbooks from public
 format descriptions using the same Rust codec on native desktop and WASM.
-It is not a complete implementation of Microsoft Excel. Native JSON v5
+It is not a complete implementation of Microsoft Excel. Native JSON v6
 remains the lossless format for Cellweave documents.
 
 Supported: multiple visible worksheets, text (inline/shared/rich runs flattened),
@@ -55,7 +55,7 @@ Neither imports nor exports fetch external resources or execute macros.
 ZIP input/output is capped at 8 MiB compressed, 16 MiB per expanded XML part,
 32 MiB total expanded bytes, 256 parts and 4096 distinct styles. Parsing
 bounds XML depth and node count, rejects DTDs/unknown entities, unsafe paths,
-external reachable relationships and known macro/embedded object package
+external reachable relationships other than validated HTTP(S) hyperlinks, and known macro/embedded object package
 parts. It never extracts files to disk. A failed import cannot replace the
 current workbook. Browser and desktop export a separate file.
 
@@ -129,3 +129,13 @@ MINIFS, MAXIFS, IFS, SWITCH, PERCENTILE.INC and QUARTILE.INC, and accepts
 TRUE()/FALSE() Boolean function spelling used in independent XLSX resaves.
 See [v0.8 milestone](v08-milestone.md) for supported formula semantics and
 the service-analysis Calc round-trip verification.
+
+
+v0.10 adds bounded accounting/scientific/time/elapsed and fixed precision number
+formats, legacy plain-text notes, explicit HTTP(S) and local-address
+hyperlinks, and unpassworded whole-sheet accidental-edit protection.
+Hyperlink destinations are data only, never fetched by the codec. Other
+external relationships, passworded/hashed worksheet protection, unsupported
+link locations and unsupported note forms are rejected. Workbook JSON v6
+preserves annotations and protection; XLSX note authors and visual styling
+are not preserved. See [v0.10](v10-milestone.md).

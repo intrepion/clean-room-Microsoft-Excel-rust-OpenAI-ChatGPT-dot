@@ -1,4 +1,4 @@
-# v0.10 professional workbook editing (development in progress)
+# v0.10 professional workbook editing
 
 ## Recoverable local persistence
 
@@ -47,3 +47,35 @@ referenced formulas are evaluated normally. Display is bounded to 128 steps
 and 256 bytes per expression/value with explicit truncation. A spill-derived
 cached result or an early error can have no individual steps; the final
 result is still shown. Normal evaluation does not allocate a trace.
+
+## Cell notes, hyperlinks, and accidental-edit protection
+
+Edit → Note / link edits plain text and an optional explicit HTTP(S) URL or
+same-sheet address such as #A1. Links never execute or fetch during import or
+calculation. Only an explicit Open saved link opens it. Notes and links are
+sparse and bounded; regular internal clipboard copy/cut, row sorting and axis
+changes preserve their cell association, whereas raw external paste, fill and
+paste special operate only on input/style data. Changing an ordinary cell's
+value does not remove its note. Internal link destinations are literal
+coordinates, not formula references. Workbook v6 is used only when needed for
+annotations/protection; v1–v5 remain readable.
+
+Protect sheet prevents input, metadata and structural edits, including
+cross-sheet structural operations that would rewrite a protected sheet.
+Undoing the protection toggle or explicitly choosing Unprotect sheet restores
+editing. This is coarse accidental-edit protection, **not** encryption,
+authorization, password protection or per-cell locking. Workbook imports
+assemble data before protection is activated. Old clients reject v6 rather
+than discarding metadata. The desktop supports note, link, inspect-note,
+protect and unprotect commands. Standard XLSX comments (note authors
+flattened to Cellweave), ordinary hyperlink relationships, local addresses and
+unpassworded worksheet protection round-trip. Passworded/hashed foreign
+protection and unsupported external link types are rejected, not removed.
+
+Independent interchange check: a synthetic workbook containing two ordinary
+notes, an external hyperlink, a same-sheet link, and unpassworded protection
+was exported and independently opened/resaved by LibreOffice Calc on
+Omarchy. Cellweave reimported the resulting XLSX and verified both exact note
+texts, both link destinations and the retained protection state. Reproduce
+with `cargo run --locked -p cellweave-xlsx --example annotations_interop -- create notes.xlsx`
+and the same example's `verify` mode on the independently resaved file.

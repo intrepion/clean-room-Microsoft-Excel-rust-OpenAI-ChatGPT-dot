@@ -168,8 +168,64 @@ pub(super) fn date_serial(mut year: i64, month: i64, day: i64) -> Option<f64> {
     date_parts(serial as f64).map(|_| serial as f64)
 }
 
+/// A plain-text cell note and an optional explicit navigation link. Links
+/// never execute as formulas or initiate a request during calculation/import.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CellAnnotation {
+    note: String,
+    link: String,
+}
+impl CellAnnotation {
+    pub fn new(note: &str, link: &str) -> Option<Self> {
+        if note.len() > 1024
+            || note
+                .chars()
+                .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+            || link.len() > 1024
+        {
+            return None;
+        }
+        if !link.is_empty() {
+            if let Some(address) = link.strip_prefix('#') {
+                Address::parse(address)?;
+            } else {
+                let rest = link
+                    .strip_prefix("https://")
+                    .or_else(|| link.strip_prefix("http://"))?;
+                let authority = rest.split(['/', '?', '#']).next()?;
+                if authority.is_empty()
+                    || authority.contains('@')
+                    || !authority
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':'))
+                    || link
+                        .chars()
+                        .any(|c| c.is_control() || c.is_whitespace() || c == '\\')
+                {
+                    return None;
+                }
+            }
+        }
+        Some(Self {
+            note: note.into(),
+            link: link.into(),
+        })
+    }
+    pub fn note(&self) -> &str {
+        &self.note
+    }
+    pub fn link(&self) -> &str {
+        &self.link
+    }
+    pub(super) fn weight(&self) -> usize {
+        64 + self.note.len() + self.link.len()
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct Presentation {
+    pub annotations: BTreeMap<Address, CellAnnotation>,
+    pub protected: bool,
     pub styles: BTreeMap<Address, CellStyle>,
     pub widths: BTreeMap<u32, u16>,
     pub axis_layout: super::axis_layout::AxisLayout,
@@ -185,6 +241,8 @@ pub(super) struct Presentation {
 impl Presentation {
     pub fn len(&self) -> usize {
         self.styles.len()
+            + self.annotations.len()
+            + usize::from(self.protected)
             + self.widths.len()
             + self.axis_layout.len()
             + self.conditions.len()
@@ -198,6 +256,12 @@ impl Presentation {
     }
     pub fn weight(&self) -> usize {
         self.styles.len() * 96
+            + self
+                .annotations
+                .values()
+                .map(CellAnnotation::weight)
+                .sum::<usize>()
+            + usize::from(self.protected) * 32
             + self.widths.len() * 32
             + self.axis_layout.len() * 32
             + self.conditions.len() * 64
@@ -228,6 +292,30 @@ impl Presentation {
                 .iter()
                 .map(|c| 64 + c.title.len())
                 .sum::<usize>()
+    }
+    pub fn annotate(&mut self, address: Address, value: CellAnnotation) -> Result<(), CellError> {
+        if value == CellAnnotation::default() {
+            self.annotations.remove(&address);
+            return Ok(());
+        }
+        let old = self
+            .annotations
+            .get(&address)
+            .map_or(0, CellAnnotation::weight);
+        if (old == 0 && (self.len() >= MAX_PRESENTATION_ITEMS || self.annotations.len() >= 1024))
+            || self
+                .annotations
+                .values()
+                .map(CellAnnotation::weight)
+                .sum::<usize>()
+                - old
+                + value.weight()
+                > 128 * 1024
+        {
+            return Err(CellError::Limit);
+        }
+        self.annotations.insert(address, value);
+        Ok(())
     }
     pub fn set_style(&mut self, address: Address, style: CellStyle) -> Result<(), CellError> {
         if style == CellStyle::default() {
@@ -298,7 +386,17 @@ impl Presentation {
         )
     }
     pub fn shifted(&self, edit: &super::references::AxisEdit) -> Result<Self, CellError> {
-        let mut next = Self::default();
+        let mut next = Self {
+            protected: self.protected,
+            ..Self::default()
+        };
+        for (&address, value) in &self.annotations {
+            if let Some(a) = edit.move_address(address) {
+                next.annotate(a, value.clone())?;
+            } else if edit.insert {
+                return Err(CellError::Limit);
+            }
+        }
         for (&address, &style) in &self.styles {
             if let Some(a) = edit.move_address(address) {
                 next.set_style(a, style)?;

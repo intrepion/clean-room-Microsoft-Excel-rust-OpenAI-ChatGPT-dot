@@ -35,6 +35,11 @@ mutants=[
  ('lib.rs','delimited_literal_bypass','if text_only && !field.is_empty() {','if !text_only && !field.is_empty() {'),
  ('lib.rs','delimited_dialect_inversion','width > best.0','width < best.0'),
  ('workbook.rs','sort_table_header','Address::new(table.range.first().row() + 1, table.range.first().col())','Address::new(table.range.first().row(), table.range.first().col())'),
+ ('presentation.rs','annotation_lost_on_axis','next.annotate(a, value.clone())?;','let _ = (a, value);'),
+ ('presentation.rs','accounting_negative_format','5 if *number < 0. =>','5 if *number > 0. =>'),
+ ('workbook.rs','protected_batch_bypass','if sheet.protected() {\n            return Err(WorkbookEditError::Protected);\n        }','if false && sheet.protected() {\n            return Err(WorkbookEditError::Protected);\n        }'),
+ ('lib.rs','trace_skips_intermediate','trace.record(&start[..start.len() - self.remainder.len()], value);','trace.record("", value);'),
+
 ]
 out=root/'target/mutation'
 out.mkdir(parents=True,exist_ok=True)
