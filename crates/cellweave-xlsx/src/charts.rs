@@ -177,7 +177,7 @@ fn chart_xml(
     Ok(xml)
 }
 
-fn rels(
+pub(super) fn rels(
     path: &str,
     package: &Package,
 ) -> Result<std::collections::BTreeMap<String, (String, String)>> {
@@ -189,7 +189,7 @@ fn rels(
     };
     relationship_map(&package.xml(&rp)?, base)
 }
-fn relation<'a>(
+pub(super) fn relation<'a>(
     node: &Node,
     map: &'a std::collections::BTreeMap<String, (String, String)>,
     kind: &str,
@@ -364,14 +364,6 @@ pub(super) fn write(
         zip,
         &format!("xl/drawings/_rels/drawing{n}.xml.rels"),
         &rels,
-        total,
-    )?;
-    add_part(
-        zip,
-        &format!("xl/worksheets/_rels/sheet{n}.xml.rels"),
-        &format!(
-            r#"<Relationships xmlns="{PKG_REL}"><Relationship Id="drawing" Type="{REL}/drawing" Target="../drawings/drawing{n}.xml"/></Relationships>"#
-        ),
         total,
     )?;
     Ok(true)

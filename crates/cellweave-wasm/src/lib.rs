@@ -1450,3 +1450,91 @@ mod name_tests {
         assert_eq!(cw_remove_name(0), 0);
     }
 }
+
+#[unsafe(no_mangle)]
+pub extern "C" fn cw_define_table(r1: u32, c1: u32, r2: u32, c2: u32) -> u32 {
+    STATE.with_borrow_mut(|s| {
+        let (Some(a), Some(b)) = (Address::new(r1, c1), Address::new(r2, c2)) else {
+            return 0;
+        };
+        let Ok(name) = std::str::from_utf8(&s.input) else {
+            return 0;
+        };
+        u32::from(
+            s.book
+                .define_table(name, s.active, cellweave_core::CellRange::new(a, b))
+                .is_ok(),
+        )
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn cw_table_edit(mode: u32) -> u32 {
+    STATE.with_borrow_mut(|s| {
+        let Ok(name) = std::str::from_utf8(&s.input) else {
+            return 0;
+        };
+        let result = match mode {
+            0 => s.book.remove_table(name),
+            1 => s.book.table_totals(name, true),
+            2 => s.book.table_totals(name, false),
+            3 => s.book.table_add_row(name),
+            _ => return 0,
+        };
+        u32::from(result.is_ok())
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn cw_tables() -> *const u8 {
+    STATE.with_borrow_mut(|s| {
+        s.output.clear();
+        for t in s.book.tables() {
+            let record = format!(
+                "{}\t{}\t{}\t{}\t{}\n",
+                t.name,
+                t.sheet,
+                t.range.first(),
+                t.range.last(),
+                u8::from(t.totals)
+            );
+            s.output.extend_from_slice(record.as_bytes());
+        }
+        s.output.as_ptr()
+    })
+}
+
+#[cfg(test)]
+mod table_abi_tests {
+    use super::*;
+    fn input(text: &[u8]) {
+        cw_input(text.len());
+        STATE.with_borrow_mut(|s| s.input.copy_from_slice(text));
+    }
+    #[test]
+    fn tables_through_abi() {
+        cw_clear();
+        input(b"Amount");
+        assert_eq!(cw_set(0, 0), 1);
+        input(b"8");
+        assert_eq!(cw_set(1, 0), 1);
+        input(b"Orders");
+        assert_eq!(cw_define_table(0, 0, 1, 0), 1);
+        assert_eq!(cw_define_table(0, 0, 1, 0), 0);
+        assert_eq!(cw_define_table(u32::MAX, 0, 1, 0), 0);
+        assert_eq!(cw_define_table(0, 0, 1, u32::MAX), 0);
+        cw_tables();
+        STATE.with_borrow_mut(|s| assert_eq!(s.output, b"Orders\t1\tA1\tA2\t0\n"));
+        assert_eq!(cw_table_edit(1), 1);
+        cw_tables();
+        STATE.with_borrow_mut(|s| assert_eq!(s.output, b"Orders\t1\tA1\tA2\t1\n"));
+        assert_eq!(cw_table_edit(3), 1);
+        assert_eq!(cw_table_edit(2), 1);
+        assert_eq!(cw_table_edit(0), 1);
+        assert_eq!(cw_table_edit(0), 0);
+        assert_eq!(cw_table_edit(4), 0);
+        input(&[255]);
+        assert_eq!(cw_define_table(0, 0, 1, 0), 0);
+        assert_eq!(cw_table_edit(1), 0);
+    }
+}

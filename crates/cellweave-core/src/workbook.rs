@@ -14,6 +14,18 @@ pub struct TableSpec {
     pub sheet: SheetId,
     /// Inclusive header and data rectangle (does not include a totals row).
     pub range: super::CellRange,
+    pub totals: bool,
+}
+impl TableSpec {
+    pub fn extent(&self) -> Option<super::CellRange> {
+        Some(super::CellRange::new(
+            self.range.first(),
+            Address::new(
+                self.range.last().row() + u32::from(self.totals),
+                self.range.last().col(),
+            )?,
+        ))
+    }
 }
 
 /// A case-insensitive workbook or worksheet name targeting a stable sheet ID.
@@ -82,11 +94,11 @@ impl BookData {
     pub(super) fn has_names(&self) -> bool {
         !self.names.is_empty() || !self.tables.is_empty()
     }
-    pub(super) fn table(&self, name: &str) -> Option<(SheetId, super::CellRange)> {
+    pub(super) fn table(&self, name: &str) -> Option<(SheetId, super::CellRange, bool)> {
         self.tables
             .iter()
             .find(|t| t.name.eq_ignore_ascii_case(name))
-            .map(|t| (t.sheet, t.range))
+            .map(|t| (t.sheet, t.range, t.totals))
     }
     pub(super) fn named_range(
         &self,
@@ -303,7 +315,7 @@ impl Workbook {
             data.names.push(name);
         }
         for table in tables {
-            Self::validate_table(&data, &table.name, table.sheet, table.range)?;
+            Self::validate_table(&data, &table.name, table.sheet, table.range, table.totals)?;
             data.tables.push(table);
         }
         Ok(Self::with_data(data))
@@ -330,18 +342,28 @@ impl Workbook {
         name: &str,
         sheet: SheetId,
         range: super::CellRange,
+        totals: bool,
     ) -> Result<(), WorkbookEditError> {
         if !super::advanced_formulas::valid_identifier(name) {
             return Err(WorkbookEditError::InvalidName);
         }
+        let extent = TableSpec {
+            name: name.into(),
+            sheet,
+            range,
+            totals,
+        }
+        .extent()
+        .ok_or(WorkbookEditError::Limit)?;
         if data.tables.len() >= MAX_TABLES
-            || range.area() > MAX_BOOK_CELLS as u64
+            || extent.area() > MAX_BOOK_CELLS as u64
             || range.first().row() == range.last().row()
         {
             return Err(WorkbookEditError::Limit);
         }
         if data.tables.iter().any(|t| {
-            t.name.eq_ignore_ascii_case(name) || (t.sheet == sheet && t.range.intersects(range))
+            t.name.eq_ignore_ascii_case(name)
+                || (t.sheet == sheet && t.extent().is_some_and(|r| r.intersects(extent)))
         }) || data.names.iter().any(|n| n.name.eq_ignore_ascii_case(name))
         {
             return Err(WorkbookEditError::DuplicateName);
@@ -357,7 +379,7 @@ impl Workbook {
         sheet: SheetId,
         range: super::CellRange,
     ) -> Result<(), WorkbookEditError> {
-        Self::validate_table(&self.data, name, sheet, range)?;
+        Self::validate_table(&self.data, name, sheet, range, false)?;
         let target = self.sheet(sheet).ok_or(WorkbookEditError::MissingSheet)?;
         let mut headers = BTreeSet::new();
         for col in range.first().col()..=range.last().col() {
@@ -376,7 +398,75 @@ impl Workbook {
             name: name.into(),
             sheet,
             range,
+            totals: false,
         });
+        self.structure(after)
+    }
+    fn table_total_input(table: &TableSpec, sheet: &Sheet, col: u32) -> String {
+        if col == table.range.first().col() && col != table.range.last().col() {
+            "Total".into()
+        } else {
+            let header = sheet.input(Address::new(table.range.first().row(), col).unwrap());
+            format!("=SUM({}[{}])", table.name, header)
+        }
+    }
+    /// Add an editable totals row, refusing to overwrite unrelated cells.
+    /// Removing it clears only the generated cells, never user-edited contents.
+    pub fn table_totals(&mut self, name: &str, enabled: bool) -> Result<(), WorkbookEditError> {
+        let mut after = self.data.clone();
+        let i = after
+            .tables
+            .iter()
+            .position(|t| t.name.eq_ignore_ascii_case(name))
+            .ok_or(WorkbookEditError::InvalidName)?;
+        let table = after.tables[i].clone();
+        if table.totals == enabled {
+            return Ok(());
+        }
+        let row = table
+            .range
+            .last()
+            .row()
+            .checked_add(1)
+            .filter(|r| *r < super::ROWS)
+            .ok_or(WorkbookEditError::Limit)?;
+        let sheet = after.sheet_mut(table.sheet).expect("table sheet");
+        for col in table.range.first().col()..=table.range.last().col() {
+            let a = Address::new(row, col).unwrap();
+            let generated = Self::table_total_input(&table, sheet, col);
+            let existing = sheet.input(a);
+            if enabled && !existing.is_empty()
+                || !enabled && !existing.is_empty() && existing != generated
+            {
+                return Err(WorkbookEditError::PartialReference);
+            }
+            sheet
+                .set(a, if enabled { &generated } else { "" })
+                .map_err(|_| WorkbookEditError::Limit)?;
+        }
+        after.tables[i].totals = enabled;
+        self.structure(after)
+    }
+    /// Insert a data row immediately before a totals row, or extend into
+    /// an empty adjacent row when the table has no totals.
+    pub fn table_add_row(&mut self, name: &str) -> Result<(), WorkbookEditError> {
+        let table = self
+            .tables()
+            .find(|t| t.name.eq_ignore_ascii_case(name))
+            .cloned()
+            .ok_or(WorkbookEditError::InvalidName)?;
+        let row = table.range.last().row() + 1;
+        if table.totals {
+            return self.edit_axis(table.sheet, super::Axis::Row, row, true);
+        }
+        let a = Address::new(row, table.range.last().col()).ok_or(WorkbookEditError::Limit)?;
+        let mut after = self.data.clone();
+        after
+            .tables
+            .iter_mut()
+            .find(|t| t.name == table.name)
+            .unwrap()
+            .range = super::CellRange::new(table.range.first(), a);
         self.structure(after)
     }
     pub fn remove_table(&mut self, name: &str) -> Result<(), WorkbookEditError> {
@@ -537,33 +627,9 @@ impl Workbook {
         {
             return Err(WorkbookEditError::Limit);
         }
-        if !input.is_empty()
-            && self.data.tables.iter().any(|t| {
-                t.sheet == id
-                    && address.row() == t.range.last().row() + 1
-                    && (t.range.first().col()..=t.range.last().col()).contains(&address.col())
-            })
-        {
+        if let Some(tables) = self.expanded_tables(id, std::iter::once((address, input))) {
             let mut after = self.data.clone();
-            for t in &mut after.tables {
-                if t.sheet == id
-                    && address.row() == t.range.last().row() + 1
-                    && (t.range.first().col()..=t.range.last().col()).contains(&address.col())
-                {
-                    t.range = super::CellRange::new(
-                        t.range.first(),
-                        Address::new(address.row(), t.range.last().col()).unwrap(),
-                    );
-                }
-            }
-            if after.tables.iter().enumerate().any(|(i, t)| {
-                t.range.area() > MAX_BOOK_CELLS as u64
-                    || after.tables[..i]
-                        .iter()
-                        .any(|other| other.sheet == t.sheet && other.range.intersects(t.range))
-            }) {
-                return Err(WorkbookEditError::Limit);
-            }
+            after.tables = tables;
             after
                 .sheet_mut(id)
                 .unwrap()
@@ -584,6 +650,46 @@ impl Workbook {
             after: input.into(),
         });
         Ok(())
+    }
+    fn expanded_tables<'a>(
+        &self,
+        id: SheetId,
+        inputs: impl Iterator<Item = (Address, &'a str)>,
+    ) -> Option<Vec<TableSpec>> {
+        if !self.data.tables.iter().any(|t| t.sheet == id && !t.totals) {
+            return None;
+        }
+        let edited: Vec<_> = inputs
+            .filter(|(_, v)| !v.is_empty())
+            .map(|(a, _)| a)
+            .collect();
+        let mut tables = self.data.tables.clone();
+        let mut changed = false;
+        for table in tables.iter_mut().filter(|t| t.sheet == id && !t.totals) {
+            let rows: BTreeSet<_> = edited
+                .iter()
+                .filter(|a| {
+                    a.row() > table.range.last().row()
+                        && (table.range.first().col()..=table.range.last().col()).contains(&a.col())
+                })
+                .map(|a| a.row())
+                .collect();
+            let mut last = table.range.last().row();
+            for row in rows {
+                if row != last + 1 {
+                    break;
+                }
+                last = row;
+            }
+            if last != table.range.last().row() {
+                changed = true;
+                table.range = super::CellRange::new(
+                    table.range.first(),
+                    Address::new(last, table.range.last().col()).unwrap(),
+                );
+            }
+        }
+        changed.then_some(tables)
     }
     /// Apply a bounded range edit as one undoable transaction. Repeated
     /// addresses use the final input, and no mutation occurs on validation error.
@@ -653,6 +759,14 @@ impl Workbook {
                 > super::MAX_PRESENTATION_ITEMS
         {
             return Err(WorkbookEditError::Limit);
+        }
+        if let Some(tables) =
+            self.expanded_tables(id, edits.iter().map(|(a, _, v)| (*a, v.as_str())))
+        {
+            let mut after = self.data.clone();
+            after.tables = tables;
+            *after.sheet_mut(id).expect("validated worksheet") = staged;
+            return self.structure(after);
         }
         *self.data.sheet_mut(id).expect("validated worksheet") = staged;
         for (address, _, _) in edits {
@@ -791,6 +905,10 @@ impl Workbook {
             return self.set_many_styled(to, &edits, &formats);
         }
         let mut after = self.data.clone();
+        if let Some(tables) = self.expanded_tables(to, edits.iter().map(|(a, v)| (*a, v.as_str())))
+        {
+            after.tables = tables;
+        }
         let staged = after.sheet_mut(to).expect("target sheet");
         staged.presentation.merges.retain(|r| !r.intersects(dest));
         if !validations.is_empty() {
@@ -911,8 +1029,13 @@ impl Workbook {
             }
         }
         for table in &mut after.tables {
-            if table.sheet == from && table.range.intersects(source) {
-                if !source.contains_range(table.range) {
+            if table.sheet == from
+                && table
+                    .extent()
+                    .ok_or(WorkbookEditError::Limit)?
+                    .intersects(source)
+            {
+                if !source.contains_range(table.extent().ok_or(WorkbookEditError::Limit)?) {
                     return Err(WorkbookEditError::PartialReference);
                 }
                 table.range = super::CellRange::new(
@@ -920,12 +1043,23 @@ impl Workbook {
                     source.translate(table.range.last(), target),
                 );
                 table.sheet = to;
+            } else if table.sheet == to
+                && table
+                    .extent()
+                    .ok_or(WorkbookEditError::Limit)?
+                    .intersects(dest)
+            {
+                return Err(WorkbookEditError::PartialReference);
             }
         }
         if after.tables.iter().enumerate().any(|(i, t)| {
-            after.tables[..i]
-                .iter()
-                .any(|other| other.sheet == t.sheet && other.range.intersects(t.range))
+            after.tables[..i].iter().any(|other| {
+                other.sheet == t.sheet
+                    && other
+                        .extent()
+                        .zip(t.extent())
+                        .is_some_and(|(a, b)| a.intersects(b))
+            })
         }) {
             return Err(WorkbookEditError::PartialReference);
         }
@@ -1284,7 +1418,15 @@ impl Workbook {
             if table.sheet != id {
                 continue;
             }
-            if !insert && axis == super::Axis::Row && index == table.range.first().row() {
+            if table.totals && axis == super::Axis::Row && index == table.range.last().row() + 1 {
+                if insert {
+                    let end = Address::new(index, table.range.last().col())
+                        .ok_or(WorkbookEditError::Limit)?;
+                    table.range = super::CellRange::new(table.range.first(), end);
+                } else {
+                    table.totals = false;
+                }
+            } else if !insert && axis == super::Axis::Row && index == table.range.first().row() {
                 table.sheet = 0;
             } else {
                 match table.range.shifted(&edit) {
@@ -1435,7 +1577,28 @@ impl Workbook {
         let Some(sheet) = self.sheet(id) else {
             return super::CellStyle::default();
         };
-        let base = sheet.style(address);
+        let mut base = sheet.style(address);
+        if let Some(table) = self
+            .tables()
+            .find(|t| t.sheet == id && t.extent().is_some_and(|r| r.contains(address)))
+        {
+            let emphasis = address.row() == table.range.first().row()
+                || (table.totals && address.row() == table.range.last().row() + 1);
+            let mut words = base.words();
+            if words[4] == super::DEFAULT_BACKGROUND {
+                words[4] = if emphasis {
+                    0xd6e9e3
+                } else if (address.row() - table.range.first().row()).is_multiple_of(2) {
+                    0xf2f8f5
+                } else {
+                    0xffffff
+                };
+            }
+            if emphasis {
+                words[0] |= 1;
+            }
+            base = super::CellStyle::from_words(words).expect("bounded table styling");
+        }
         let mut applicable = sheet
             .presentation
             .conditions
@@ -1705,6 +1868,16 @@ impl Workbook {
         self.presentation_edit(id, after)
     }
     fn structure(&mut self, after: BookData) -> Result<(), WorkbookEditError> {
+        if after.tables.iter().enumerate().any(|(i, t)| {
+            t.extent().is_none_or(|r| {
+                r.area() > MAX_BOOK_CELLS as u64
+                    || after.tables[..i].iter().any(|other| {
+                        other.sheet == t.sheet && other.extent().is_some_and(|o| o.intersects(r))
+                    })
+            })
+        }) {
+            return Err(WorkbookEditError::Limit);
+        }
         if after.bytes() > MAX_BOOK_INPUT
             || after.count() > MAX_BOOK_CELLS
             || after.presentation_count() > super::MAX_PRESENTATION_ITEMS

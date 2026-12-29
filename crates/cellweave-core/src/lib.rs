@@ -317,7 +317,7 @@ impl<'s> Source<'s> {
                 .map_or("", |sheet| sheet.input(cell.address)),
         }
     }
-    fn table(self, name: &str) -> Option<(SheetId, CellRange)> {
+    fn table(self, name: &str) -> Option<(SheetId, CellRange, bool)> {
         match self {
             Self::Sheet(_) => None,
             Self::Book(book) => book.table(name),
@@ -749,6 +749,7 @@ impl<'a> Parser<'a, '_, '_> {
         let source = self.remainder;
         self.ctx.charge(source.len())?;
         let mut depth = 0_usize;
+        let mut brackets = 0_usize;
         let mut quote = None;
         let mut start = 0;
         let mut args = Vec::new();
@@ -761,6 +762,19 @@ impl<'a> Parser<'a, '_, '_> {
                     } else {
                         quote = None;
                     }
+                }
+                continue;
+            }
+            if ch == '[' {
+                brackets += 1;
+                if brackets > MAX_DEPTH {
+                    return Err(CellError::Limit);
+                }
+                continue;
+            }
+            if brackets > 0 {
+                if ch == ']' {
+                    brackets -= 1;
                 }
                 continue;
             }
@@ -875,16 +889,42 @@ impl<'a> Parser<'a, '_, '_> {
         }
         let original = self.remainder;
         let name = self.ident();
-        let Some(rest) = self.remainder.strip_prefix('[') else {
+        if !self.remainder.starts_with('[') {
             self.remainder = original;
             return Ok(None);
+        }
+        let (sheet, table, totals) = self.ctx.source.table(name).ok_or(CellError::Ref)?;
+        let end = references::bracket_end(self.remainder);
+        let field = self
+            .remainder
+            .get(1..end.saturating_sub(1))
+            .ok_or(CellError::Parse)?;
+        if !self.remainder[..end].ends_with(']') {
+            return Err(CellError::Parse);
+        }
+        self.remainder = &self.remainder[end..];
+        let (header, mode) = if let Some(h) = field.strip_prefix('@') {
+            (
+                h.strip_prefix('[')
+                    .and_then(|h| h.strip_suffix(']'))
+                    .unwrap_or(h),
+                1,
+            )
+        } else if let Some((section, h)) = field.strip_prefix('[').and_then(|s| s.split_once("],["))
+        {
+            let h = h.strip_suffix(']').ok_or(CellError::Parse)?;
+            let mode = match section.to_ascii_uppercase().as_str() {
+                "#THIS ROW" => 1,
+                "#TOTALS" => 2,
+                "#HEADERS" => 3,
+                "#DATA" => 0,
+                "#ALL" => 4,
+                _ => return Err(CellError::Ref),
+            };
+            (h, mode)
+        } else {
+            (field, 0)
         };
-        let (sheet, table) = self.ctx.source.table(name).ok_or(CellError::Ref)?;
-        let (field, after) = rest.split_once(']').ok_or(CellError::Parse)?;
-        self.remainder = after;
-        let (header, this_row) = field
-            .strip_prefix('@')
-            .map_or((field, false), |h| (h, true));
         let mut found = None;
         for col in table.first().col..=table.last().col {
             let address = Address {
@@ -897,7 +937,7 @@ impl<'a> Parser<'a, '_, '_> {
             }
         }
         let col = found.ok_or(CellError::Ref)?;
-        let (first, last) = if this_row {
+        let (first, last) = if mode == 1 {
             if sheet != self.sheet
                 || !table.contains(self.origin)
                 || self.origin.row == table.first().row
@@ -905,6 +945,15 @@ impl<'a> Parser<'a, '_, '_> {
                 return Err(CellError::Value);
             }
             (self.origin.row, self.origin.row)
+        } else if mode == 2 {
+            if !totals {
+                return Err(CellError::Ref);
+            }
+            (table.last().row + 1, table.last().row + 1)
+        } else if mode == 3 {
+            (table.first().row, table.first().row)
+        } else if mode == 4 {
+            (table.first().row, table.last().row + u32::from(totals))
         } else {
             (table.first().row + 1, table.last().row)
         };
