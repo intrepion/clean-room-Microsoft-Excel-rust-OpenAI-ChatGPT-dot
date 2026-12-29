@@ -1280,3 +1280,74 @@ mod chart_snapshot_abi {
         assert_eq!(cw_chart_count(), 0);
     }
 }
+
+#[unsafe(no_mangle)]
+pub extern "C" fn cw_xlsx_import() -> u32 {
+    STATE.with_borrow_mut(|s| {
+        s.output.clear();
+        match cellweave_xlsx::decode_xlsx(&s.input) {
+            Ok(book) => {
+                s.active = book.first_sheet();
+                s.book = book;
+                1
+            }
+            Err(error) => {
+                s.output = error.to_string().into_bytes();
+                0
+            }
+        }
+    })
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn cw_xlsx_export() -> *const u8 {
+    STATE.with_borrow_mut(|s| {
+        s.output.clear();
+        match cellweave_xlsx::encode_xlsx(&s.book) {
+            Ok(bytes) => {
+                s.output = bytes;
+                s.output.as_ptr()
+            }
+            Err(error) => {
+                s.output = error.to_string().into_bytes();
+                std::ptr::null()
+            }
+        }
+    })
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn cw_xlsx_error() -> *const u8 {
+    STATE.with_borrow(|s| s.output.as_ptr())
+}
+#[cfg(test)]
+mod xlsx_abi {
+    use super::*;
+    #[test]
+    fn xlsx_import_is_atomic_export_is_binary() {
+        cw_clear();
+        cw_input(1);
+        STATE.with_borrow_mut(|s| s.input[0] = b'7');
+        assert_eq!(cw_set(0, 0), 1);
+        assert!(!cw_xlsx_export().is_null());
+        let bytes = STATE.with_borrow(|s| s.output.clone());
+        assert_eq!(&bytes[..2], b"PK");
+        cw_clear();
+        cw_input(bytes.len());
+        STATE.with_borrow_mut(|s| s.input = bytes);
+        assert_eq!(cw_xlsx_import(), 1);
+        cw_input(1);
+        STATE.with_borrow_mut(|s| s.input[0] = 0);
+        assert_eq!(cw_xlsx_import(), 0);
+        assert!(!cw_xlsx_error().is_null());
+        cw_get(0, 0, 1);
+        STATE.with_borrow(|s| assert_eq!(s.output, b"7"));
+        cw_format_range(0, 0, 0, 0, 8, 1);
+        assert!(cw_xlsx_export().is_null());
+        STATE.with_borrow(|s| {
+            assert!(
+                std::str::from_utf8(&s.output)
+                    .unwrap()
+                    .contains("unsupported")
+            )
+        });
+    }
+}

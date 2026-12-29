@@ -365,6 +365,8 @@ impl Evaluation<'_> {
                 Ok(_) => Err(CellError::Parse),
                 Err(e) => Err(e),
             }
+        } else if let Some(literal) = input.strip_prefix('\'') {
+            Ok(Value::Text(literal.to_owned()))
         } else if input.is_empty() {
             Ok(Value::Blank)
         } else if input.eq_ignore_ascii_case("true") {
