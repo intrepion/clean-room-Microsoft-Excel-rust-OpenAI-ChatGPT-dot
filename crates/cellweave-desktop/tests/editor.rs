@@ -1215,3 +1215,32 @@ fn native_editor_can_create_and_edit_stacked_charts() {
     editor.undo(grid);
     assert_eq!(editor.sheet().charts().next().unwrap().kind(), 6);
 }
+
+#[test]
+fn professional_format_and_workbook_search_commands() {
+    let mut e = Editor::default();
+    let g = Grid::new(900., 650.);
+    let first = e.active;
+    e.set_cell(cell("A1"), "Cat").unwrap();
+    let second = e.book.add_sheet("Other").unwrap();
+    assert!(e.select_sheet(second));
+    e.set_cell(cell("B2"), "cathedral").unwrap();
+    e.set_cell(cell("C3"), "-1234.5").unwrap();
+    e.select(cell("C3"), g);
+    e.apply_tool("number accounting", g).unwrap();
+    assert_eq!(e.sheet().style(cell("C3").address()).words()[6], 5);
+    e.apply_tool("number 23", g).unwrap();
+    assert_eq!(e.sheet().style(cell("C3").address()).words()[6], 23);
+    assert!(e.apply_tool("number 99", g).is_err());
+    assert!(e.apply_tool("number invalid", g).is_err());
+    assert!(e.select_sheet(first));
+    e.apply_tool("find-book cat", g).unwrap();
+    assert_eq!(e.active, second);
+    assert_eq!(e.selected, cell("B2"));
+    assert!(e.apply_tool("find-book nope", g).is_err());
+    e.apply_tool("replace-book cat | dog", g).unwrap();
+    assert_eq!(e.raw(), "doghedral");
+    assert!(e.select_sheet(first));
+    assert_eq!(e.raw(), "dog");
+    assert!(e.apply_tool("replace-book no-pipe", g).is_err());
+}
