@@ -1,8 +1,11 @@
 //! Native editor model. Calculations and interchange remain in the shared crates.
-use cellweave_core::{Address, COLS, ROWS, Sheet, SheetId, Value, Workbook};
+use cellweave_core::{Address, Axis, COLS, CellRange, ROWS, Sheet, SheetId, Value, Workbook};
+mod layout;
+mod tools;
 use cellweave_workbook::{MAX_WORKBOOK_BYTES, decode_workbook, encode_workbook};
+pub use layout::{Layout, Slot};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs::{self, File, OpenOptions},
     io::{Read, Write},
     path::{Path, PathBuf},
@@ -199,6 +202,8 @@ impl FileAction {
 #[derive(Debug)]
 pub enum Modal {
     Address(TextField),
+    Tools(TextField),
+    ChartPreview(usize),
     File {
         action: FileAction,
         field: TextField,
@@ -212,11 +217,19 @@ pub enum Modal {
     ConfirmNew,
     ConfirmQuit,
 }
+struct Clipboard {
+    sheet: SheetId,
+    range: CellRange,
+    snapshot: Sheet,
+    cut: bool,
+}
 pub struct Editor {
     pub book: Workbook,
     pub active: SheetId,
     pub selected: Position,
     pub origin: Position,
+    anchor: Position,
+    clipboard: Option<Clipboard>,
     pub editing: Option<TextField>,
     pub modal: Option<Modal>,
     pub status: String,
@@ -232,6 +245,8 @@ impl Default for Editor {
             active: 1,
             selected: Position::default(),
             origin: Position::default(),
+            anchor: Position::default(),
+            clipboard: None,
             editing: None,
             modal: None,
             status: "Ready · Enter or double-click to edit".into(),
@@ -288,10 +303,16 @@ impl Editor {
             .min(p.col)
             .max(p.col.saturating_sub(g.cols - 1))
             .min(COLS - g.cols);
+        let layout = self.layout(g);
+        if !layout.rows.iter().any(|r| r.index == p.row) {
+            self.origin.row = p.row;
+        }
+        if !layout.columns.iter().any(|c| c.index == p.col) {
+            self.origin.col = p.col;
+        }
     }
     pub fn navigate(&mut self, dr: i32, dc: i32, g: Grid) {
-        self.selected = self.selected.offset(dr, dc);
-        self.ensure_visible(g);
+        self.select(self.next_position(dr, dc), g);
     }
     pub fn scroll(&mut self, dr: i32, dc: i32, g: Grid) {
         self.origin = self.origin.offset(dr, dc);
@@ -299,8 +320,253 @@ impl Editor {
         self.origin.col = self.origin.col.min(COLS - g.cols);
     }
     pub fn select(&mut self, p: Position, g: Grid) {
-        self.selected = p;
+        self.selected = self.anchor_for(p);
+        self.anchor = self.selected;
         self.ensure_visible(g);
+    }
+    pub fn layout(&self, g: Grid) -> Layout {
+        let hidden = self.book.hidden_rows(self.active);
+        let paused = hidden.is_err();
+        let hidden: BTreeSet<_> = hidden.unwrap_or_default().into_iter().collect();
+        let mut layout = Layout::new(g, self.sheet(), self.origin, &hidden);
+        layout.filter_paused = paused;
+        layout
+    }
+    pub fn anchor_for(&self, p: Position) -> Position {
+        self.sheet()
+            .merged_range(p.address())
+            .map_or(p, |r| Position {
+                row: r.first().row(),
+                col: r.first().col(),
+            })
+    }
+    pub fn extend(&mut self, p: Position, g: Grid) {
+        self.selected = self.anchor_for(p);
+        self.ensure_visible(g);
+    }
+    pub fn extend_by(&mut self, dr: i32, dc: i32, g: Grid) {
+        self.extend(self.next_position(dr, dc), g);
+    }
+    fn next_position(&self, dr: i32, dc: i32) -> Position {
+        let mut p = self.selected;
+        if let Some(range) = self.sheet().merged_range(p.address()) {
+            if dr > 0 {
+                p.row = range.last().row();
+            }
+            if dc > 0 {
+                p.col = range.last().col();
+            }
+        }
+        p.offset(dr, dc)
+    }
+    pub fn selection(&self) -> CellRange {
+        let mut range = CellRange::new(self.anchor.address(), self.selected.address());
+        loop {
+            let before = range;
+            for r in self.sheet().merged_ranges() {
+                if range.intersects(r) {
+                    range = CellRange::new(
+                        Address::new(
+                            range.first().row().min(r.first().row()),
+                            range.first().col().min(r.first().col()),
+                        )
+                        .expect("bounded"),
+                        Address::new(
+                            range.last().row().max(r.last().row()),
+                            range.last().col().max(r.last().col()),
+                        )
+                        .expect("bounded"),
+                    );
+                }
+            }
+            if range == before {
+                return range;
+            }
+        }
+    }
+    pub fn copy_selection(&mut self, cut: bool) {
+        self.clipboard = Some(Clipboard {
+            sheet: self.active,
+            range: self.selection(),
+            snapshot: self.sheet().clone(),
+            cut,
+        });
+        self.status = if cut {
+            "Cut range; paste to move"
+        } else {
+            "Copied range"
+        }
+        .into();
+    }
+    pub fn paste_selection(&mut self, g: Grid) {
+        let Some(data) = self.clipboard.take() else {
+            self.status = "Clipboard is empty".into();
+            return;
+        };
+        let target = self.selection().first();
+        let result = if data.cut {
+            if self.book.sheet(data.sheet) != Some(&data.snapshot) {
+                self.status = "Cut source changed; cut it again".into();
+                return;
+            }
+            self.book
+                .move_range(data.sheet, data.range, self.active, target)
+        } else {
+            self.book
+                .copy_snapshot(&data.snapshot, data.range, self.active, target)
+        };
+        match result {
+            Ok(()) => {
+                let dest = data.range.at(target).expect("successful bounded paste");
+                let p = Position {
+                    row: dest.first().row(),
+                    col: dest.first().col(),
+                };
+                self.select(p, g);
+                self.extend(
+                    Position {
+                        row: dest.last().row(),
+                        col: dest.last().col(),
+                    },
+                    g,
+                );
+                self.changed();
+                self.status = "Pasted range".into();
+                if !data.cut {
+                    self.clipboard = Some(data);
+                }
+            }
+            Err(e) => {
+                self.status = e.to_string();
+                self.clipboard = Some(data);
+            }
+        }
+    }
+    pub fn clear_selection(&mut self) {
+        let r = self.selection();
+        let inputs = self
+            .sheet()
+            .cells()
+            .filter(|(a, _)| r.contains(*a))
+            .map(|(a, _)| (a, String::new()))
+            .collect::<Vec<_>>();
+        let result = self.book.set_many(self.active, &inputs);
+        self.edit_result(result, "Cleared contents");
+    }
+    fn edit_result(
+        &mut self,
+        result: Result<(), cellweave_core::WorkbookEditError>,
+        message: &str,
+    ) {
+        match result {
+            Ok(()) => {
+                self.changed();
+                self.status = message.into();
+            }
+            Err(e) => self.status = e.to_string(),
+        }
+    }
+    pub fn edit_selection_axis(&mut self, axis: Axis, insert: bool) {
+        let first = self.selection().first();
+        let index = match axis {
+            Axis::Row => first.row(),
+            Axis::Column => first.col(),
+        };
+        let result = self.book.edit_axis(self.active, axis, index, insert);
+        self.edit_result(
+            result,
+            if insert {
+                "Inserted axis"
+            } else {
+                "Deleted axis"
+            },
+        );
+        self.clipboard = None;
+    }
+    pub fn resize_selected_column(&mut self, column: u32, width: u16) {
+        let result = self.book.resize_column(self.active, column, width);
+        self.edit_result(result, "Resized column");
+    }
+    pub fn format_selection(&mut self, field: usize, value: u32) {
+        let r = self.selection();
+        let result = self
+            .book
+            .format_range(self.active, r.first(), r.last(), field, value);
+        self.edit_result(result, "Formatted range");
+    }
+    pub fn fill(&mut self, source: CellRange, dest: CellRange, g: Grid) {
+        if dest.area() > cellweave_core::MAX_BOOK_CELLS as u64
+            || !dest.contains_range(source)
+            || self.sheet().merged_ranges().any(|m| m.intersects(dest))
+        {
+            self.status = "Fill exceeds limits or overlaps merged cells".into();
+            return;
+        }
+        let sheet = self.sheet();
+        let rows = source.last().row() - source.first().row() + 1;
+        let cols = source.last().col() - source.first().col() + 1;
+        let (mut inputs, mut formats) = (Vec::new(), Vec::new());
+        let mut bytes = 0usize;
+        for row in dest.first().row()..=dest.last().row() {
+            for col in dest.first().col()..=dest.last().col() {
+                let a = Address::new(row, col).expect("bounded range");
+                if source.contains(a) {
+                    continue;
+                }
+                let sr = source.first().row()
+                    + (row as i32 - source.first().row() as i32).rem_euclid(rows as i32) as u32;
+                let sc = source.first().col()
+                    + (col as i32 - source.first().col() as i32).rem_euclid(cols as i32) as u32;
+                let b = Address::new(sr, sc).expect("bounded source");
+                let value = cellweave_core::translate_formula(
+                    sheet.input(b),
+                    row as i32 - sr as i32,
+                    col as i32 - sc as i32,
+                );
+                bytes += value.len();
+                if bytes > cellweave_core::MAX_BOOK_INPUT {
+                    self.status = "Fill exceeds workbook byte limit".into();
+                    return;
+                }
+                inputs.push((a, value));
+                formats.push((a, sheet.style(b)));
+            }
+        }
+        match self.book.set_many_styled(self.active, &inputs, &formats) {
+            Ok(()) => {
+                self.select(
+                    Position {
+                        row: dest.first().row(),
+                        col: dest.first().col(),
+                    },
+                    g,
+                );
+                self.extend(
+                    Position {
+                        row: dest.last().row(),
+                        col: dest.last().col(),
+                    },
+                    g,
+                );
+                self.changed();
+                self.status = "Filled range".into();
+            }
+            Err(e) => self.status = e.to_string(),
+        }
+    }
+    pub fn fill_direction(&mut self, axis: Axis, g: Grid) {
+        let dest = self.selection();
+        let first = dest.first();
+        let last = dest.last();
+        let source = CellRange::new(
+            first,
+            match axis {
+                Axis::Row => Address::new(first.row(), last.col()),
+                Axis::Column => Address::new(last.row(), first.col()),
+            }
+            .expect("bounded source"),
+        );
+        self.fill(source, dest, g);
     }
     pub fn raw(&self) -> &str {
         self.book.input(self.active, self.selected.address())
@@ -379,6 +645,7 @@ impl Editor {
         }
         self.active = id;
         self.selected = Position::default();
+        self.anchor = Position::default();
         self.origin = Position::default();
         self.calculated.clear();
         true
@@ -471,6 +738,17 @@ impl Editor {
             .into();
         }
     }
+    pub fn open_charts(&mut self) {
+        if self.sheet().charts().next().is_none() {
+            self.status = "No charts on this worksheet; use Tools to add one".into();
+        } else {
+            self.modal = Some(Modal::ChartPreview(0));
+        }
+    }
+    pub fn open_tools(&mut self, initial: &str) {
+        self.modal = Some(Modal::Tools(TextField::new(initial, 4096, false)));
+        self.status = "Choose a worksheet command".into();
+    }
     pub fn open_address(&mut self) {
         self.modal = Some(Modal::Address(TextField::new(
             &self.selected.address().to_string(),
@@ -516,7 +794,10 @@ impl Editor {
     pub fn field(&mut self) -> Option<&mut TextField> {
         match self.modal.as_mut() {
             Some(
-                Modal::Address(field) | Modal::File { field, .. } | Modal::SheetName { field, .. },
+                Modal::Address(field)
+                | Modal::Tools(field)
+                | Modal::File { field, .. }
+                | Modal::SheetName { field, .. },
             ) => Some(field),
             Some(_) => None,
             None => self.editing.as_mut(),
@@ -561,6 +842,18 @@ impl Editor {
                         self.status = e.to_string();
                         self.modal = Some(Modal::SheetName { rename, field });
                     }
+                }
+            }
+            Modal::ChartPreview(index) => {
+                let count = self.sheet().charts().count();
+                if count != 0 {
+                    self.modal = Some(Modal::ChartPreview((index + 1) % count));
+                }
+            }
+            Modal::Tools(field) => {
+                if let Err(e) = self.apply_tool(&field.text, g) {
+                    self.status = e;
+                    self.modal = Some(Modal::Tools(field));
                 }
             }
             Modal::Address(field) => match Position::parse(&field.text) {
@@ -655,8 +948,10 @@ impl Editor {
             _ => return Err("Not an import action".into()),
         }
         self.selected = Position::default();
+        self.anchor = Position::default();
         self.origin = Position::default();
         self.editing = None;
+        self.clipboard = None;
         self.calculated.clear();
         Ok(())
     }

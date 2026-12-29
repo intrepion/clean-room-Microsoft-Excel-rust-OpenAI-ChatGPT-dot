@@ -6,34 +6,24 @@ web milestone through the established Pages workflow after all checks pass.
 
 ## Acceptance checklist
 
-- [ ] Range editing: mouse/touch/keyboard selection, clipboard/cut/paste, drag
-  fill, insert/delete rows and columns, column resizing, keyboard shortcuts.
-  Range selection, clipboard, fill, atomic batch undo, anchored references,
-  row/column insertion/deletion and formula repair are implemented on this
-  branch. Same-sheet cut currently moves raw cell text but **does not yet
-  retarget references to moved cells**; cross-sheet cut is not implemented.
-  Cover these limitations before calling editing complete. Add desktop parity
-  where practical without using private Windows/Mac hosts.
-- [ ] Formatting: sparse cell formats, font/weight/size/colors/borders/alignment/
-  wrapping, merged ranges, number/date/percentage/currency formats, conditional
-  formatting. Include changes in the undo transaction and portable workbook.
-- [ ] Formula ergonomics: relative/mixed/absolute addressing (implemented);
-  comparisons and typed expressions, IF, SUMIF, COUNTIF, XLOOKUP, text/date
-  functions, autocomplete. Evaluate lazily where required and track actual
-  dependencies. No access to native commands, network or arbitrary code.
-- [ ] Data tools: sort/filter/freeze/find-replace/validation dropdowns, retaining
-  correct data/metadata on edits.
-- [ ] XLSX: safe, bounded OOXML workbook input/output with shared strings, formulas,
-  worksheet names, supported formats and charts, independent fixture/interop
-  checks. Reject unsupported or oversized input clearly and never overwrite
-  existing data on import failure. No macros/external-link fetching; never
-  execute formulas outside the deterministic engine.
-- [ ] Charts: editable, live column/bar/line/pie/scatter charts tied to source cells.
-- [ ] Household budget and sales dashboard examples, realistic end-to-end tests.
-- [ ] Regression: old v1/v2 saves reopen; predictable offline upgrade and
-  offline operation, exact current CI coverage/mutation/audit/bench gates;
-  visual grid usability, root + Pages browser tests, full local workspace tests.
-- [ ] Exact-head CI, rebase merge, verify main deploy and live checks. No assets.
+- [x] Range editing in browser: selection, clipboard/cut/paste, drag fill,
+  structural axes and reference repair, column resizing, keyboard shortcuts.
+- [x] Formatting: sparse formats, font/weight/size/colors/borders/alignment/
+  wrap, merges, numeric/date/currency/percentage display, conditional fills.
+- [x] Formula ergonomics: mixed/absolute anchors, comparisons, typed
+  expressions, lazy IF, SUMIF/COUNTIF, exact XLOOKUP, text/date functions,
+  autocomplete. No external execution.
+- [x] Data tools: stable sort, bounded exact-value filter, freeze, find/replace,
+  validation dropdowns; shared model/history/persistence.
+- [x] XLSX: bounded standard OOXML interchange for supported worksheets,
+  formulas, formats and charts; independent example interoperability.
+- [x] Editable live column/bar/line/pie/scatter charts and both examples.
+- [x] Practical desktop parity: in-app clipboard, range editing, geometry,
+  native worksheet commands and chart previews. The web remains ahead for
+  system clipboard, native font faces/italic, dropdown menus and autocomplete.
+  Legacy mobile v1 remains safely limited rather than discarding data.
+- [ ] Final exact-tree local regression, CI, rebase merge, verify main deploy
+  and live checks. No new downloadable release/tag.
 
 ## Architecture notes
 
@@ -193,3 +183,20 @@ Native release build and smoke/offscreen GPU checks are running, then full
 documented in docs/xlsx.md. Next: verify those runs, finish practical native
 editing/rendering parity and final code/test review, then open the cohesive
 PR and deploy only after exact passing checks. No release/new tag.
+
+
+## Checkpoint (Dec 28, 7:23 PM PST)
+
+Both complete browser regressions passed 34/34 before native refinement.
+Native raw-wgpu editor now supports range drag and Shift+arrows, snapshot
+in-app clipboard and reference-preserving cut, single-transaction fill and
+column resizing, sparse variable geometry, frozen and filtered views,
+wrapped/merged cell rendering, worksheet command dialog and all five live
+chart previews. Native tools delegate to shared workbook transactions;
+no new runtime dependencies. Native model 16 tests, full workspace
+coverage and mutation gates maintained, 12/12 mutants killed. Native
+release GPU smoke on Omarchy verified all five plot-region hashes change
+with their cells, deterministic identical redraw, and cross-sheet formula
+pixel changes; headless digest unchanged. Final native filter-paused status
+unit tested. Re-run browser regressions after shared copy refactor and
+verify all exact-tree gates before opening/merging the one PR. No release.

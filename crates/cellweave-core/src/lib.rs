@@ -138,7 +138,7 @@ fn finite(n: f64) -> Result<f64, CellError> {
     }
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct Sheet {
     cells: BTreeMap<Address, String>,
     bytes: usize,

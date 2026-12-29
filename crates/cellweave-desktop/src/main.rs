@@ -1,4 +1,5 @@
 mod render;
+use cellweave_core::{Address, Axis, CellRange};
 use cellweave_desktop::{CELL_H, CELL_W, Editor, FileAction, Grid, Modal, Position, TextField};
 use render::Renderer;
 use std::{
@@ -130,12 +131,19 @@ impl WindowGpu {
         Ok(true)
     }
 }
+#[derive(Clone, Copy)]
+enum Drag {
+    Select,
+    Fill(CellRange),
+    Resize { column: u32, start: f32, width: f32 },
+}
 struct App {
     editor: Editor,
     gpu: Option<WindowGpu>,
     pointer: (f32, f32),
     modifiers: ModifiersState,
     click: Option<(Position, Instant)>,
+    drag: Option<Drag>,
     error: Option<String>,
     window_smoke: bool,
 }
@@ -147,6 +155,7 @@ impl App {
             pointer: (0., 0.),
             modifiers: ModifiersState::empty(),
             click: None,
+            drag: None,
             error: None,
             window_smoke,
         }
@@ -162,7 +171,12 @@ impl App {
                 self.editor.editing.is_some()
                     || matches!(
                         self.editor.modal,
-                        Some(Modal::Address(_) | Modal::File { .. } | Modal::SheetName { .. })
+                        Some(
+                            Modal::Address(_)
+                                | Modal::Tools(_)
+                                | Modal::File { .. }
+                                | Modal::SheetName { .. }
+                        )
                     ),
             );
             gpu.window.request_redraw();
@@ -180,7 +194,15 @@ impl App {
         let (x, y) = self.pointer;
         let g = self.grid();
         if self.editor.modal.is_some() {
-            match render::modal_button(g, x, y) {
+            match render::modal_button(
+                g,
+                x,
+                y,
+                matches!(
+                    self.editor.modal,
+                    Some(Modal::Tools(_) | Modal::ChartPreview(_))
+                ),
+            ) {
                 Some(true) => {
                     if self.editor.submit_modal(g) {
                         events.exit();
@@ -208,6 +230,8 @@ impl App {
                         4 => self.editor.request_delete_sheet(),
                         5 => self.editor.move_sheet(-1),
                         6 => self.editor.move_sheet(1),
+                        7 => self.editor.open_tools(""),
+                        8 => self.editor.open_charts(),
                         _ => {}
                     }
                     return;
@@ -245,19 +269,91 @@ impl App {
             }
             return;
         }
-        if let Some(p) = g.hit(self.editor.origin, x, y)
+        let layout = self.editor.layout(g);
+        if (cellweave_desktop::TOP..cellweave_desktop::TOP + cellweave_desktop::HEADER_H)
+            .contains(&y)
+        {
+            if let Some(slot) = layout
+                .columns
+                .iter()
+                .find(|s| (x - s.start - s.size).abs() <= 5.)
+                && self.accept_edit()
+            {
+                self.drag = Some(Drag::Resize {
+                    column: slot.index,
+                    start: x,
+                    width: slot.size,
+                });
+            }
+            return;
+        }
+        let selection = self.editor.selection();
+        if let Some((sx, sy, sw, sh)) = layout.rect(selection)
+            && layout
+                .cell_rect(Position {
+                    row: selection.last().row(),
+                    col: selection.last().col(),
+                })
+                .is_some()
+            && (sx + sw - 7. ..=sx + sw + 2.).contains(&x)
+            && (sy + sh - 7. ..=sy + sh + 2.).contains(&y)
+            && self.accept_edit()
+        {
+            self.drag = Some(Drag::Fill(selection));
+            return;
+        }
+        if let Some(p) = layout.hit(x, y)
             && self.accept_edit()
         {
             let now = Instant::now();
             let double = self.click.is_some_and(|(old, t)| {
                 old == p && now.duration_since(t) < Duration::from_millis(400)
             });
-            self.editor.select(p, g);
+            if self.modifiers.shift_key() {
+                self.editor.extend(p, g);
+            } else {
+                self.editor.select(p, g);
+            }
             self.click = Some((p, now));
-            if double {
+            if double && !self.modifiers.shift_key() {
                 self.editor.start_edit(false);
                 self.click = None;
+            } else {
+                self.drag = Some(Drag::Select);
             }
+        }
+    }
+    fn finish_drag(&mut self) {
+        let g = self.grid();
+        let (x, y) = self.pointer;
+        match self.drag.take() {
+            Some(Drag::Resize {
+                column,
+                start,
+                width,
+            }) => {
+                let size = (width + x - start).round().clamp(40., 800.) as u16;
+                self.editor.resize_selected_column(column, size);
+            }
+            Some(Drag::Fill(source)) => {
+                if let Some(p) = self.editor.layout(g).hit(x, y) {
+                    let a = p.address();
+                    let dest = CellRange::new(
+                        Address::new(
+                            source.first().row().min(a.row()),
+                            source.first().col().min(a.col()),
+                        )
+                        .unwrap(),
+                        Address::new(
+                            source.last().row().max(a.row()),
+                            source.last().col().max(a.col()),
+                        )
+                        .unwrap(),
+                    );
+                    self.editor.fill(source, dest, g);
+                }
+            }
+            _ => {}
         }
     }
     fn field_key(&mut self, key: &Key, ctrl: bool, shift: bool, text: Option<&str>) -> bool {
@@ -348,7 +444,34 @@ impl App {
                     "z" => self.editor.undo(g),
                     "y" => self.editor.redo(g),
                     "g" if self.accept_edit() => self.editor.open_address(),
+                    "f" if shift && self.accept_edit() => self.editor.open_tools(""),
+                    "f" if self.accept_edit() => self.editor.open_tools("find "),
                     "q" if self.editor.request_quit() => events.exit(),
+                    "c" => self.editor.copy_selection(false),
+                    "x" => self.editor.copy_selection(true),
+                    "v" => self.editor.paste_selection(g),
+                    "d" => self.editor.fill_direction(Axis::Row, g),
+                    "r" => self.editor.fill_direction(Axis::Column, g),
+                    "b" => {
+                        let flag = self
+                            .editor
+                            .sheet()
+                            .style(self.editor.selected.address())
+                            .words()[0]
+                            & 1;
+                        self.editor
+                            .format_selection(if flag == 0 { 8 } else { 9 }, 1);
+                    }
+                    "u" => {
+                        let flag = self
+                            .editor
+                            .sheet()
+                            .style(self.editor.selected.address())
+                            .words()[0]
+                            & 4;
+                        self.editor
+                            .format_selection(if flag == 0 { 8 } else { 9 }, 4);
+                    }
                     _ => {}
                 },
                 Key::Named(NamedKey::PageUp) => self.editor.step_sheet(-1),
@@ -369,6 +492,10 @@ impl App {
             return;
         }
         match key {
+            Key::Named(NamedKey::ArrowUp) if shift => self.editor.extend_by(-1, 0, g),
+            Key::Named(NamedKey::ArrowDown) if shift => self.editor.extend_by(1, 0, g),
+            Key::Named(NamedKey::ArrowLeft) if shift => self.editor.extend_by(0, -1, g),
+            Key::Named(NamedKey::ArrowRight) if shift => self.editor.extend_by(0, 1, g),
             Key::Named(NamedKey::ArrowUp) => self.editor.navigate(-1, 0, g),
             Key::Named(NamedKey::ArrowDown) => self.editor.navigate(1, 0, g),
             Key::Named(NamedKey::ArrowLeft) => self.editor.navigate(0, -1, g),
@@ -385,11 +512,7 @@ impl App {
             ),
             Key::Named(NamedKey::F5) => self.editor.open_address(),
             Key::Named(NamedKey::F2 | NamedKey::Enter) => self.editor.start_edit(false),
-            Key::Named(NamedKey::Backspace | NamedKey::Delete) => {
-                if let Err(e) = self.editor.set_cell(self.editor.selected, "") {
-                    self.editor.status = e;
-                }
-            }
+            Key::Named(NamedKey::Backspace | NamedKey::Delete) => self.editor.clear_selection(),
             _ => {
                 if let Some(text) = text.filter(|s| s.chars().any(|c| !c.is_control())) {
                     self.editor.start_edit(true);
@@ -431,6 +554,7 @@ impl ApplicationHandler for App {
             }
             WindowEvent::Focused(false) => {
                 self.click = None;
+                self.drag = None;
             }
             WindowEvent::ModifiersChanged(m) => self.modifiers = m.state(),
             WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
@@ -444,6 +568,13 @@ impl ApplicationHandler for App {
                 let p =
                     position.to_logical::<f32>(self.gpu.as_ref().unwrap().window.scale_factor());
                 self.pointer = (p.x, p.y);
+                if matches!(self.drag, Some(Drag::Select)) {
+                    let g = self.grid();
+                    if let Some(p) = self.editor.layout(g).hit(p.x, p.y) {
+                        self.editor.extend(p, g);
+                        self.redraw();
+                    }
+                }
             }
             WindowEvent::MouseInput {
                 state: ElementState::Pressed,
@@ -451,6 +582,14 @@ impl ApplicationHandler for App {
                 ..
             } => {
                 self.click(events);
+                self.redraw();
+            }
+            WindowEvent::MouseInput {
+                state: ElementState::Released,
+                button: MouseButton::Left,
+                ..
+            } => {
+                self.finish_drag();
                 self.redraw();
             }
             WindowEvent::MouseWheel { delta, .. } if self.editor.modal.is_none() => {
@@ -727,10 +866,18 @@ fn render_smoke() -> Result<(), String> {
         // selection, and status text: a successful edit must alter these
         // actual formula-result pixels, not merely the surrounding chrome.
         use cellweave_desktop::{HEADER_H, LEFT, TOP};
-        let left = (LEFT + 3. * CELL_W + 3.) as usize;
-        let top = (TOP + HEADER_H + CELL_H + 3.) as usize;
-        let right = (LEFT + 4. * CELL_W - 3.) as usize;
-        let bottom = (TOP + HEADER_H + 2. * CELL_H - 3.) as usize;
+        let (left, top, right, bottom) = if matches!(e.modal, Some(Modal::ChartPreview(_))) {
+            // Interior of the fixed-size offscreen chart plot, not its title,
+            // legend or surrounding workbook. The chart itself must change.
+            (176, 223, 848, 396)
+        } else {
+            (
+                (LEFT + 3. * CELL_W + 3.) as usize,
+                (TOP + HEADER_H + CELL_H + 3.) as usize,
+                (LEFT + 4. * CELL_W - 3.) as usize,
+                (TOP + HEADER_H + 2. * CELL_H - 3.) as usize,
+            )
+        };
         let mut roi = Vec::new();
         for y in top..bottom {
             let row = y * width as usize * 4;
@@ -767,6 +914,34 @@ fn render_smoke() -> Result<(), String> {
     if first.1 < 10_000 || second.1 < 10_000 || first.0 == second.0 || first.2 == second.2 {
         return Err("Native pixel verification failed".into());
     }
+    for row in 1..=3 {
+        editor.set_cell(Position { row, col: 0 }, &row.to_string())?;
+    }
+    let mut chart_hashes = std::collections::BTreeSet::new();
+    let r = CellRange::new(Address::new(0, 0).unwrap(), Address::new(3, 1).unwrap());
+    for kind in 0..5 {
+        let spec = cellweave_core::ChartSpec::new(r, kind, "Native chart".into())
+            .ok_or("Invalid chart fixture")?;
+        editor
+            .book
+            .edit_chart(root, 0, Some(spec))
+            .map_err(|e| e.to_string())?;
+        editor.modal = Some(Modal::ChartPreview(0));
+        editor.set_cell(Position { row: 1, col: 1 }, "12")?;
+        let chart = read(&mut renderer, &texture, &output, g, &mut editor)?;
+        if chart != read(&mut renderer, &texture, &output, g, &mut editor)? {
+            return Err("Chart identical redraw changed pixels".into());
+        }
+        editor.set_cell(Position { row: 1, col: 1 }, "41")?;
+        let updated = read(&mut renderer, &texture, &output, g, &mut editor)?;
+        if chart.2 == updated.2 {
+            return Err(format!("Chart {kind} did not redraw its data"));
+        }
+        if !chart_hashes.insert(chart.2) {
+            return Err("Different chart types rendered identically".into());
+        }
+    }
+    println!("CELLWEAVE CHART SMOKE PASS 5/5 chart types and deterministic live redraw");
     println!(
         "CELLWEAVE RENDER SMOKE PASS backend={:?} adapter={} initial={:016x} updated={:016x} formula={:016x}/{:016x}",
         adapter.get_info().backend,

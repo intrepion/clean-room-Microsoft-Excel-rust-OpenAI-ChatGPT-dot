@@ -21,7 +21,28 @@ New, Open/Save, Import/Export CSV use the toolbar or Ctrl/Cmd+N/O/S/I/E. XLSX in
 
 Headless `--smoke-test` runs the native editor model through formula editing, undo/redo, exact JSON and CSV file roundtrips, malformed import rollback and emits a deterministic FNV digest. It requires no display and returns nonzero on failure. `--render-smoke-test` uses an isolated offscreen native wgpu texture, verifies nonblank rendered pixels, identical redraw and a changed formula-result pixel crop without opening a window or sampling unrelated displays. It requires a functioning GPU or software adapter. `--window-smoke-test` opens one real native window, renders once and exits.
 
-Known limits: native desktop displays basic cell sizes, RGB fills/text, underline, borders, alignment, number formatting and conditional fills; other presentation metadata roundtrips but does not yet have full native editing/rendering. No native chart gallery, external clipboard, drag selection, platform file picker or accessibility tree yet. Text input is Unicode, but the embedded font covers Latin/Greek/Cyrillic and supported glyphs only (unavailable glyphs render as ?); complex-script shaping and IME preedit are not implemented. Cells display a clipped single-line preview of multiline text. File paths and edit buffers remain local. Dirty status is deliberately conservative after undo. No Windows/macOS GUI runs or screen-reader checks are claimed from Linux alone.
+Native range editing: drag across cells or use Shift+arrow keys/Shift-click.
+Ctrl/Cmd+C/X/V uses the in-application clipboard (including relative formulas,
+cell styles and supported merged/validation metadata); cut moves cells and
+their references, copy uses a snapshot. Ctrl/Cmd+D/R fills down/right.
+Drag the selection's bottom-right handle to fill; drag a column header's
+right edge to resize. Delete clears the range as one edit.
+
+Use **Tools…** (Ctrl/Cmd+Shift+F) for row/column insert/delete, merge/unmerge,
+bold/italic/underline/wrap/border, alignment, size, colors, number formats,
+sort/filter/freeze panes, find/replace, conditional fills, validation lists
+and chart creation/edit/removal. The dialog lists command examples, and
+Ctrl/Cmd+F starts the find command. For example: select A1:C8, type
+`chart column Budget`, then use **Charts** to browse the live chart previews
+(Next/Enter advances; Escape closes). Native charts draw all five types in
+raw wgpu. Source tables, formulas and presentation use the shared model.
+
+Known limits: the native interface is command-based for advanced tools, rather
+than the web ribbon and dropdown controls. Font family and italic are stored
+but use a single embedded regular face for display; bold is approximated.
+The system clipboard, inline formula autocomplete, native file picker and
+native accessibility tree are not yet implemented. The browser has the
+fuller presentation/interaction experience. Text input is Unicode, but the embedded font covers Latin/Greek/Cyrillic and supported glyphs only (unavailable glyphs render as ?); complex-script shaping and IME preedit are not implemented. Unwrapped cells display a clipped single-line preview; wrapped cells use bounded row geometry. File paths and edit buffers remain local. Dirty status is deliberately conservative after undo. No Windows/macOS GUI runs or screen-reader checks are claimed from Linux alone.
 
 Font: Liberation Sans Regular, unchanged, digitized data © 2010 Google Corporation, copyright © 2012 Red Hat, Inc. Licensed under the SIL Open Font License 1.1, see [included license](assets/Liberation-Sans-OFL.txt). Source: https://github.com/liberation-fonts/liberation-fonts. SHA-256 `ef452d55117c6b4b8b0a51f842c1ab16362518225f6c806b0e91f18ed0e331f5`. Redistributable native packages must include this license text.
 

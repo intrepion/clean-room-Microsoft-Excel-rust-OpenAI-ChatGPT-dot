@@ -504,3 +504,406 @@ fn xlsx_file_actions_keep_formulas_styles_and_unsaved_data_safe() {
     assert!(next.load_path(&broken, FileAction::ImportXlsx).is_err());
     assert_eq!(next.raw(), "7");
 }
+
+#[test]
+fn range_clipboard_snapshot_and_cut_are_atomic() {
+    use cellweave_core::{Address, Axis, CellRange};
+    let g = Grid::new(800., 600.);
+    let mut e = Editor::default();
+    e.paste_selection(g);
+    assert_eq!(e.status, "Clipboard is empty");
+    e.set_cell(cell("A1"), "2").unwrap();
+    e.set_cell(cell("B1"), "=A1*3").unwrap();
+    e.select(cell("A1"), g);
+    e.extend_by(0, 1, g);
+    assert_eq!(e.selection().area(), 2);
+    e.format_selection(8, 1);
+    e.copy_selection(false);
+    e.set_cell(cell("A1"), "8").unwrap();
+    e.select(cell("A3"), g);
+    e.paste_selection(g);
+    assert_eq!(e.book.input(e.active, cell("A3").address()), "2");
+    assert_eq!(e.book.input(e.active, cell("B3").address()), "=A3*3");
+    assert_eq!(e.sheet().style(cell("B3").address()).words()[0], 1);
+    e.select(cell("XFD1048576"), g);
+    e.paste_selection(g);
+    assert!(!e.status.eq("Pasted range"));
+    e.select(cell("A4"), g);
+    e.paste_selection(g);
+    assert_eq!(e.cached_value(cell("B4")).to_string(), "6");
+    e.undo(g);
+    assert_eq!(e.sheet().input(cell("A4").address()), "");
+    e.select(cell("A1"), g);
+    e.extend(cell("B1"), g);
+    e.copy_selection(true);
+    e.set_cell(cell("A1"), "9").unwrap();
+    e.select(cell("A5"), g);
+    e.paste_selection(g);
+    assert!(e.status.contains("source changed"));
+    e.select(cell("A1"), g);
+    e.extend(cell("B1"), g);
+    e.copy_selection(true);
+    let data = e.book.add_sheet("Data").unwrap();
+    e.select_sheet(data);
+    e.paste_selection(g);
+    assert_eq!(e.cached_value(cell("B1")).to_string(), "27");
+    assert_eq!(e.book.input(1, cell("A1").address()), "");
+    e.paste_selection(g);
+    assert_eq!(e.status, "Clipboard is empty");
+    e.clear_selection();
+    assert_eq!(e.raw(), "");
+    e.undo(g);
+    assert_eq!(e.cached_value(cell("B1")).to_string(), "27");
+    e.select(cell("A1"), g);
+    e.edit_selection_axis(Axis::Row, true);
+    assert_eq!(e.cached_value(cell("B2")).to_string(), "27");
+    e.edit_selection_axis(Axis::Column, false);
+    assert_eq!(e.book.input(data, cell("A2").address()), "=#REF!*3");
+    // Full merged ranges are selected even when the user clicks a covered cell.
+    let r = CellRange::new(Address::parse("C5").unwrap(), Address::parse("D6").unwrap());
+    e.book.merge(data, r).unwrap();
+    e.select(cell("D6"), g);
+    assert_eq!(e.selected, cell("C5"));
+    assert_eq!(e.selection(), r);
+    e.navigate(0, 1, g);
+    assert_eq!(e.selected, cell("E5"));
+    e.select(cell("C5"), g);
+    e.extend_by(1, 0, g);
+    assert_eq!(e.selected, cell("C7"));
+    e.select(cell("C5"), g);
+    e.copy_selection(false);
+    e.select(cell("F8"), g);
+    e.paste_selection(g);
+    assert_eq!(
+        e.sheet()
+            .merged_range(cell("G9").address())
+            .unwrap()
+            .first(),
+        cell("F8").address()
+    );
+}
+
+#[test]
+fn fill_style_geometry_and_filtered_hit_testing() {
+    use cellweave_core::{Axis, CellRange, FilterRule};
+    let g = Grid::new(800., 600.);
+    let mut e = Editor::default();
+    e.set_cell(cell("A1"), "2").unwrap();
+    e.set_cell(cell("B1"), "=A1*2").unwrap();
+    e.select(cell("A1"), g);
+    e.extend(cell("B3"), g);
+    e.format_selection(8, 8);
+    e.fill_direction(Axis::Row, g);
+    assert_eq!(e.cached_value(cell("B3")).to_string(), "4");
+    assert_eq!(e.sheet().style(cell("B3").address()).words()[0], 8);
+    e.select(cell("A3"), g);
+    e.extend(cell("D3"), g);
+    e.fill_direction(Axis::Column, g);
+    assert_eq!(e.cached_value(cell("D3")).to_string(), "2");
+    e.resize_selected_column(0, 200);
+    assert_eq!(e.sheet().column_width(0), 200);
+    e.resize_selected_column(0, 1);
+    assert_ne!(e.status, "Resized column");
+    e.format_selection(200, 0);
+    assert_ne!(e.status, "Formatted range");
+    e.book.freeze(e.active, 1, 1).unwrap();
+    let table = CellRange::new(cell("A1").address(), cell("D3").address());
+    e.book
+        .filter(
+            e.active,
+            Some(FilterRule::new(table, 1, "not present".into()).unwrap()),
+        )
+        .unwrap();
+    e.scroll(0, 1, g);
+    let l = e.layout(g);
+    assert!(l.columns[0].frozen);
+    assert_eq!(l.columns[0].size, 200.);
+    assert!(l.rows[0].frozen);
+    assert!(l.rows[0].size > CELL_H);
+    assert!(l.rows.iter().all(|s| s.index != 1 && s.index != 2));
+    assert_eq!(l.hit(LEFT + 5., TOP + HEADER_H + 5.), Some(cell("A1")));
+    assert!(l.hit(0., 0.).is_none());
+    assert!(l.hit(LEFT + 5., 0.).is_none());
+    assert!(l.cell_rect(cell("B2")).is_none());
+    assert!(l.cell_rect(Position { row: ROWS, col: 0 }).is_none());
+    assert!(
+        l.rect(CellRange::new(
+            cell("XFD1").address(),
+            cell("XFD2").address()
+        ))
+        .is_none()
+    );
+    // Clip an oversized frozen column on a narrow viewport without losing scrolling.
+    e.resize_selected_column(0, 800);
+    let l = e.layout(Grid::new(300., 400.));
+    assert!(!l.columns[0].frozen);
+    e.select(cell("B4"), g);
+    assert_eq!(e.origin.col, 1);
+    e.select(cell("A10"), g);
+    let source = CellRange::new(cell("A10").address(), cell("A10").address());
+    e.fill(
+        source,
+        CellRange::new(cell("B10").address(), cell("B11").address()),
+        g,
+    );
+    assert!(e.status.contains("Fill exceeds"));
+    e.book.unmerge(e.active, table).unwrap();
+    e.book
+        .merge(
+            e.active,
+            CellRange::new(cell("B10").address(), cell("C10").address()),
+        )
+        .unwrap();
+    e.fill(
+        source,
+        CellRange::new(cell("A10").address(), cell("D10").address()),
+        g,
+    );
+    assert!(e.status.contains("Fill exceeds"));
+    e.book
+        .unmerge(
+            e.active,
+            CellRange::new(cell("B10").address(), cell("C10").address()),
+        )
+        .unwrap();
+    e.set_cell(cell("A10"), &"x".repeat(16000)).unwrap();
+    e.fill(
+        source,
+        CellRange::new(cell("A10").address(), cell("A300").address()),
+        g,
+    );
+    assert!(e.status.contains("byte limit"));
+    e.set_cell(cell("A10"), "good").unwrap();
+    e.book
+        .add_validation(
+            e.active,
+            cellweave_core::ValidationRule::new(
+                CellRange::new(cell("A11").address(), cell("A11").address()),
+                vec!["other".into()],
+            )
+            .unwrap(),
+        )
+        .unwrap();
+    e.fill(
+        source,
+        CellRange::new(cell("A10").address(), cell("A11").address()),
+        g,
+    );
+    assert_ne!(e.status, "Filled range");
+}
+
+#[test]
+fn visible_layout_limits_and_large_variable_cells() {
+    use cellweave_core::{CellRange, CellStyle, Sheet};
+    use cellweave_desktop::Layout;
+    use std::collections::BTreeSet;
+    let mut sheet = Sheet::default();
+    sheet.set_frozen(2, 2).unwrap();
+    let huge = Layout::new(
+        Grid::new(100000., 100000.),
+        &sheet,
+        Position::default(),
+        &BTreeSet::from([0, 3]),
+    );
+    assert_eq!(huge.rows.len(), 128);
+    assert_eq!(huge.columns.len(), 64);
+    assert_eq!(
+        huge.cell_rect(cell("A2")).unwrap(),
+        (LEFT, TOP + HEADER_H, CELL_W, CELL_H)
+    );
+    assert!(!huge.rows.iter().any(|s| s.index == 0 || s.index == 3));
+    sheet.set_column_width(0, 800).unwrap();
+    let narrow = Layout::new(
+        Grid::new(200., 250.),
+        &sheet,
+        Position::default(),
+        &BTreeSet::new(),
+    );
+    assert_eq!(narrow.columns.len(), 1);
+    assert!(!narrow.columns[0].frozen);
+    assert_eq!(narrow.columns[0].size, 140.);
+    let mut e = Editor::default();
+    let g = Grid::new(420., 350.);
+    e.resize_selected_column(0, 800);
+    e.select(cell("B1"), g);
+    assert_eq!(e.origin.col, 1);
+    let style = CellStyle::from_words([8, 0, 32, 0, 0x1000000, 0, 0]).unwrap();
+    let mut sheet = Sheet::default();
+    sheet.set_style(cell("A1").address(), style).unwrap();
+    e.book.replace_sheet(e.active, sheet).unwrap();
+    e.select(cell("A2"), g);
+    assert_eq!(e.origin.row, 1);
+    e.fill(
+        CellRange::new(cell("A1").address(), cell("A1").address()),
+        CellRange::new(cell("A1").address(), cell("XFD100").address()),
+        g,
+    );
+    assert!(e.status.contains("Fill exceeds"));
+    let zero = Layout::new(
+        Grid::new(30., 30.),
+        e.sheet(),
+        Position::default(),
+        &BTreeSet::new(),
+    );
+    assert!(zero.rows.is_empty() && zero.columns.is_empty());
+}
+
+#[test]
+fn worksheet_tools_cover_formatting_data_and_chart_commands() {
+    let mut e = Editor::default();
+    let g = Grid::new(900., 650.);
+    e.open_tools("nonsense");
+    assert!(matches!(e.modal, Some(Modal::Tools(_))));
+    assert!(!e.submit_modal(g));
+    assert!(e.status.contains("Unknown"));
+    e.field().unwrap().all = true;
+    e.field().unwrap().insert("width 180");
+    assert!(!e.submit_modal(g));
+    assert!(e.modal.is_none());
+    assert_eq!(e.sheet().column_width(0), 180);
+    for c in ["A1", "B1", "A2", "B2", "A3", "B3"] {
+        e.set_cell(
+            cell(c),
+            match c {
+                "A1" => "Category",
+                "B1" => "Value",
+                "A2" => "2",
+                "B2" => "10",
+                "A3" => "1",
+                _ => "20",
+            },
+        )
+        .unwrap();
+    }
+    e.select(cell("A2"), g);
+    e.extend(cell("B3"), g);
+    for cmd in [
+        "bold",
+        "bold",
+        "italic",
+        "underline",
+        "wrap",
+        "border",
+        "font serif",
+        "font mono",
+        "size 18",
+        "fg 233445",
+        "bg fffff0",
+        "align center",
+        "number currency",
+        "plain",
+        "sort asc",
+        "sort desc",
+        "condition gt 10 | ff0000",
+        "clear-conditions",
+    ] {
+        e.apply_tool(cmd, g)
+            .unwrap_or_else(|err| panic!("{cmd}: {err}"));
+    }
+    e.select(cell("A1"), g);
+    e.extend(cell("B3"), g);
+    for cmd in [
+        "filter 2",
+        "unfilter",
+        "chart column Comparison",
+        "chart bar Other",
+        "chart-edit 1 line Revenue",
+        "chart-remove 2",
+        "chart-edit 1 scatter Plot",
+        "chart-edit 1 pie Share",
+    ] {
+        e.apply_tool(cmd, g)
+            .unwrap_or_else(|err| panic!("{cmd}: {err}"));
+    }
+    assert_eq!(e.sheet().charts().next().unwrap().kind(), 3);
+    assert_eq!(
+        e.book.chart_data(e.active, 0).unwrap().series[0]
+            .values
+            .len(),
+        2
+    );
+    e.select(cell("B2"), g);
+    e.apply_tool("freeze", g).unwrap();
+    assert_eq!(e.sheet().frozen(), (1, 1));
+    e.apply_tool("unfreeze", g).unwrap();
+    e.select(cell("D1"), g);
+    e.extend(cell("E1"), g);
+    e.apply_tool("merge", g).unwrap();
+    e.apply_tool("unmerge", g).unwrap();
+    e.select(cell("D2"), g);
+    e.extend(cell("D3"), g);
+    e.apply_tool("list Yes | No", g).unwrap();
+    e.apply_tool("choose Yes", g).unwrap();
+    assert!(e.apply_tool("choose invalid", g).is_err());
+    e.apply_tool("clear-list", g).unwrap();
+    e.apply_tool("find Category", g).unwrap();
+    assert_eq!(e.selected, cell("A1"));
+    e.apply_tool("replace Category | Label", g).unwrap();
+    assert_eq!(e.raw(), "Label");
+    for cmd in ["insert-row", "delete-row", "insert-col", "delete-col"] {
+        e.apply_tool(cmd, g).unwrap();
+    }
+    for bad in [
+        "unknown",
+        "width x",
+        "width 0",
+        "fg no",
+        "font unknown",
+        "sort sideways",
+        "filter no",
+        "condition",
+        "condition gt 1",
+        "condition unknown 1 | ffffff",
+        "condition gt NaN | ffffff",
+        "condition gt 1 | ffffffff",
+        "list ",
+        "find no-such-cell",
+        "replace no-pipe",
+        "chart-edit",
+        "chart-remove 0",
+        "chart-edit 0 column Bad",
+        "chart column",
+        "chart-remove 99",
+    ] {
+        assert!(e.apply_tool(bad, g).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn native_chart_preview_navigation_is_bounded() {
+    let mut e = Editor::default();
+    let g = Grid::new(800., 600.);
+    e.open_charts();
+    assert!(e.modal.is_none());
+    assert!(e.status.contains("No charts"));
+    e.select(cell("A1"), g);
+    e.extend(cell("B3"), g);
+    e.apply_tool("chart line One", g).unwrap();
+    e.apply_tool("chart pie Two", g).unwrap();
+    e.open_charts();
+    assert!(matches!(e.modal, Some(Modal::ChartPreview(0))));
+    assert!(!e.submit_modal(g));
+    assert!(matches!(e.modal, Some(Modal::ChartPreview(1))));
+    assert!(!e.submit_modal(g));
+    assert!(matches!(e.modal, Some(Modal::ChartPreview(0))));
+    e.apply_tool("chart-remove 1", g).unwrap();
+    e.apply_tool("chart-remove 1", g).unwrap();
+    assert!(!e.submit_modal(g));
+    assert!(e.modal.is_none());
+}
+
+#[test]
+fn native_filter_pauses_visibly_instead_of_showing_wrong_rows() {
+    let mut e = Editor::default();
+    let g = Grid::new(800., 600.);
+    e.set_cell(cell("A1"), "group").unwrap();
+    e.set_cell(cell("A2"), "Yes").unwrap();
+    e.set_cell(cell("A3"), "No").unwrap();
+    e.select(cell("A1"), g);
+    e.extend(cell("A3"), g);
+    e.apply_tool("filter Yes", g).unwrap();
+    assert!(!e.layout(g).filter_paused);
+    e.set_cell(cell("A2"), "=SUM(A1:XFD1048576)").unwrap();
+    assert!(e.layout(g).filter_paused);
+    assert!(e.layout(g).rows.iter().any(|s| s.index == 2));
+}
