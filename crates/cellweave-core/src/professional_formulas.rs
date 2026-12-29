@@ -14,6 +14,11 @@ pub(super) fn supports(name: &str) -> bool {
             | "POWER"
             | "SQRT"
             | "MEDIAN"
+            | "PERCENTILE.INC"
+            | "PERCENTILE"
+            | "QUARTILE.INC"
+            | "QUARTILE"
+            | "CORREL"
             | "STDEV"
             | "STDEVP"
             | "STDEV.S"
@@ -28,6 +33,9 @@ pub(super) fn supports(name: &str) -> bool {
             | "AND"
             | "OR"
             | "NOT"
+            | "IFS"
+            | "SWITCH"
+            | "CHOOSE"
             | "IFERROR"
             | "IFNA"
             | "NA"
@@ -38,6 +46,8 @@ pub(super) fn supports(name: &str) -> bool {
             | "EDATE"
             | "EOMONTH"
             | "WEEKDAY"
+            | "NETWORKDAYS"
+            | "WORKDAY"
             | "PMT"
             | "PV"
             | "FV"
@@ -77,6 +87,44 @@ fn round(number: f64, places: f64, mode: &str) -> Result<f64, CellError> {
 impl Parser<'_, '_, '_> {
     pub(super) fn professional(&mut self, name: &str, args: &[&str]) -> Result<Value, CellError> {
         match name {
+            "IFS" => {
+                if args.is_empty() || !args.len().is_multiple_of(2) {
+                    return Err(CellError::Parse);
+                }
+                for [condition, result] in args.as_chunks::<2>().0 {
+                    if self.evaluate_arg(condition)?.number()? != 0. {
+                        return self.evaluate_arg(result);
+                    }
+                }
+                Err(CellError::NotAvailable)
+            }
+            "SWITCH" => {
+                if args.len() < 3 {
+                    return Err(CellError::Parse);
+                }
+                let needle = self.evaluate_arg(args[0])?;
+                let (pairs, fallback) = args[1..].as_chunks::<2>();
+                for [candidate, result] in pairs {
+                    if super::compare_values(&needle, &self.evaluate_arg(candidate)?).is_eq() {
+                        return self.evaluate_arg(result);
+                    }
+                }
+                if let Some(default) = fallback.first() {
+                    self.evaluate_arg(default)
+                } else {
+                    Err(CellError::NotAvailable)
+                }
+            }
+            "CHOOSE" => {
+                if args.len() < 2 {
+                    return Err(CellError::Parse);
+                }
+                let index = self.evaluate_arg(args[0])?.number()?.trunc();
+                if index < 1. || index >= args.len() as f64 || index > 254. {
+                    return Err(CellError::Value);
+                }
+                self.evaluate_arg(args[index as usize])
+            }
             "IFERROR" | "IFNA" => {
                 if args.len() != 2 {
                     return Err(CellError::Parse);
@@ -99,10 +147,15 @@ impl Parser<'_, '_, '_> {
             }
             "SUBSTITUTE" | "FIND" | "SEARCH" | "TEXTJOIN" => self.text_extra(name, args),
             "EDATE" | "EOMONTH" | "WEEKDAY" => self.calendar_extra(name, args),
+            "WORKDAY" | "NETWORKDAYS" => self.working_days(name, args),
             "PMT" | "PV" | "FV" | "NPV" => self.financial(name, args),
             "VLOOKUP" | "HLOOKUP" => self.lookup_table(name, args),
             "AND" | "OR" => self.logical_group(name, args),
             "SUMPRODUCT" => self.sumproduct(args),
+            "PERCENTILE.INC" | "PERCENTILE" | "QUARTILE.INC" | "QUARTILE" => {
+                self.percentile(name, args)
+            }
+            "CORREL" => self.correlation(args),
             "MEDIAN" | "STDEV" | "STDEVP" | "STDEV.S" | "STDEV.P" | "VAR" | "VARP" | "VAR.S"
             | "VAR.P" | "COUNTA" | "COUNTBLANK" => self.statistics(name, args),
             _ => {
@@ -205,6 +258,94 @@ impl Parser<'_, '_, '_> {
             .into_iter()
             .try_fold(0., |total, n| finite(total + n))
             .map(Value::Number)
+    }
+
+    fn percentile(&mut self, name: &str, args: &[&str]) -> Result<Value, CellError> {
+        if args.len() != 2 {
+            return Err(CellError::Parse);
+        }
+        let matrix = ArrayValue::from_value(self.evaluate_array_arg(args[0])?);
+        self.ctx.charge(matrix.values().len())?;
+        let parameter = self.evaluate_arg(args[1])?.number()?;
+        let k = if name.starts_with("QUARTILE") {
+            parameter.trunc() / 4.
+        } else {
+            parameter
+        };
+        if !(0.0..=1.0).contains(&k) {
+            return Err(CellError::Num);
+        }
+        let mut numbers = Vec::new();
+        for value in matrix.values() {
+            match value {
+                Value::Number(n) => numbers.push(*n),
+                Value::Error(error) => return Err(*error),
+                _ => {}
+            }
+        }
+        if numbers.is_empty() {
+            return Err(CellError::Num);
+        }
+        numbers.sort_by(f64::total_cmp);
+        let at = k * ((numbers.len() - 1) as f64);
+        let low = at.floor() as usize;
+        let high = at.ceil() as usize;
+        let fraction = at.fract();
+        // Weighted interpolation avoids overflowing the difference between
+        // large negative and positive endpoints.
+        Ok(Value::Number(finite(
+            numbers[low] * (1. - fraction) + numbers[high] * fraction,
+        )?))
+    }
+
+    fn correlation(&mut self, args: &[&str]) -> Result<Value, CellError> {
+        if args.len() != 2 {
+            return Err(CellError::Parse);
+        }
+        let x = ArrayValue::from_value(self.evaluate_array_arg(args[0])?);
+        let y = ArrayValue::from_value(self.evaluate_array_arg(args[1])?);
+        if x.values().len() != y.values().len() {
+            return Err(CellError::NotAvailable);
+        }
+        self.ctx.charge(x.values().len())?;
+        let mut pairs = Vec::new();
+        let (mut scale_x, mut scale_y) = (0_f64, 0_f64);
+        for (a, b) in x.values().iter().zip(y.values()) {
+            match (a, b) {
+                (Value::Error(e), _) | (_, Value::Error(e)) => return Err(*e),
+                (Value::Number(a), Value::Number(b)) => {
+                    scale_x = scale_x.max(a.abs());
+                    scale_y = scale_y.max(b.abs());
+                    pairs.push((*a, *b));
+                }
+                _ => {}
+            }
+        }
+        if pairs.len() < 2 || scale_x == 0. || scale_y == 0. {
+            return Err(CellError::DivZero);
+        }
+        // Normalize each dimension before adding products, so the
+        // correlation is invariant to even very large finite units.
+        let mut mean_x = 0.;
+        let mut mean_y = 0.;
+        let mut xx = 0.;
+        let mut yy = 0.;
+        let mut xy = 0.;
+        for (i, (a, b)) in pairs.into_iter().enumerate() {
+            let (a, b) = (a / scale_x, b / scale_y);
+            let (dx, dy) = (a - mean_x, b - mean_y);
+            mean_x += dx / (i + 1) as f64;
+            mean_y += dy / (i + 1) as f64;
+            xx += dx * (a - mean_x);
+            yy += dy * (b - mean_y);
+            xy += dx * (b - mean_y);
+        }
+        if xx <= 0. || yy <= 0. {
+            return Err(CellError::DivZero);
+        }
+        Ok(Value::Number(
+            finite(xy / (xx.sqrt() * yy.sqrt()))?.clamp(-1., 1.),
+        ))
     }
 
     fn statistics(&mut self, name: &str, args: &[&str]) -> Result<Value, CellError> {

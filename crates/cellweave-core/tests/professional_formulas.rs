@@ -313,3 +313,180 @@ fn professional_boundaries_and_errors() {
         check(&mut s, formula, result);
     }
 }
+
+#[test]
+fn expanded_conditional_analytics() {
+    let mut s = Sheet::default();
+    for (address, value) in [
+        ("A1", "East"),
+        ("A2", "West"),
+        ("A3", "east"),
+        ("A4", "East"),
+        ("A5", "East"),
+        ("B1", "10"),
+        ("B2", "100"),
+        ("B3", "-4"),
+        ("B4", "text"),
+        ("C1", "1"),
+        ("C2", "1"),
+        ("C3", "2"),
+        ("C4", "2"),
+        ("C5", "2"),
+        ("D1", "=1/0"),
+        ("D2", "3"),
+    ] {
+        s.set(addr(address), value).unwrap();
+    }
+    for (formula, result) in [
+        ("=AVERAGEIF(A1:A5,\"East\",B1:B5)", n(3.)),
+        ("=AVERAGEIF(B1:B5,\">0\")", n(55.)),
+        ("=AVERAGEIF(A1:A5,\"North\",B1:B5)", e(CellError::DivZero)),
+        ("=AVERAGEIF(A1:A5,\"East\",B1:B4)", e(CellError::Value)),
+        ("=AVERAGEIF(A1:A5,\"East\",B1:B5,1)", e(CellError::Parse)),
+        ("=AVERAGEIFS(B1:B5,A1:A5,\"East\",C1:C5,2)", n(-4.)),
+        ("=AVERAGEIFS(B1:B5,A1:A5,\"North\")", e(CellError::DivZero)),
+        ("=MINIFS(B1:B5,A1:A5,\"East\")", n(-4.)),
+        ("=MAXIFS(B1:B5,A1:A5,\"East\")", n(10.)),
+        ("=MAXIFS(B1:B5,A1:A5,\"North\")", n(0.)),
+        ("=MINIFS(B1:B5,A1:A5,\"North\")", n(0.)),
+        ("=MAXIFS(B1:B5,A1:A4,\"East\")", e(CellError::Value)),
+        ("=MINIFS(B1:B5,A1:A5)", e(CellError::Parse)),
+        ("=MAXIFS(D1:D2,C1:C2,1)", e(CellError::DivZero)),
+        (
+            "=AVERAGEIFS(B1:B5,A1:A5,\"East\",C1:C5,99)",
+            e(CellError::DivZero),
+        ),
+        (
+            "=AVERAGEIFS(A1:XFD1048576,A1:XFD1048576,1)",
+            e(CellError::Limit),
+        ),
+    ] {
+        check(&mut s, formula, result);
+    }
+    s.set(addr("B3"), "14").unwrap();
+    check(&mut s, "=AVERAGEIF(A1:A5,\"East\",B1:B5)", n(12.));
+}
+
+#[test]
+fn decision_formulas_only_evaluate_selected_branches() {
+    let mut s = Sheet::default();
+    for (formula, result) in [
+        ("=IFS(FALSE,1/0,TRUE,42,TRUE,Z1)", n(42.)),
+        ("=IFS(FALSE,1)", e(CellError::NotAvailable)),
+        ("=IFS(TRUE)", e(CellError::Parse)),
+        ("=IFS(1/0,1)", e(CellError::DivZero)),
+        ("=SWITCH(\"west\",\"East\",1/0,\"WEST\",23,Z1)", n(23.)),
+        ("=SWITCH(3,1,1/0,9)", n(9.)),
+        ("=SWITCH(3,1,1/0)", e(CellError::NotAvailable)),
+        ("=SWITCH(3,1)", e(CellError::Parse)),
+        ("=SWITCH(1,1,1/0)", e(CellError::DivZero)),
+        ("=CHOOSE(2.9,1/0,4,Z1)", n(4.)),
+        ("=CHOOSE(0,1)", e(CellError::Value)),
+        ("=CHOOSE(3,1,2)", e(CellError::Value)),
+        ("=CHOOSE(1)", e(CellError::Parse)),
+    ] {
+        check(&mut s, formula, result);
+    }
+}
+
+#[test]
+fn percentile_quartile_and_correlation() {
+    let mut s = Sheet::default();
+    for (address, value) in [
+        ("A1", "2"),
+        ("A2", "4"),
+        ("A3", "6"),
+        ("A4", "8"),
+        ("A5", "text"),
+        ("A6", "TRUE"),
+        ("B1", "10"),
+        ("B2", "8"),
+        ("B3", "6"),
+        ("B4", "4"),
+        ("B5", "3"),
+        ("C1", "=1/0"),
+        ("D1", "1e300"),
+        ("D2", "-1e300"),
+        ("E1", "5"),
+        ("E2", "5"),
+    ] {
+        s.set(addr(address), value).unwrap();
+    }
+    for (formula, result) in [
+        ("=PERCENTILE.INC(A1:A7,0.25)", n(3.5)),
+        ("=PERCENTILE.INC(A1:A4,0)", n(2.)),
+        ("=PERCENTILE.INC(A1:A4,1)", n(8.)),
+        ("=QUARTILE.INC(A1:A4,2)", n(5.)),
+        ("=QUARTILE(A1:A4,2)", n(5.)),
+        ("=PERCENTILE(A1:A4,0.25)", n(3.5)),
+        ("=QUARTILE.INC(A1:A4,2.7)", n(5.)),
+        ("=PERCENTILE.INC(A1,0.5)", n(2.)),
+        ("=PERCENTILE.INC(D1:D2,0.5)", n(0.)),
+        ("=PERCENTILE.INC(A5:A7,0.5)", e(CellError::Num)),
+        ("=PERCENTILE.INC(A1:A4,-0.1)", e(CellError::Num)),
+        ("=PERCENTILE.INC(A1:A4,1.1)", e(CellError::Num)),
+        ("=QUARTILE.INC(A1:A4,5)", e(CellError::Num)),
+        ("=PERCENTILE.INC(A1:A4,\"x\")", e(CellError::Value)),
+        ("=PERCENTILE.INC(A1:A4)", e(CellError::Parse)),
+        ("=PERCENTILE.INC(C1,0.5)", e(CellError::DivZero)),
+        ("=PERCENTILE.INC(A1:XFD1048576,0.5)", e(CellError::Limit)),
+        ("=CORREL(A1:A5,B1:B5)", n(-1.)),
+        ("=CORREL(A1:A4,A1:A4)", n(1.)),
+        ("=CORREL(D1:D2,D1:D2)", n(1.)),
+        ("=CORREL(A1:A2,E1:E2)", e(CellError::DivZero)),
+        ("=CORREL(A1:A4,B1:B3)", e(CellError::NotAvailable)),
+        ("=CORREL(A5:A7,B1:B3)", e(CellError::DivZero)),
+        ("=CORREL(A1)", e(CellError::Parse)),
+        ("=CORREL(C1,A1)", e(CellError::DivZero)),
+    ] {
+        check(&mut s, formula, result);
+    }
+}
+
+#[test]
+fn working_day_calendar_with_holidays_and_bounds() {
+    let mut s = Sheet::default();
+    s.set(addr("A1"), "=DATE(2026,1,7)").unwrap();
+    s.set(addr("A2"), "=DATE(2026,1,7)").unwrap(); // duplicate must not count twice
+    s.set(addr("A3"), "=DATE(2026,1,10)").unwrap(); // Saturday
+    s.set(addr("B1"), "invalid").unwrap();
+    s.set(addr("B2"), "=1/0").unwrap();
+    for (formula, result) in [
+        ("=NETWORKDAYS(DATE(2026,1,5),DATE(2026,1,9))", n(5.)),
+        ("=NETWORKDAYS(DATE(2026,1,5),DATE(2026,1,9),A1:A4)", n(4.)),
+        ("=NETWORKDAYS(DATE(2026,1,9),DATE(2026,1,5),A1:A4)", n(-4.)),
+        ("=NETWORKDAYS(DATE(2026,1,10),DATE(2026,1,10),A1:A3)", n(0.)),
+        ("=NETWORKDAYS(DATE(2026,1,5),DATE(2026,1,5))", n(1.)),
+        (
+            "=WORKDAY(DATE(2026,1,5),4.9,A1:A4)=DATE(2026,1,12)",
+            Value::Bool(true),
+        ),
+        (
+            "=WORKDAY(DATE(2026,1,9),-3.9,A1:A4)=DATE(2026,1,5)",
+            Value::Bool(true),
+        ),
+        (
+            "=WORKDAY(DATE(2026,1,3),0)=DATE(2026,1,3)",
+            Value::Bool(true),
+        ),
+        (
+            "=WORKDAY(DATE(2026,1,9),1)=DATE(2026,1,12)",
+            Value::Bool(true),
+        ),
+        (
+            "=NETWORKDAYS(DATE(2026,1,5),DATE(2026,1,9),B1)",
+            e(CellError::Value),
+        ),
+        ("=WORKDAY(DATE(2026,1,5),1,B2)", e(CellError::DivZero)),
+        ("=NETWORKDAYS(0,1)", e(CellError::Num)),
+        ("=WORKDAY(DATE(9999,12,31),1)", e(CellError::Num)),
+        ("=WORKDAY(DATE(2026,1,5),POWER(10,20))", e(CellError::Num)),
+        (
+            "=NETWORKDAYS(DATE(1900,1,1),DATE(9999,12,31))",
+            e(CellError::Limit),
+        ),
+        ("=WORKDAY(DATE(2026,1,5))", e(CellError::Parse)),
+    ] {
+        check(&mut s, formula, result);
+    }
+}

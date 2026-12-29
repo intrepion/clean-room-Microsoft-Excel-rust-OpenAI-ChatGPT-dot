@@ -2645,3 +2645,24 @@ fn let_named_array_is_discovered_and_partial_spill_moves_are_rejected() {
     w.set(id, a("G2"), "=LET(local,2,local*3)").unwrap();
     assert_eq!(w.value(id, a("G2")), Value::Number(6.));
 }
+
+#[test]
+fn conditional_analytics_dependencies_follow_selection_and_cross_sheet_edits() {
+    let mut w = Workbook::default();
+    let root = w.first_sheet();
+    let data = w.add_sheet("Data").unwrap();
+    w.set(data, a("A1"), "East").unwrap();
+    w.set(data, a("A2"), "West").unwrap();
+    w.set(data, a("B1"), "10").unwrap();
+    w.set(data, a("B2"), "100").unwrap();
+    w.set(root, a("A1"), "East").unwrap();
+    w.set(root, a("B1"), "=AVERAGEIFS(Data!B1:B2,Data!A1:A2,A1)")
+        .unwrap();
+    assert_eq!(w.value(root, a("B1")), Value::Number(10.));
+    w.set(data, a("B2"), "200").unwrap();
+    assert_eq!(w.value(root, a("B1")), Value::Number(10.));
+    w.set(root, a("A1"), "West").unwrap();
+    assert_eq!(w.value(root, a("B1")), Value::Number(200.));
+    w.undo().unwrap();
+    assert_eq!(w.value(root, a("B1")), Value::Number(10.));
+}
