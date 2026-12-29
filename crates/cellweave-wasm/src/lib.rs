@@ -1696,3 +1696,137 @@ mod spill_abi_tests {
         STATE.with_borrow(|s| assert_eq!(s.output, b"6"));
     }
 }
+
+/// 0 sort (column:descending comma list), 1 duplicate removal (column list),
+/// 2 split text (one Unicode delimiter), 3 advanced filter (NUL triples).
+/// Returns count/width or 1 on success and u32::MAX on failure.
+#[unsafe(no_mangle)]
+pub extern "C" fn cw_data_tool(r1: u32, c1: u32, r2: u32, c2: u32, kind: u32) -> u32 {
+    STATE.with_borrow_mut(|s| {
+        fn apply(s: &mut State, r1: u32, c1: u32, r2: u32, c2: u32, kind: u32) -> Option<u32> {
+            let range =
+                cellweave_core::CellRange::new(Address::new(r1, c1)?, Address::new(r2, c2)?);
+            let text = std::str::from_utf8(&s.input).ok()?;
+            if text.len() > 131_072 {
+                return None;
+            }
+            match kind {
+                0 => {
+                    let keys = text
+                        .split(',')
+                        .map(|k| {
+                            let (col, dir) = k.split_once(':')?;
+                            Some((
+                                col.parse::<u32>().ok()?,
+                                match dir {
+                                    "0" => false,
+                                    "1" => true,
+                                    _ => return None,
+                                },
+                            ))
+                        })
+                        .collect::<Option<Vec<_>>>()?;
+                    s.book.sort_rows_by(s.active, range, &keys).ok()?;
+                    Some(1)
+                }
+                1 => {
+                    let keys = text
+                        .split(',')
+                        .map(str::parse::<u32>)
+                        .collect::<Result<Vec<_>, _>>()
+                        .ok()?;
+                    Some(s.book.remove_duplicates(s.active, range, &keys).ok()? as u32)
+                }
+                2 => {
+                    let mut chars = text.chars();
+                    let ch = chars.next()?;
+                    if chars.next().is_some() {
+                        return None;
+                    }
+                    Some(s.book.text_to_columns(s.active, range, ch).ok()? as u32)
+                }
+                3 => {
+                    let parts: Vec<_> = text.split('\0').collect();
+                    if !parts.len().is_multiple_of(3) {
+                        return None;
+                    }
+                    let clauses = parts
+                        .as_chunks::<3>()
+                        .0
+                        .iter()
+                        .map(|c| Some((c[0].parse().ok()?, c[1].parse().ok()?, c[2].to_owned())))
+                        .collect::<Option<Vec<_>>>()?;
+                    let rule = cellweave_core::FilterRule::advanced(range, clauses)?;
+                    s.book.filter(s.active, Some(rule)).ok()?;
+                    Some(1)
+                }
+                _ => None,
+            }
+        }
+        apply(s, r1, c1, r2, c2, kind).unwrap_or(u32::MAX)
+    })
+}
+#[cfg(test)]
+mod data_tool_abi {
+    use super::*;
+    fn input(text: &[u8]) {
+        cw_input(text.len());
+        STATE.with_borrow_mut(|s| s.input.copy_from_slice(text));
+    }
+    fn set(row: u32, col: u32, text: &str) {
+        input(text.as_bytes());
+        assert_eq!(cw_set(row, col), 1);
+    }
+    #[test]
+    fn data_tools_and_invalid_requests() {
+        cw_clear();
+        set(0, 0, "Buyer");
+        set(0, 1, "Units");
+        set(1, 0, "East");
+        set(1, 1, "4");
+        set(2, 0, "West");
+        set(2, 1, "10");
+        set(3, 0, "West");
+        set(3, 1, "10");
+        input(b"0:1,1:0");
+        assert_eq!(cw_data_tool(1, 0, 3, 1, 0), 1);
+        cw_get(1, 0, 0);
+        STATE.with_borrow(|s| assert_eq!(s.output, b"West"));
+        input(b"0,1");
+        assert_eq!(cw_data_tool(1, 0, 3, 1, 1), 1);
+        input(b"0\x000\x00West\x001\x002\x009");
+        assert_eq!(cw_data_tool(0, 0, 3, 1, 3), 1);
+        set(0, 3, "a,b");
+        input(b",");
+        assert_eq!(cw_data_tool(0, 3, 0, 3, 2), 2);
+        for (mode, raw) in [
+            (0, &b"1"[..]),
+            (0, b"q:0"),
+            (0, b"1:3"),
+            (1, b"x"),
+            (2, b""),
+            (2, b"ab"),
+            (2, b"\xff"),
+            (3, b"1\x001"),
+            (3, b"x\x000\x00z"),
+            (3, b"0\x009\x00bad"),
+            (4, b""),
+        ] {
+            input(raw);
+            assert_eq!(cw_data_tool(0, 0, 3, 1, mode), u32::MAX);
+        }
+        input(b"0");
+        assert_eq!(cw_data_tool(u32::MAX, 0, 3, 1, 1), u32::MAX);
+        assert_eq!(cw_data_tool(0, 0, u32::MAX, 1, 1), u32::MAX);
+        input(&vec![b'a'; 131073]);
+        assert_eq!(cw_data_tool(0, 0, 3, 1, 1), u32::MAX);
+        input(b"9:0");
+        assert_eq!(cw_data_tool(0, 0, 3, 1, 0), u32::MAX);
+        input(b"9");
+        assert_eq!(cw_data_tool(0, 0, 3, 1, 1), u32::MAX);
+        input(b",");
+        assert_eq!(cw_data_tool(0, 0, 3, 1, 2), u32::MAX);
+        input(b"0\x00x\x00foo");
+        assert_eq!(cw_data_tool(0, 0, 3, 1, 3), u32::MAX);
+    }
+}

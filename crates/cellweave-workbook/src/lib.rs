@@ -127,6 +127,7 @@ struct V3Input {
     title: Option<String>,
     sheets: Vec<V3SheetInput>,
 }
+type AdvancedFilterRecord = (String, String, Vec<(u32, u8, String)>);
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct V3SheetInput {
@@ -143,6 +144,8 @@ struct V3SheetInput {
     validations: Vec<(String, String, Vec<String>)>,
     #[serde(default)]
     filter: Option<(String, String, u32, String)>,
+    #[serde(default)]
+    advanced_filter: Option<AdvancedFilterRecord>,
     #[serde(default)]
     frozen: (u32, u32),
     #[serde(default)]
@@ -316,6 +319,8 @@ struct V3SheetOutput<'a> {
     merges: Vec<(String, String)>,
     validations: Vec<(String, String, Vec<String>)>,
     filter: Option<(String, String, u32, String)>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    advanced_filter: Option<AdvancedFilterRecord>,
     frozen: (u32, u32),
     charts: Vec<(String, String, u8, String)>,
 }
@@ -325,7 +330,7 @@ fn decode_presentation(source: V3SheetInput) -> Result<(SheetId, String, Sheet),
         + source.conditions.len()
         + source.merges.len()
         + source.validations.len()
-        + usize::from(source.filter.is_some())
+        + usize::from(source.filter.is_some() || source.advanced_filter.is_some())
         + usize::from(source.frozen != (0, 0))
         + source.charts.len()
         > MAX_PRESENTATION_ITEMS
@@ -379,6 +384,19 @@ fn decode_presentation(source: V3SheetInput) -> Result<(SheetId, String, Sheet),
             .add_validation(rule)
             .map_err(|_| WorkbookError::Format)?;
     }
+    if let Some((a, b, clauses)) = source.advanced_filter {
+        if source.filter.is_some() {
+            return Err(WorkbookError::Format);
+        }
+        let a = Address::parse(&a).ok_or(WorkbookError::Address)?;
+        let b = Address::parse(&b).ok_or(WorkbookError::Address)?;
+        let rule =
+            cellweave_core::FilterRule::advanced(cellweave_core::CellRange::new(a, b), clauses)
+                .ok_or(WorkbookError::Format)?;
+        sheet
+            .set_filter(Some(rule))
+            .map_err(|_| WorkbookError::Format)?;
+    }
     if let Some((a, b, column, query)) = source.filter {
         let a = Address::parse(&a).ok_or(WorkbookError::Address)?;
         let b = Address::parse(&b).ok_or(WorkbookError::Address)?;
@@ -424,7 +442,10 @@ fn encode_v3(book: &Workbook) -> Result<String, WorkbookError> {
         version: if book.named_ranges().next().is_some()
             || book.tables().next().is_some()
             || book.pivots().next().is_some()
-        {
+            || book.sheets().any(|(_, _, s)| {
+                s.filter()
+                    .is_some_and(|f| f.clauses().len() != 1 || f.clauses()[0].1 != 0)
+            }) {
             4
         } else {
             3
@@ -484,15 +505,28 @@ fn encode_v3(book: &Workbook) -> Result<String, WorkbookError> {
                         )
                     })
                     .collect(),
-                filter: sheet.filter().map(|rule| {
-                    let r = rule.range();
-                    (
-                        r.first().to_string(),
-                        r.last().to_string(),
-                        rule.column(),
-                        rule.query().to_owned(),
-                    )
-                }),
+                filter: sheet
+                    .filter()
+                    .filter(|f| f.clauses().len() == 1 && f.clauses()[0].1 == 0)
+                    .map(|rule| {
+                        let r = rule.range();
+                        (
+                            r.first().to_string(),
+                            r.last().to_string(),
+                            rule.column(),
+                            rule.query().to_owned(),
+                        )
+                    }),
+                advanced_filter: sheet
+                    .filter()
+                    .filter(|f| f.clauses().len() != 1 || f.clauses()[0].1 != 0)
+                    .map(|f| {
+                        (
+                            f.range().first().to_string(),
+                            f.range().last().to_string(),
+                            f.clauses().to_vec(),
+                        )
+                    }),
                 frozen: sheet.frozen(),
                 charts: sheet
                     .charts()
@@ -1183,5 +1217,47 @@ mod pivot_codec_tests {
         assert!(pivot_snapshot(&copy, "missing").is_err());
         assert!(decode_pivot(&" ".repeat(16385)).is_err());
         assert!(decode_pivot("bad").is_err());
+    }
+}
+
+#[cfg(test)]
+mod advanced_filter_tests {
+    use super::*;
+    use cellweave_core::{CellRange, FilterRule};
+    #[test]
+    fn advanced_filter_json_round_trip_and_reject_conflicting_forms() {
+        let mut w = Workbook::default();
+        let id = w.first_sheet();
+        let a = Address::parse("A1").unwrap();
+        let b = Address::parse("B4").unwrap();
+        let rule = FilterRule::advanced(
+            CellRange::new(a, b),
+            vec![(0, 0, "West".into()), (1, 2, "10".into())],
+        )
+        .unwrap();
+        w.filter(id, Some(rule.clone())).unwrap();
+        let json = encode_workbook(&w).unwrap();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&json).unwrap()["version"],
+            4
+        );
+        assert_eq!(
+            decode_workbook(&json).unwrap().sheet(id).unwrap().filter(),
+            Some(&rule)
+        );
+        for replacement in ["[\"A1\",\"B4\",0,\"West\"]", "null"] {
+            let mut doc: serde_json::Value = serde_json::from_str(&json).unwrap();
+            doc["sheets"][0]["filter"] = serde_json::from_str(replacement).unwrap();
+            doc["sheets"][0]["advanced_filter"][0] = "bad".into();
+            assert!(decode_workbook(&doc.to_string()).is_err());
+        }
+        for index in [1, 2] {
+            let mut doc: serde_json::Value = serde_json::from_str(&json).unwrap();
+            doc["sheets"][0]["advanced_filter"][index] = "bad".into();
+            assert!(decode_workbook(&doc.to_string()).is_err());
+        }
+        let mut doc: serde_json::Value = serde_json::from_str(&json).unwrap();
+        doc["sheets"][0]["advanced_filter"][2][0][1] = 9.into();
+        assert!(decode_workbook(&doc.to_string()).is_err());
     }
 }

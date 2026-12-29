@@ -11,7 +11,7 @@ references, sparse RGB font/fill styles, generic sans/serif/monospace fonts,
 font size/weight/italic/underline, thin four-sided borders, horizontal alignment,
 wrap, general/two-decimal/currency/percent/1900-system date display, column
 widths, merges, frozen rows/columns, numeric conditional fills, one exact-value
-filter per table range, explicit inline validation lists and five chart types
+multi-column exact and numeric-comparison filter per worksheet range, explicit inline validation lists and five chart types
 based on contiguous same-sheet tables. Exported chart series contain standard
 cell formulas and calculated caches, with original palette and automatic placement.
 Known newer formula function identifiers (XLOOKUP, CONCAT, LET, FILTER, SORT, UNIQUE, SEQUENCE) are normalized at

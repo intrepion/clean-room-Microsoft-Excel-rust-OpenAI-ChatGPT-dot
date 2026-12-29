@@ -2081,3 +2081,145 @@ fn spill_reference_to_later_anchor_works_without_render_order() {
     w.set(s, a("XFD1048576"), "=SEQUENCE(2)").unwrap();
     assert_eq!(w.value(s, a("XFD1048576")), Value::Error(CellError::Spill));
 }
+
+#[test]
+fn advanced_data_tools_are_atomic_and_keep_formulas_styles() {
+    use cellweave_core::{Axis, CellRange, CellStyle, FilterRule, WorkbookEditError};
+    let mut w = Workbook::default();
+    let id = w.first_sheet();
+    let r = |first, last| CellRange::new(a(first), a(last));
+    for (addr, raw) in [
+        ("A1", "Region"),
+        ("B1", "Amount"),
+        ("C1", "Double"),
+        ("A2", "West"),
+        ("B2", "10"),
+        ("C2", "=B2*2"),
+        ("A3", "East"),
+        ("B3", "5"),
+        ("C3", "=B3*2"),
+        ("A4", "West"),
+        ("B4", "30"),
+        ("C4", "=B4*2"),
+        ("A5", "west"),
+        ("B5", "30"),
+        ("C5", "=B5*2"),
+        ("D5", "outside"),
+    ] {
+        w.set(id, a(addr), raw).unwrap();
+    }
+    let style = CellStyle::default().with_field(0, 1).unwrap();
+    w.set_many_styled(id, &[], &[(a("C4"), style)]).unwrap();
+    w.sort_rows_by(id, r("A2", "C5"), &[(0, false), (1, true)])
+        .unwrap();
+    assert_eq!(w.input(id, a("A2")), "East");
+    assert_eq!(w.input(id, a("B3")), "30");
+    assert_eq!(w.input(id, a("C3")), "=B3*2");
+    assert_eq!(w.sheet(id).unwrap().style(a("C3")), style);
+    assert_eq!(w.remove_duplicates(id, r("A2", "C5"), &[0, 1]).unwrap(), 1);
+    assert_eq!(w.input(id, a("C4")), "=B4*2");
+    assert_eq!(w.input(id, a("A5")), "");
+    assert_eq!(w.input(id, a("D5")), "outside");
+    w.undo().unwrap();
+    assert_eq!(w.input(id, a("C5")), "=B5*2");
+    w.redo().unwrap();
+    let rule = FilterRule::advanced(
+        r("A1", "C4"),
+        vec![(0, 0, "WEST".into()), (1, 2, "15".into())],
+    )
+    .unwrap();
+    w.filter(id, Some(rule)).unwrap();
+    assert_eq!(w.hidden_rows(id).unwrap(), vec![1, 3]);
+    w.edit_axis(id, Axis::Column, 0, true).unwrap();
+    assert_eq!(w.sheet(id).unwrap().filter().unwrap().clauses()[0].0, 1);
+    assert_eq!(w.hidden_rows(id).unwrap(), vec![1, 3]);
+    w.undo().unwrap();
+    for (op, expected) in [
+        (1, vec![1, 3]),
+        (2, vec![1, 3]),
+        (3, vec![2]),
+        (4, vec![2]),
+        (5, vec![3]),
+    ] {
+        let q = if op == 5 { "10" } else { "15" };
+        w.filter(
+            id,
+            Some(FilterRule::advanced(r("A1", "C4"), vec![(1, op, q.into())]).unwrap()),
+        )
+        .unwrap();
+        assert_eq!(w.hidden_rows(id).unwrap(), expected);
+    }
+    for keys in [vec![], vec![0, 0], vec![4], vec![0, 1, 2, 3, 4, 5, 6, 7, 8]] {
+        assert_eq!(
+            w.remove_duplicates(id, r("A2", "C5"), &keys),
+            Err(WorkbookEditError::Limit)
+        );
+    }
+    assert_eq!(
+        w.sort_rows_by(999, r("A2", "C5"), &[(0, false)]),
+        Err(WorkbookEditError::MissingSheet)
+    );
+    assert_eq!(
+        w.sort_rows_by(id, r("A2", "XFD1048576"), &[(0, false)]),
+        Err(WorkbookEditError::Limit)
+    );
+    for clauses in [
+        vec![],
+        vec![(0, 1, "NaN".into())],
+        vec![(2, 7, "3".into())],
+        vec![(0, 0, "x".into()), (0, 2, "10".into())],
+        vec![(5, 0, "x".into())],
+    ] {
+        assert!(FilterRule::advanced(r("A1", "C4"), clauses).is_none());
+    }
+    w.set(id, a("H1"), "=SEQUENCE(3)").unwrap();
+    assert_eq!(
+        w.sort_rows_by(id, r("H1", "H3"), &[(7, false)]),
+        Err(WorkbookEditError::PartialReference)
+    );
+    w.filter(id, None).unwrap();
+    w.merge(id, r("E1", "F1")).unwrap();
+    assert_eq!(
+        w.remove_duplicates(id, r("E1", "F4"), &[4]),
+        Err(WorkbookEditError::MergedCells)
+    );
+}
+#[test]
+fn split_columns_handles_quotes_literals_and_overwrite_protection() {
+    use cellweave_core::{CellRange, WorkbookEditError};
+    let mut w = Workbook::default();
+    let id = w.first_sheet();
+    let r = |first, last| CellRange::new(a(first), a(last));
+    w.set(
+        id,
+        a("A1"),
+        "\"hello, world\",\"say \"\"hi\"\"\",=1+1,'name",
+    )
+    .unwrap();
+    w.text_to_columns(id, r("A1", "A1"), ',').unwrap();
+    assert_eq!(w.value(id, a("A1")).to_string(), "hello, world");
+    assert_eq!(w.value(id, a("B1")).to_string(), "say \"hi\"");
+    assert_eq!(w.value(id, a("C1")).to_string(), "=1+1");
+    assert_eq!(w.value(id, a("D1")).to_string(), "'name");
+    w.undo().unwrap();
+    assert_eq!(w.input(id, a("B1")), "");
+    w.redo().unwrap();
+    w.set(id, a("A2"), "x,y").unwrap();
+    w.set(id, a("B2"), "occupied").unwrap();
+    assert_eq!(
+        w.text_to_columns(id, r("A2", "A2"), ','),
+        Err(WorkbookEditError::PartialReference)
+    );
+    assert_eq!(w.input(id, a("A2")), "x,y");
+    for text in ["\"unterminated", "\"closed\"x", "=1+1"] {
+        w.set(id, a("A3"), text).unwrap();
+        assert!(w.text_to_columns(id, r("A3", "A3"), ',').is_err());
+    }
+    assert!(w.text_to_columns(id, r("A1", "B1"), ',').is_err());
+    assert!(w.text_to_columns(id, r("A1", "A1"), '\n').is_err());
+    w.set(id, a("XFD2"), "x,y").unwrap();
+    assert!(w.text_to_columns(id, r("XFD2", "XFD2"), ',').is_err());
+    w.set(id, a("A4"), "'a|b|").unwrap();
+    w.text_to_columns(id, r("A4", "A4"), '|').unwrap();
+    assert_eq!(w.input(id, a("B4")), "b");
+}

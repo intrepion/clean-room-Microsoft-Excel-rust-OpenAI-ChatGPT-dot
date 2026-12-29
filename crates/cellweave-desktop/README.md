@@ -31,7 +31,7 @@ right edge to resize. Delete clears the range as one edit.
 Use **Tools…** (Ctrl/Cmd+Shift+F) for row/column insert/delete, merge/unmerge,
 bold/italic/underline/wrap/border, alignment, size, colors, number formats,
 sort/filter/freeze panes, find/replace, conditional fills, validation lists
-and chart creation/edit/removal. The dialog lists command examples, and
+and chart creation/edit/removal. For advanced data tools, select data rows and use `sort-keys A asc, B desc` or `dedupe A,B`; select one literal-text column and use `split ,`, `split tab`, or `split space`. Select headers plus data for `filter-all A eq West | B ge 100`. Clear criteria with `unfilter`. The dialog lists command examples, and
 Ctrl/Cmd+F starts the find command. For example: select A1:C8, type
 `chart column Budget`, then use **Charts** to browse the live chart previews
 (Next/Enter advances; Escape closes). Native charts draw all five types in
