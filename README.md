@@ -62,3 +62,13 @@ The browser preview prints formatted cells and can save a PDF through the
 browser print dialog. Layout stays with the workbook, including supported
 XLSX page settings and absolute print areas. Printable headers/footers,
 chart rendering and merged cells spanning multiple pages are not yet supported.
+
+Select disjoint rectangles by entering comma-separated addresses in the name box
+(e.g. `A1:B2,D4:D6`) or Ctrl/Command-click/drag to add ranges. Clear contents
+and formatting across those ranges are atomic undo units; operations that
+move or structurally change cells require a contiguous rectangle. Copy a range
+and use **Paste special** (Ctrl/Command+Shift+V) for calculated values, raw
+inputs/formulas, formatting, or transposed inputs/values. Text values retain
+their type and formula references adjust to the destination; pasted error
+values are literal error labels. Merged ranges require regular paste.
+Ctrl/Command+G focuses the address box.

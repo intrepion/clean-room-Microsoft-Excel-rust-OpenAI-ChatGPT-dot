@@ -2104,43 +2104,55 @@ impl Workbook {
         field: usize,
         value: u32,
     ) -> Result<(), WorkbookEditError> {
+        self.format_ranges(id, &[super::CellRange::new(first, last)], field, value)
+    }
+    pub fn format_ranges(
+        &mut self,
+        id: SheetId,
+        ranges: &[super::CellRange],
+        field: usize,
+        value: u32,
+    ) -> Result<(), WorkbookEditError> {
         let sheet = self.sheet(id).ok_or(WorkbookEditError::MissingSheet)?;
-        if u64::from(first.row.abs_diff(last.row) + 1) * u64::from(first.col.abs_diff(last.col) + 1)
-            > super::MAX_PRESENTATION_ITEMS as u64
+        if ranges.is_empty()
+            || ranges.len() > 16
+            || ranges.iter().map(|r| r.area()).sum::<u64>() > super::MAX_PRESENTATION_ITEMS as u64
         {
             return Err(WorkbookEditError::Limit);
         }
         let mut after = sheet.presentation.clone();
-        for row in first.row.min(last.row)..=first.row.max(last.row) {
-            for col in first.col.min(last.col)..=first.col.max(last.col) {
-                let address = Address { row, col };
-                let style = if field == 7 {
-                    super::CellStyle::default()
-                } else if field == 8 || field == 9 {
-                    if value == 0 || value > 16 || !value.is_power_of_two() {
-                        return Err(WorkbookEditError::Limit);
-                    }
-                    let current = sheet.style(address);
-                    let flags = current.words()[0];
-                    current
-                        .with_field(
-                            0,
-                            if field == 8 {
-                                flags | value
-                            } else {
-                                flags & !value
-                            },
-                        )
-                        .ok_or(WorkbookEditError::Limit)?
-                } else {
-                    sheet
-                        .style(address)
-                        .with_field(field, value)
-                        .ok_or(WorkbookEditError::Limit)?
-                };
-                after
-                    .set_style(address, style)
-                    .map_err(|_| WorkbookEditError::Limit)?;
+        for range in ranges {
+            for row in range.first().row()..=range.last().row() {
+                for col in range.first().col()..=range.last().col() {
+                    let address = Address { row, col };
+                    let style = if field == 7 {
+                        super::CellStyle::default()
+                    } else if field == 8 || field == 9 {
+                        if value == 0 || value > 16 || !value.is_power_of_two() {
+                            return Err(WorkbookEditError::Limit);
+                        }
+                        let current = sheet.style(address);
+                        let flags = current.words()[0];
+                        current
+                            .with_field(
+                                0,
+                                if field == 8 {
+                                    flags | value
+                                } else {
+                                    flags & !value
+                                },
+                            )
+                            .ok_or(WorkbookEditError::Limit)?
+                    } else {
+                        sheet
+                            .style(address)
+                            .with_field(field, value)
+                            .ok_or(WorkbookEditError::Limit)?
+                    };
+                    after
+                        .set_style(address, style)
+                        .map_err(|_| WorkbookEditError::Limit)?;
+                }
             }
         }
         self.presentation_edit(id, after)
