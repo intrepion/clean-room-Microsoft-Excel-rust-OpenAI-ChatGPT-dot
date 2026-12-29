@@ -1,4 +1,4 @@
-# XLSX interoperability (development milestone v0.7)
+# XLSX interoperability (development milestone v0.8)
 
 Cellweave reads/writes standard Office Open XML ZIP workbooks from public
 format descriptions using the same Rust codec on native desktop and WASM.
@@ -11,8 +11,8 @@ references, sparse RGB font/fill styles, generic sans/serif/monospace fonts,
 font size/weight/italic/underline, thin four-sided borders, horizontal alignment,
 wrap, general/two-decimal/currency/percent/1900-system date display, column
 widths, merges, frozen rows/columns, numeric conditional fills, one exact-value
-multi-column exact and numeric-comparison filter per worksheet range, explicit inline validation lists and six chart types (including single-series, non-stacked area)
-based on contiguous same-sheet tables. Exported chart series contain standard
+multi-column exact and numeric-comparison filter per worksheet range, explicit inline validation lists and eight chart types (including single-series area and stacked column/bar)
+based on contiguous same-sheet tables. Stacked charts require two or more series; percentage stacking and unsupported bar grouping are rejected. Exported chart series contain standard
 cell formulas and calculated caches, with original palette and automatic placement.
 Known newer formula function identifiers (XLOOKUP, CONCAT, LET, FILTER, SORT, UNIQUE, SEQUENCE) are normalized at
 function boundaries without modifying quoted text/sheet names. Supported
@@ -122,3 +122,10 @@ cargo run --locked -p cellweave-xlsx --example pivot_interop -- "$qa/cellweave.x
 python3 scripts/verify-native-pivot.py "$qa"
 cargo run --locked -p cellweave-xlsx --example pivot_interop -- "$qa/refreshed.xlsx" verify-refreshed
 ```
+
+
+v0.8 analytical interchange additionally maps future-function prefixes for
+MINIFS, MAXIFS, IFS, SWITCH, PERCENTILE.INC and QUARTILE.INC, and accepts
+TRUE()/FALSE() Boolean function spelling used in independent XLSX resaves.
+See [v0.8 milestone](v08-milestone.md) for supported formula semantics and
+the service-analysis Calc round-trip verification.

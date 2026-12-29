@@ -147,3 +147,18 @@ WASM 1914/1914 and 184/184; workbook 988/1004 and 76/82; desktop
 - Mutation smoke includes paper scale and repeated-title capacity regressions.
 - The real previous Pages artifact upgrade additionally preserves print
   area and manual row breaks, then exercises new title rows while offline.
+
+### v0.8 analytical formulas and chart verification
+
+- Conditional, decision, statistics, calendar and Boolean function tests cover
+  numeric/error results, lazy branches, cross-sheet dependency updates,
+  extreme-magnitude values and work limits. Intentional regression mutants
+  exercise minima, percentile interpolation, working-day weekend handling,
+  Boolean functions and separate stack baselines.
+- Shared stacked geometry tests verify mixed signs, normalized large finite
+  inputs, blanks and zeros, invalid dimensions, workbook and standard XLSX
+  chart interchange. Browser tests verify segment positions after edits,
+  and the native offscreen smoke covers all eight chart modes.
+- The original service example exercises local/offline navigation and edits,
+  and independently recalculates and resaves through Calc before Cellweave
+  reimport/recalculation. See [v0.8](v08-milestone.md).

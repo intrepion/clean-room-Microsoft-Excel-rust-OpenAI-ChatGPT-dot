@@ -27,9 +27,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             std::fs::write(path, encode_xlsx(&book)?)?;
         }
-        (Some(kind @ ("rich" | "sales" | "planner")), Some(path)) => {
+        (Some(kind @ ("rich" | "sales" | "planner" | "service")), Some(path)) => {
             let json = if kind == "rich" {
                 include_str!("../../../web/src/examples/household-budget.json")
+            } else if kind == "service" {
+                include_str!("../../../web/src/examples/service-analysis.json")
             } else if kind == "planner" {
                 include_str!("../../../web/public/examples/harborlight-planner.json")
             } else {
@@ -37,6 +39,46 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             };
             let book = cellweave_workbook::decode_workbook(json)?;
             std::fs::write(path, encode_xlsx(&book)?)?;
+        }
+        (Some("verify-service"), Some(path)) => {
+            let mut book = decode_xlsx(&std::fs::read(path)?)?;
+            let (overview, tickets) = (
+                book.sheets()
+                    .find(|(_, name, _)| *name == "Overview")
+                    .ok_or("Missing overview")?
+                    .0,
+                book.sheets()
+                    .find(|(_, name, _)| *name == "Tickets")
+                    .ok_or("Missing tickets")?
+                    .0,
+            );
+            let a = |s| Address::parse(s).unwrap();
+            let expected = cellweave_core::Value::Number(10.);
+            assert_eq!(book.value(overview, a("B4")), expected);
+            assert_eq!(
+                book.value(overview, a("B12")),
+                cellweave_core::Value::Text("Review".into())
+            );
+            assert_eq!(
+                book.sheet(overview)
+                    .unwrap()
+                    .charts()
+                    .map(|c| c.kind())
+                    .collect::<Vec<_>>(),
+                vec![6, 7]
+            );
+            book.set(tickets, a("C3"), "3")?;
+            assert_eq!(
+                book.value(overview, a("B4")),
+                cellweave_core::Value::Number(8.)
+            );
+            assert_eq!(
+                book.value(overview, a("B12")),
+                cellweave_core::Value::Text("Watch".into())
+            );
+            println!(
+                "Cellweave independently resaved service workbook: average 10 -> 8, stacked charts preserved"
+            );
         }
         (Some("inspect"), Some(path)) => {
             let book = decode_xlsx(&std::fs::read(path)?)?;
@@ -53,7 +95,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
         }
-        _ => return Err("usage: interop export|rich|sales|planner|inspect FILE".into()),
+        _ => {
+            return Err(
+                "usage: interop export|rich|sales|planner|service|verify-service|inspect FILE"
+                    .into(),
+            );
+        }
     }
     Ok(())
 }

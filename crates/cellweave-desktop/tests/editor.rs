@@ -1171,3 +1171,47 @@ fn native_table_workflow_commands() {
     e.apply_tool("table-unfilter Orders", g).unwrap();
     assert!(e.book.hidden_rows(id).unwrap().is_empty());
 }
+
+#[test]
+fn native_editor_can_create_and_edit_stacked_charts() {
+    let mut editor = Editor::default();
+    let grid = Grid::new(900., 700.);
+    for (address, raw) in [
+        ("A1", "Month"),
+        ("B1", "Income"),
+        ("C1", "Expense"),
+        ("A2", "Jan"),
+        ("B2", "10"),
+        ("C2", "-4"),
+    ] {
+        editor.set_cell(cell(address), raw).unwrap();
+    }
+    editor.select(cell("A1"), grid);
+    editor.extend(cell("B2"), grid);
+    assert!(
+        editor
+            .apply_tool("chart stacked-column One series", grid)
+            .is_err()
+    );
+    editor.extend(cell("C2"), grid);
+    editor
+        .apply_tool("chart stacked-column Budget", grid)
+        .unwrap();
+    assert_eq!(editor.sheet().charts().next().unwrap().kind(), 6);
+    let stack = editor
+        .book
+        .chart_data(editor.active, 0)
+        .unwrap()
+        .stacked()
+        .unwrap();
+    assert_eq!(
+        stack.segments,
+        vec![vec![Some((0., 1.))], vec![Some((0., -0.4))]]
+    );
+    editor
+        .apply_tool("chart-edit 1 stacked-bar Budget", grid)
+        .unwrap();
+    assert_eq!(editor.sheet().charts().next().unwrap().kind(), 7);
+    editor.undo(grid);
+    assert_eq!(editor.sheet().charts().next().unwrap().kind(), 6);
+}

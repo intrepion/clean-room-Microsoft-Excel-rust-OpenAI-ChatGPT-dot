@@ -1260,7 +1260,7 @@ mod tests {
             (r#"=AVERAGEIFS(A1:A3,B1:B3,"East")"#, 4.),
             (r#"=MINIFS(A1:A3,B1:B3,"East")"#, 2.),
             (r#"=MAXIFS(A1:A3,B1:B3,"East")"#, 6.),
-            ("=IFS(FALSE,1/0,TRUE,7)", 7.),
+            ("=IFS(FALSE(),1/0,TRUE(),7)", 7.),
             (r#"=SWITCH("West","East",1/0,"West",8)"#, 8.),
             ("=PERCENTILE.INC(A1:A3,0.25)", 3.),
             ("=QUARTILE.INC(A1:A3,2)", 4.),
