@@ -1532,3 +1532,70 @@ fn structured_table_references_are_dynamic_and_preserve_coordinates() {
     book.undo().unwrap();
     assert_eq!(book.value(report, a("A1")), Value::Number(70.));
 }
+
+#[test]
+fn table_definition_reference_errors_and_removal_are_bounded() {
+    use cellweave_core::WorkbookEditError;
+    let mut book = Workbook::default();
+    let id = book.first_sheet();
+    let a = |s| Address::parse(s).unwrap();
+    let r = |x, y| cellweave_core::CellRange::new(a(x), a(y));
+    assert_eq!(
+        book.define_table("A1", id, r("A1", "B2")),
+        Err(WorkbookEditError::InvalidName)
+    );
+    assert_eq!(
+        book.define_table("Orders", id, r("A1", "A1")),
+        Err(WorkbookEditError::Limit)
+    );
+    assert_eq!(
+        book.define_table("Orders", id, r("A1", "XFD50")),
+        Err(WorkbookEditError::Limit)
+    );
+    assert_eq!(
+        book.define_table("Orders", 999, r("A1", "B2")),
+        Err(WorkbookEditError::MissingSheet)
+    );
+    book.set(id, a("A1"), "Header").unwrap();
+    for bad in ["", "=1", "@row", "#Total", "Hello, world", "Header"] {
+        book.set(id, a("B1"), bad).unwrap();
+        assert_eq!(
+            book.define_table("Orders", id, r("A1", "B2")),
+            Err(WorkbookEditError::InvalidName)
+        );
+    }
+    book.set(id, a("B1"), "Amount").unwrap();
+    book.set(id, a("B2"), "5").unwrap();
+    book.define_table("Orders", id, r("A1", "B2")).unwrap();
+    assert_eq!(
+        book.define_name("Orders", None, id, r("B2", "B2")),
+        Err(WorkbookEditError::DuplicateName)
+    );
+    assert_eq!(
+        book.remove_table("notfound"),
+        Err(WorkbookEditError::InvalidName)
+    );
+    for (formula, error) in [
+        ("=SUM(BadTable[Amount])", CellError::Ref),
+        ("=Orders[Wrong]", CellError::Ref),
+        ("=Orders[Amount", CellError::Parse),
+        ("=Orders[@Amount]", CellError::Value),
+    ] {
+        book.set(id, a("D1"), formula).unwrap();
+        assert_eq!(book.value(id, a("D1")), Value::Error(error), "{formula}");
+    }
+    book.set(id, a("B3"), "7").unwrap();
+    book.set(id, a("D1"), "=Orders[Amount]").unwrap();
+    assert_eq!(book.value(id, a("D1")), Value::Error(CellError::Value));
+    book.set(id, a("D1"), "=SUM(Orders[Amount])").unwrap();
+    assert_eq!(book.value(id, a("D1")), Value::Number(12.));
+    book.set(id, a("A1"), "Amount").unwrap();
+    assert_eq!(book.value(id, a("D1")), Value::Error(CellError::Ref));
+    book.undo().unwrap();
+    assert_eq!(book.value(id, a("D1")), Value::Number(12.));
+    book.edit_axis(id, cellweave_core::Axis::Row, 0, false)
+        .unwrap();
+    assert_eq!(book.tables().count(), 0);
+    book.undo().unwrap();
+    assert_eq!(book.tables().count(), 1);
+}
