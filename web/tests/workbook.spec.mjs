@@ -773,7 +773,7 @@ test('table manager header picker sorts records and filters appended rows withou
 });
 
 test('Harborlight planner offline example links cash, validated assumptions and inventory',async({page,context})=>{
- await ready(page);await expect(page.locator('.sub')).toContainText('v0.11');await ribbon(page,'File');await page.getByRole('button',{name:'Operations planner'}).click();
+ await ready(page);await expect(page.locator('.sub')).toContainText('v0.12');await ribbon(page,'File');await page.getByRole('button',{name:'Operations planner'}).click();
  await expect(cell(page,3,1)).toHaveText('$173100.00');await expect(cell(page,7,1)).toHaveText('$7523.00');await expect(cell(page,8,1)).toHaveText('18');
  const payment=await cell(page,6,1).textContent();await page.getByRole('button',{name:'Assumptions',exact:true}).click();await edit(page,2,1,'1');await expect(page.locator('#result')).toContainText('rejected by validation');await edit(page,2,1,'0.08');
  await page.getByRole('button',{name:'Overview',exact:true}).click();await expect(cell(page,6,1)).not.toHaveText(payment);

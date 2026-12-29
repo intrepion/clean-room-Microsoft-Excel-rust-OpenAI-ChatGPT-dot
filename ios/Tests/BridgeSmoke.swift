@@ -30,6 +30,36 @@ struct BridgeSmoke {
             assert(Workbook.Cell(address: address) == nil)
         }
         assert(Workbook.Cell(row: -1, column: 0) == nil)
-        print("Swift/Rust bridge smoke passed")
+        let legacy = Data(#"{"version":1,"cells":[["A1","10"]]}"#.utf8)
+        try book.load(legacy, as: .workbook)
+        let first = book.activeSheet
+        try book.addSheet("Forecast")
+        let second = book.activeSheet
+        assert(first != second && book.sheets.count == 2)
+        try book.set(a, "=Sheet1!A1*2")
+        try book.format(a, field: 6, value: 2)
+        assert(book.get(a, formatted: true) == "$20.00")
+        try book.undo()
+        assert(book.get(a, formatted: true) == "20")
+        try book.redo()
+        try book.set(b, "Revenue")
+        try book.set(Workbook.Cell(address: "A2")!, "January")
+        try book.set(Workbook.Cell(address: "B2")!, "10")
+        try book.addChart(first: a, last: Workbook.Cell(address: "B2")!, kind: 11, title: "Forecast")
+        assert(book.charts.first?.kind == 11)
+        let v7 = try book.save()
+        assert(String(decoding: v7, as: UTF8.self).contains(#""version":7"#))
+        book.clear()
+        try book.load(v7, as: .workbook)
+        try book.selectSheet(second)
+        assert(book.get(a, formatted: true) == "$20.00")
+        assert(book.charts.first?.data?.series.first?.values == [10])
+        let xlsx = try book.save(as: .xlsx)
+        try book.load(xlsx, as: .xlsx)
+        assert(book.sheets.count == 2)
+        let forecast = book.sheets.first { $0.name == "Forecast" }!
+        try book.selectSheet(forecast.id)
+        assert(book.get(a, formatted: true) == "$20.00")
+        print("Swift/Rust bridge smoke passed: v1, v7, XLSX, worksheets, history, formatting and chart data")
     }
 }

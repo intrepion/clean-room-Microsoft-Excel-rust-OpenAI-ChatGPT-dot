@@ -1824,6 +1824,16 @@ pub fn detect_delimiter(input: &str) -> char {
     best.1
 }
 
+/// Return bounded clipboard/import records including explicitly blank cells.
+pub fn delimited_records(input: &str, delimiter: char) -> Result<Vec<(Address, String)>, CsvError> {
+    let mut records = Vec::new();
+    visit_delimited(input, delimiter, |address, field| {
+        records.push((address, field.to_owned()));
+        Ok(())
+    })?;
+    Ok(records)
+}
+
 /// Raw preview of the first eight rows/columns, without executing formulas.
 pub fn delimited_preview(input: &str, delimiter: char) -> Result<Vec<Vec<String>>, CsvError> {
     let mut rows: Vec<Vec<String>> = Vec::new();

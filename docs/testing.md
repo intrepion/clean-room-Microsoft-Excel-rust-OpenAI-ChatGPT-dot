@@ -53,8 +53,7 @@ exercise offline loading, migration and user-facing worksheet controls; native
 package smoke checks cross-sheet editing, history, raw-formula preservation and
 reopen. The offscreen GPU smoke changes a cell on another worksheet and checks
 the rendered formula-result pixels. The mutation gate also checks stale-cache
-and wrong-worksheet faults. Legacy mobile clients still use the v1 single-sheet
-codec; v2 is intentionally rejected there.
+and wrong-worksheet faults. v0.12 mobile clients use full workbook v1–v7 and XLSX; Swift and JNI host tests exercise the shared bridge with true v7 chart metadata and legacy v1 migration.
 
 ### Installed PWA upgrade
 

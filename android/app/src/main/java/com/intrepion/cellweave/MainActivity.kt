@@ -5,6 +5,9 @@ import android.app.AlertDialog
 import android.content.Intent
 import android.content.res.Configuration
 import android.graphics.Color
+import android.graphics.Canvas
+import android.graphics.Paint
+import org.json.JSONObject
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
@@ -17,6 +20,7 @@ import android.view.Gravity
 import android.view.View
 import android.view.WindowInsets
 import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
 import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
@@ -28,7 +32,7 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.InputStream
 
-/** Single-sheet offline native editor. All Rust calls stay on the activity thread. */
+/** Multi-sheet offline native editor. All Rust calls stay on the activity thread. */
 @Suppress("DEPRECATION")
 class MainActivity : Activity() {
     private var selection = CellAddress(0, 0)
@@ -41,6 +45,9 @@ class MainActivity : Activity() {
     private lateinit var vertical: ScrollView
     private lateinit var table: LinearLayout
     private lateinit var local: AtomicFile
+    private lateinit var sheetsBar: LinearLayout
+    private lateinit var undoButton: Button
+    private lateinit var redoButton: Button
     private var pendingExport: ByteArray? = null
     private var pendingExportCode = 0
 
@@ -63,6 +70,7 @@ class MainActivity : Activity() {
         } catch (_: Exception) {
             "Local workbook could not be read. It is left untouched until you save a change."
         }
+        savedInstanceState?.getInt("activeSheet")?.let { NativeBridge.selectSheet(it) }
         selection = CellAddress.parse(savedInstanceState?.getString("selection") ?: "A1")
             ?: CellAddress(0, 0)
         pendingExportCode = savedInstanceState?.getInt("pendingExportCode") ?: 0
@@ -75,6 +83,7 @@ class MainActivity : Activity() {
 
     override fun onSaveInstanceState(outState: Bundle) {
         outState.putString("selection", selection.toString())
+        outState.putInt("activeSheet", NativeBridge.activeSheet())
         outState.putString("draftFormula", formula.text.toString())
         outState.putString("draftAddress", address.text.toString())
         // Pending file picker results must not depend on a multi-megabyte Bundle.
@@ -142,17 +151,33 @@ class MainActivity : Activity() {
         addWeighted(heading, title)
         heading.addView(button("Licenses", "View bundled software licenses") { showLicenses() })
         controls.addView(heading)
-        controls.addView(label("Offline worksheet · formulas and portable files").apply { setTextColor(muted) })
+        controls.addView(label("Offline workbook · formulas and XLSX", 12f).apply { setTextColor(muted) })
 
         val actions = row()
         addWeighted(actions, button("New") { newWorkbook() })
         addWeighted(actions, button("Open") { openFile(false) })
         addWeighted(actions, button("Save copy") { beginExport(false) })
         controls.addView(actions)
-        val csv = row()
-        addWeighted(csv, button("Import CSV") { openFile(true) })
-        addWeighted(csv, button("Export CSV") { beginExport(true) })
-        controls.addView(csv)
+        val tools = row()
+        undoButton = button("↶", "Undo") { history(false) }
+        redoButton = button("↷", "Redo") { history(true) }
+        addWeighted(tools, undoButton)
+        addWeighted(tools, redoButton)
+        addWeighted(tools, button("Format", "Cell formatting") { formatMenu() })
+        addWeighted(tools, button("Charts", "Worksheet charts") { chartMenu() })
+        addWeighted(tools, button("Files", "Import and export files") {
+            AlertDialog.Builder(this).setTitle("Files").setItems(
+                arrayOf("Import CSV into current sheet", "Export CSV", "Open XLSX", "Export XLSX")
+            ) { _, choice ->
+                when (choice) {
+                    0 -> openFile(true)
+                    1 -> beginExport(true)
+                    2 -> openFile(false, true)
+                    3 -> beginExport(false, true)
+                }
+            }.show()
+        })
+        controls.addView(tools)
 
         val goto = row()
         address = EditText(this).apply {
@@ -182,7 +207,13 @@ class MainActivity : Activity() {
             minLines = 1
         }
         addWeighted(edit, formula)
-        edit.addView(button("Apply", "Apply cell edit") { applyEdit() })
+        edit.addView(button("Apply", "Apply cell edit") {
+            if (applyEdit()) {
+                (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager)
+                    .hideSoftInputFromWindow(formula.windowToken, 0)
+                formula.clearFocus()
+            }
+        })
         edit.addView(button("Clear", "Clear selected cell") { formula.setText(""); applyEdit() })
         controls.addView(edit)
 
@@ -208,6 +239,17 @@ class MainActivity : Activity() {
         vertical.addView(table, FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT))
         horizontal.addView(vertical, FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.MATCH_PARENT))
         gridPane.addView(horizontal, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
+        val sheetControls = row()
+        val sheetScroll = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            contentDescription = "Worksheet tabs"
+        }
+        sheetsBar = row()
+        sheetScroll.addView(sheetsBar)
+        sheetControls.addView(sheetScroll, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        sheetControls.addView(button("+", "Add worksheet") { nameSheet(false) })
+        sheetControls.addView(button("⋯", "Worksheet options") { sheetMenu() })
+        gridPane.addView(sheetControls)
         status = label("")
         status.setTextColor(muted)
         status.accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
@@ -221,7 +263,8 @@ class MainActivity : Activity() {
         address.setText(selection.toString())
         formula.setText(NativeBridge.input(selection.row, selection.column))
         formula.setSelection(formula.text.length)
-        currentValue.text = "${selection}: ${NativeBridge.value(selection.row, selection.column)}"
+        currentValue.text = "${selection}: ${NativeBridge.display(selection.row, selection.column)}"
+        showSheets()
         renderGrid()
     }
 
@@ -235,7 +278,7 @@ class MainActivity : Activity() {
         val headers = row()
         headers.addView(header("", 52))
         for (column in firstColumn until pastColumn) {
-            headers.addView(header(CellAddress.columnName(column), 108))
+            headers.addView(header(CellAddress.columnName(column), 96))
         }
         table.addView(headers)
         for (r in firstRow until pastRow) {
@@ -243,36 +286,193 @@ class MainActivity : Activity() {
             cells.addView(header((r + 1).toString(), 52))
             for (c in firstColumn until pastColumn) {
                 val cell = CellAddress(r, c)
-                val value = NativeBridge.value(r, c)
+                val value = NativeBridge.display(r, c)
                 val selected = cell == selection
                 val widget = button(value, "$cell, ${if (value.isEmpty()) "empty" else value}${if (selected) ", selected" else ""}") {
                     select(cell)
                 }.apply {
                     isSelected = selected
-                    setTextColor(ink)
+                    val fg = NativeBridge.style(r, c, 3)
+                    val bg = NativeBridge.style(r, c, 4)
+                    setTextColor(Color.rgb(fg shr 16 and 255, fg shr 8 and 255, fg and 255))
+                    if (NativeBridge.style(r, c, 0) and 1 != 0) setTypeface(typeface, Typeface.BOLD)
                     textSize = 13f
                     isSingleLine = true
                     ellipsize = TextUtils.TruncateAt.END
                     gravity = Gravity.CENTER_VERTICAL or Gravity.START
                     background = GradientDrawable().apply {
-                        setColor(if (selected) selectedColor else Color.WHITE)
+                        setColor(if (selected) selectedColor else if (bg == 0x1000000) Color.WHITE else Color.rgb(bg shr 16 and 255, bg shr 8 and 255, bg and 255))
                         setStroke(dp(if (selected) 2 else 1), if (selected) accent else Color.rgb(190, 205, 197))
                     }
                 }
-                cells.addView(widget, LinearLayout.LayoutParams(dp(108), dp(48)))
+                cells.addView(widget, LinearLayout.LayoutParams(dp(96), dp(36)))
             }
             table.addView(cells)
         }
         horizontal.post {
-            val left = dp(52 + (selection.column - firstColumn) * 108)
+            val left = dp(52 + (selection.column - firstColumn) * 96)
             if (left < horizontal.scrollX) horizontal.scrollTo(left, 0)
-            else if (left + dp(108) > horizontal.scrollX + horizontal.width)
-                horizontal.scrollTo(left + dp(108) - horizontal.width, 0)
-            val top = dp(34 + (selection.row - firstRow) * 48)
+            else if (left + dp(96) > horizontal.scrollX + horizontal.width)
+                horizontal.scrollTo(left + dp(96) - horizontal.width, 0)
+            val top = dp(34 + (selection.row - firstRow) * 36)
             if (top < vertical.scrollY) vertical.scrollTo(0, top)
-            else if (top + dp(48) > vertical.scrollY + vertical.height)
-                vertical.scrollTo(0, top + dp(48) - vertical.height)
+            else if (top + dp(36) > vertical.scrollY + vertical.height)
+                vertical.scrollTo(0, top + dp(36) - vertical.height)
         }
+    }
+
+    private fun showSheets() {
+        sheetsBar.removeAllViews()
+        NativeBridge.worksheets().forEach { sheet ->
+            sheetsBar.addView(button(sheet.name, "Worksheet ${sheet.name}") {
+                if (applyEdit() && NativeBridge.selectSheet(sheet.id)) {
+                    selection = CellAddress(0, 0)
+                    showSelection()
+                }
+            }.apply {
+                isSelected = sheet.id == NativeBridge.activeSheet()
+                if (isSelected) setTypeface(typeface, Typeface.BOLD)
+            })
+        }
+        undoButton.isEnabled = NativeBridge.canUndo()
+        redoButton.isEnabled = NativeBridge.canRedo()
+    }
+
+    private fun change(message: String, operation: () -> Boolean) {
+        if (!applyEdit()) return
+        val prior = NativeBridge.activeSheet()
+        if (mutate(message, operation)) {
+            if (prior != NativeBridge.activeSheet()) selection = CellAddress(0, 0)
+            showSelection()
+        }
+    }
+
+    private fun history(redo: Boolean) =
+        change(if (redo) "Redo saved." else "Undo saved.") {
+            if (redo) NativeBridge.redo() else NativeBridge.undo()
+        }
+
+    private fun nameSheet(rename: Boolean) {
+        if (!applyEdit()) return
+        val field = EditText(this).apply {
+            isSingleLine = true
+            contentDescription = "Worksheet name"
+            if (rename) setText(NativeBridge.worksheets().firstOrNull { it.id == NativeBridge.activeSheet() }?.name ?: "")
+        }
+        AlertDialog.Builder(this).setTitle(if (rename) "Rename worksheet" else "Add worksheet")
+            .setView(field).setNegativeButton("Cancel", null).setPositiveButton("Save") { _, _ ->
+                change(if (rename) "Worksheet renamed." else "Worksheet added.") {
+                    val bytes = field.text.toString().toByteArray(Charsets.UTF_8)
+                    if (rename) NativeBridge.renameSheet(bytes) else NativeBridge.addSheet(bytes)
+                }
+            }.show()
+    }
+
+    private fun sheetMenu() {
+        if (!applyEdit()) return
+        AlertDialog.Builder(this).setTitle("Worksheet options")
+            .setItems(arrayOf("Rename worksheet", "Move left", "Move right", "Delete worksheet")) { _, choice ->
+                val index = NativeBridge.worksheets().indexOfFirst { it.id == NativeBridge.activeSheet() }
+                when (choice) {
+                    0 -> nameSheet(true)
+                    1 -> change("Worksheet moved.") { NativeBridge.moveSheet(index - 1) }
+                    2 -> change("Worksheet moved.") { NativeBridge.moveSheet(index + 1) }
+                    3 -> AlertDialog.Builder(this).setTitle("Delete current worksheet?")
+                        .setMessage("The worksheet and its cells will be removed; Undo restores them.")
+                        .setNegativeButton("Cancel", null).setPositiveButton("Delete") { _, _ ->
+                            change("Worksheet deleted.") { NativeBridge.deleteSheet() }
+                        }.show()
+                }
+            }.show()
+    }
+
+    private fun formatMenu() {
+        if (!applyEdit()) return
+        val labels = arrayOf("General", "Decimal", "Currency", "Percent", "Date", "Accounting", "Scientific",
+            "Toggle bold", "Pale green fill", "Clear fill", "Reset formatting")
+        AlertDialog.Builder(this).setTitle("Format ${selection}").setItems(labels) { _, choice ->
+            change("Formatting saved.") {
+                val flags = NativeBridge.style(selection.row, selection.column, 0)
+                val (field, value) = when (choice) {
+                    7 -> (if (flags and 1 == 0) 8 else 9) to 1
+                    8 -> 4 to 0xd6e9e3
+                    9 -> 4 to 0x1000000
+                    10 -> 7 to 0
+                    else -> 6 to choice
+                }
+                NativeBridge.format(selection.row, selection.column, field, value)
+            }
+        }.show()
+    }
+
+    private fun addChart() {
+        val panel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(12), dp(4), dp(12), dp(4)) }
+        panel.addView(label("Range starts at ${selection}; include headers and labels."))
+        val last = EditText(this).apply { hint = "Last cell (e.g., B3)"; contentDescription = "Last chart cell"; isSingleLine = true }
+        val title = EditText(this).apply { hint = "Chart title"; setText("Chart"); contentDescription = "Chart title"; isSingleLine = true }
+        panel.addView(last)
+        panel.addView(title)
+        val kinds = arrayOf("Column", "Bar", "Line")
+        val picker = android.widget.Spinner(this)
+        picker.adapter = android.widget.ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, kinds)
+        panel.addView(picker)
+        AlertDialog.Builder(this).setTitle("Add chart").setView(panel).setNegativeButton("Cancel", null)
+            .setPositiveButton("Add") { _, _ ->
+                val kind = picker.selectedItemPosition
+                val end = CellAddress.parse(last.text.toString())
+                if (end == null) status.text = "Invalid chart range."
+                else change("Chart added.") {
+                    NativeBridge.addChart(selection.row, selection.column, end.row, end.column, kind, title.text.toString().toByteArray(Charsets.UTF_8))
+                }
+            }.show()
+    }
+
+    private fun chartMenu() {
+        if (!applyEdit()) return
+        val panel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(12), dp(8), dp(12), dp(8)) }
+        val scroll = ScrollView(this).apply { addView(panel) }
+        val dialog = AlertDialog.Builder(this).setTitle("Worksheet charts").setView(scroll).setPositiveButton("Close", null).create()
+        panel.addView(button("Add chart") { dialog.dismiss(); addChart() })
+        for (index in 0 until NativeBridge.chartCount()) {
+            val json = NativeBridge.chartSnapshot(index)?.toString(Charsets.UTF_8) ?: continue
+            val chart = JSONObject(json)
+            panel.addView(label(chart.optString("title", "Chart"), 18f))
+            val data = chart.optJSONObject("data")
+            if (data != null) {
+                val series = data.getJSONArray("series")
+                val labels = data.getJSONArray("labels")
+                val values = mutableListOf<Pair<String, Double>>()
+                for (i in 0 until minOf(16, labels.length())) {
+                    for (j in 0 until minOf(8, series.length())) {
+                        val entry = series.getJSONObject(j)
+                        val points = entry.getJSONArray("values")
+                        if (i < points.length() && !points.isNull(i)) {
+                            val number = points.getDouble(i)
+                            values.add("${labels.optString(i)} · ${entry.optString("name")}" to number)
+                        }
+                    }
+                }
+                panel.addView(label("Calculated data preview", 12f))
+                val graph = object : View(this) {
+                    val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+                    override fun onDraw(canvas: Canvas) {
+                        super.onDraw(canvas)
+                        val scale = values.maxOfOrNull { kotlin.math.abs(it.second) }?.coerceAtLeast(1.0) ?: 1.0
+                        val center = width / 2f
+                        for ((index, pair) in values.withIndex()) {
+                            val x = center + (pair.second / scale * center * .85).toFloat()
+                            paint.color = if (pair.second < 0) Color.rgb(179, 92, 41) else accent
+                            canvas.drawRect(minOf(center, x), dp(index * 12).toFloat(), maxOf(center, x), dp(index * 12 + 8).toFloat(), paint)
+                        }
+                    }
+                }
+                graph.contentDescription = values.joinToString("; ") { "${it.first}: ${it.second}" }
+                panel.addView(graph, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(maxOf(12, values.size * 12))))
+                for ((name, number) in values.take(16)) panel.addView(label("$name: $number", 12f))
+            } else panel.addView(label("Data unavailable"))
+            panel.addView(button("Delete chart") { dialog.dismiss(); change("Chart deleted.") { NativeBridge.removeChart(index) } })
+        }
+        dialog.show()
     }
 
     private fun showLicenses() {
@@ -323,6 +523,7 @@ class MainActivity : Activity() {
 
     /** AtomicFile keeps last valid disk state. Reject the operation if we can't persist it. */
     private fun mutate(success: String, action: () -> Boolean): Boolean {
+        val priorActive = NativeBridge.activeSheet()
         val prior = NativeBridge.exportWorkbook()
         if (prior == null) {
             status.text = "Cannot snapshot this workbook; no change made."
@@ -335,6 +536,8 @@ class MainActivity : Activity() {
         val next = NativeBridge.exportWorkbook()
         if (next == null || !storeLocal(next)) {
             check(NativeBridge.importWorkbook(prior))
+            NativeBridge.selectSheet(priorActive)
+            showSelection()
             status.text = "Could not save locally. Previous workbook preserved."
             return false
         }
@@ -370,31 +573,31 @@ class MainActivity : Activity() {
             }.show()
     }
 
-    private fun openFile(csv: Boolean) {
+    private fun openFile(csv: Boolean, xlsx: Boolean = false) {
         if (!applyEdit()) return
-        AlertDialog.Builder(this).setTitle("Open ${if (csv) "CSV" else "workbook"}?")
-            .setMessage("An accepted file replaces the local workbook. Save a copy first if needed.")
+        AlertDialog.Builder(this).setTitle("Open ${if (csv) "CSV" else if (xlsx) "XLSX" else "workbook"}?")
+            .setMessage(if (csv) "An accepted CSV replaces the active worksheet. Other sheets stay intact." else "An accepted file replaces the local workbook. Save a copy first if needed.")
             .setNegativeButton("Cancel", null)
             .setPositiveButton("Open") { _, _ ->
                 val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
                     .setType("*/*")
                 // MIME registration varies by file provider; Rust validates content, not suffix.
-                startActivityForResult(intent, if (csv) IMPORT_CSV else IMPORT_WORKBOOK)
+                startActivityForResult(intent, if (csv) IMPORT_CSV else if (xlsx) IMPORT_XLSX else IMPORT_WORKBOOK)
             }.show()
     }
 
-    private fun beginExport(csv: Boolean) {
+    private fun beginExport(csv: Boolean, xlsx: Boolean = false) {
         if (!applyEdit()) return
-        val data = if (csv) NativeBridge.exportCsv() else NativeBridge.exportWorkbook()
+        val data = if (csv) NativeBridge.exportCsv() else if (xlsx) NativeBridge.exportXlsx() else NativeBridge.exportWorkbook()
         if (data == null) {
             status.text = "Export exceeds the supported workbook or CSV size."
             return
         }
         pendingExport = data
-        pendingExportCode = if (csv) EXPORT_CSV else EXPORT_WORKBOOK
+        pendingExportCode = if (csv) EXPORT_CSV else if (xlsx) EXPORT_XLSX else EXPORT_WORKBOOK
         val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
-            .setType(if (csv) "text/csv" else "application/json")
-            .putExtra(Intent.EXTRA_TITLE, if (csv) "cellweave.csv" else "cellweave.json")
+            .setType(if (csv) "text/csv" else if (xlsx) "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" else "application/json")
+            .putExtra(Intent.EXTRA_TITLE, if (csv) "cellweave.csv" else if (xlsx) "cellweave.xlsx" else "cellweave.json")
         startActivityForResult(intent, pendingExportCode)
     }
 
@@ -406,12 +609,12 @@ class MainActivity : Activity() {
             return
         }
         when (requestCode) {
-            IMPORT_WORKBOOK, IMPORT_CSV -> importFile(uri, requestCode == IMPORT_CSV)
-            EXPORT_WORKBOOK, EXPORT_CSV -> {
+            IMPORT_WORKBOOK, IMPORT_CSV, IMPORT_XLSX -> importFile(uri, requestCode == IMPORT_CSV, requestCode == IMPORT_XLSX)
+            EXPORT_WORKBOOK, EXPORT_CSV, EXPORT_XLSX -> {
                 val bytes = if (requestCode == pendingExportCode) pendingExport else null
                 pendingExport = null
                 pendingExportCode = 0
-                val snapshot = bytes ?: if (requestCode == EXPORT_CSV) NativeBridge.exportCsv() else NativeBridge.exportWorkbook()
+                val snapshot = bytes ?: if (requestCode == EXPORT_CSV) NativeBridge.exportCsv() else if (requestCode == EXPORT_XLSX) NativeBridge.exportXlsx() else NativeBridge.exportWorkbook()
                 if (snapshot == null) status.text = "Export unavailable."
                 else try {
                     val output = contentResolver.openOutputStream(uri, "w") ?: error("Cannot open output")
@@ -422,7 +625,7 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun importFile(uri: Uri, csv: Boolean) {
+    private fun importFile(uri: Uri, csv: Boolean, xlsx: Boolean = false) {
         val bytes = try {
             val input = contentResolver.openInputStream(uri) ?: error("Cannot open input")
             input.use(::readBounded)
@@ -431,7 +634,7 @@ class MainActivity : Activity() {
             return
         }
         if (mutate("Imported and saved locally.") {
-                if (csv) NativeBridge.importCsv(bytes) else NativeBridge.importWorkbook(bytes)
+                if (csv) NativeBridge.importCsv(bytes) else if (xlsx) NativeBridge.importXlsx(bytes) else NativeBridge.importWorkbook(bytes)
             }) {
             selection = CellAddress(0, 0)
             showSelection()
@@ -453,11 +656,13 @@ class MainActivity : Activity() {
 
     companion object {
         private const val MAX_BYTES = 8 * 1024 * 1024
-        private const val VIEW_ROWS = 12
-        private const val VIEW_COLUMNS = 6
+        private const val VIEW_ROWS = 24
+        private const val VIEW_COLUMNS = 12
         private const val IMPORT_WORKBOOK = 101
         private const val IMPORT_CSV = 102
         private const val EXPORT_WORKBOOK = 103
         private const val EXPORT_CSV = 104
+        private const val IMPORT_XLSX = 105
+        private const val EXPORT_XLSX = 106
     }
 }

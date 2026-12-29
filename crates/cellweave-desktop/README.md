@@ -22,9 +22,19 @@ New, Open/Save, Import/Export CSV use the toolbar or Ctrl/Cmd+N/O/S/I/E. XLSX in
 Headless `--smoke-test` runs the native editor model through formula editing, undo/redo, exact JSON and CSV file roundtrips, malformed import rollback and emits a deterministic FNV digest. It requires no display and returns nonzero on failure. `--render-smoke-test` uses an isolated offscreen native wgpu texture, verifies nonblank rendered pixels, identical redraw and a changed formula-result pixel crop without opening a window or sampling unrelated displays. It requires a functioning GPU or software adapter. `--window-smoke-test` opens one real native window, renders once and exits.
 
 Native range editing: drag across cells or use Shift+arrow keys/Shift-click.
-Ctrl/Cmd+C/X/V uses the in-application clipboard (including relative formulas,
-cell styles and supported merged/validation metadata); cut moves cells and
-their references, copy uses a snapshot. Ctrl/Cmd+D/R fills down/right.
+Ctrl/Cmd+C/X/V exchanges bounded raw-cell TSV with the operating-system clipboard.
+When the copied text still matches Cellweave's internal snapshot, the richer
+in-application copy/cut preserves relative formulas, styles and supported
+merged/validation metadata. Cut moves cells and their references only when
+pasted back inside Cellweave. Text from external apps is parsed atomically;
+blank cells clear the corresponding destination. Clipboard unavailability is
+reported without discarding the internal snapshot. The text-only arboard
+adapter supports Windows, macOS, X11 and compatible Wayland compositors.
+The native format ribbon provides copy/cut/paste, bold, currency, percent,
+general and fill; the Tools dialog has clickable command presets that do
+not execute until confirmed. AccessKit exposes visible grid cells, values,
+selection, formula field, toolbar actions and modal controls to the platform
+accessibility system. Physical screen-reader interaction is not yet certified. Ctrl/Cmd+D/R fills down/right.
 Drag the selection's bottom-right handle to fill; drag a column header's
 right edge to resize. Delete clears the range as one edit.
 

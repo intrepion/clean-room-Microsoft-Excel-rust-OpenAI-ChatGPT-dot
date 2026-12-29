@@ -67,6 +67,11 @@ jobs:
       - if: runner.os == 'Windows'
         shell: pwsh
         run: packaging/windows/build.ps1
+      - if: matrix.platform == 'macos-x64'
+        name: Typecheck iOS SwiftUI against the installed SDK (no simulator)
+        run: |
+          sdk="$(xcrun --sdk iphoneos --show-sdk-path)"
+          swiftc -typecheck -swift-version 6 -target arm64-apple-ios17.0 -sdk "$sdk" -I ios/Bridge ios/Cellweave/Workbook.swift ios/Cellweave/CellweaveApp.swift
       - if: runner.os == 'macOS'
         run: packaging/macos/build.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

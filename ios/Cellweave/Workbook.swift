@@ -1,7 +1,7 @@
 import Foundation
 import CellweaveRust
 
-// The Rust bridge owns one sheet per thread. Restrict access to the main actor.
+// The Rust bridge owns one workbook per thread. Restrict access to the main actor.
 @MainActor
 struct Workbook {
     nonisolated static let maxRows = 1_048_576
@@ -50,7 +50,75 @@ struct Workbook {
         }
     }
 
-    enum Format { case workbook, csv }
+    enum Format { case workbook, csv, xlsx }
+    struct SheetInfo: Identifiable, Equatable {
+        let id: UInt32
+        let name: String
+    }
+    struct Chart: Decodable, Identifiable {
+        struct Series: Decodable {
+            let name: String
+            let values: [Double?]
+        }
+        struct Plot: Decodable {
+            let labels: [String]
+            let series: [Series]
+        }
+        let index: Int
+        let title: String
+        let kind: Int
+        let data: Plot?
+        var id: Int { index }
+    }
+    var sheets: [SheetInfo] {
+        (0..<cwm_sheet_count()).map { index in
+            let id = cwm_sheet_id(index)
+            let name = (try? output(cwm_sheet_name(id))).flatMap { String(data: $0, encoding: .utf8) } ?? ""
+            return SheetInfo(id: id, name: name)
+        }
+    }
+    var activeSheet: UInt32 { cwm_sheet_active() }
+    var canUndo: Bool { cwm_can_undo() == 1 }
+    var canRedo: Bool { cwm_can_redo() == 1 }
+
+    private func check(_ status: UInt32) throws {
+        guard status != 0 else { throw Failure.invalidInput }
+    }
+    func selectSheet(_ id: UInt32) throws { try check(cwm_sheet_select(id)) }
+    func addSheet(_ name: String) throws {
+        try send(Data(name.utf8)); try check(cwm_sheet_add())
+    }
+    func renameSheet(_ name: String) throws {
+        try send(Data(name.utf8)); try check(cwm_sheet_rename())
+    }
+    func deleteSheet() throws { try check(cwm_sheet_delete()) }
+    func moveSheet(to index: Int) throws {
+        guard let index = UInt32(exactly: index) else { throw Failure.invalidInput }
+        try check(cwm_sheet_move(index))
+    }
+    func undo() throws { try check(cwm_undo()) }
+    func redo() throws { try check(cwm_redo()) }
+    func format(_ cell: Cell, field: UInt32, value: UInt32) throws {
+        try check(cwm_format(UInt32(cell.row), UInt32(cell.column), field, value))
+    }
+    func style(_ cell: Cell, field: UInt32) -> UInt32 {
+        cwm_style(UInt32(cell.row), UInt32(cell.column), field)
+    }
+    var charts: [Chart] {
+        (0..<cwm_chart_count()).compactMap { index in
+            guard let data = try? output(cwm_chart_snapshot(index)) else { return nil }
+            return try? JSONDecoder().decode(Chart.self, from: data)
+        }
+    }
+    func addChart(first: Cell, last: Cell, kind: UInt32, title: String) throws {
+        try send(Data(title.utf8))
+        try check(cwm_chart_edit(cwm_chart_count(), UInt32(first.row), UInt32(first.column),
+                                 UInt32(last.row), UInt32(last.column), kind))
+    }
+    func removeChart(_ index: Int) throws {
+        guard let index = UInt32(exactly: index) else { throw Failure.invalidInput }
+        try check(cwm_chart_remove(index))
+    }
     enum Failure: LocalizedError {
         case invalidInput, exportFailed, fileTooLarge
         var errorDescription: String? {
@@ -82,18 +150,27 @@ struct Workbook {
         }
     }
 
-    func get(_ cell: Cell, raw: Bool = false) -> String {
-        let pointer = cwm_get(UInt32(cell.row), UInt32(cell.column), raw ? 1 : 0)
+    func get(_ cell: Cell, raw: Bool = false, formatted: Bool = false) -> String {
+        let pointer = cwm_get(UInt32(cell.row), UInt32(cell.column), raw ? 1 : (formatted ? 2 : 0))
         return (try? output(pointer)).flatMap { String(data: $0, encoding: .utf8) } ?? ""
     }
 
     func load(_ data: Data, as format: Format) throws {
         try send(data)
-        let status = format == .workbook ? cwm_workbook_import() : cwm_csv_import()
+        let status = switch format {
+        case .workbook: cwm_workbook_import()
+        case .csv: cwm_csv_import()
+        case .xlsx: cwm_xlsx_import()
+        }
         guard status == 1 else { throw Failure.invalidInput }
     }
 
     func save(as format: Format = .workbook) throws -> Data {
-        try output(format == .workbook ? cwm_workbook_export() : cwm_csv_export())
+        let pointer = switch format {
+        case .workbook: cwm_workbook_export()
+        case .csv: cwm_csv_export()
+        case .xlsx: cwm_xlsx_export()
+        }
+        return try output(pointer)
     }
 }
