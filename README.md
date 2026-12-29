@@ -49,3 +49,5 @@ Open the HTTP URL printed by Astro. For the browser suite, install Chromium via
 - [Architecture decision](docs/adr/0001-shared-engine.md), [glossary](docs/glossary.md), [benchmarks](docs/benchmarks.md), [testing](docs/testing.md).
 
 Licensed under MIT. Spreadsheet interchange formats will be implemented from public documentation and original tests; the application's native project format is versioned and independent.
+
+The **Advanced data** dialog supports stable multi-key sorting, compacting duplicate records using selected key columns (case-insensitive calculated value text), quote-aware text splitting into empty destinations, and up to eight AND-combined filter columns. Numeric filter comparisons match numeric cells only. Sort and duplicate removal affect the selected rectangle, preserve row styles and translate relative formulas; select whole records and exclude headers. Each action is atomic and undoable. Advanced filters persist in Workbook JSON v4 and supported standard XLSX auto-filter elements.

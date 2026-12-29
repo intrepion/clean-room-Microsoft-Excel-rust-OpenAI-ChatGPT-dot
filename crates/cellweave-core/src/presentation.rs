@@ -134,7 +134,13 @@ impl Presentation {
                 .iter()
                 .map(ValidationRule::weight)
                 .sum::<usize>()
-            + self.filter.as_ref().map_or(0, |f| 64 + f.query.len())
+            + self.filter.as_ref().map_or(0, |f| {
+                64 + f
+                    .clauses
+                    .iter()
+                    .map(|(_, _, q)| 32 + q.len())
+                    .sum::<usize>()
+            })
             + 32
             + self
                 .charts
@@ -225,16 +231,21 @@ impl Presentation {
         }
         if let Some(filter) = &self.filter {
             if let Some(range) = filter.range.shifted(edit) {
-                let key =
-                    Address::new(filter.range.first().row(), filter.column).expect("valid key");
-                let col = if edit.axis == super::Axis::Column {
-                    edit.move_address(key).map(Address::col)
-                } else {
-                    Some(filter.column)
-                };
-                if let Some(column) = col {
-                    next.filter = FilterRule::new(range, column, filter.query.clone());
-                }
+                let clauses = filter
+                    .clauses
+                    .iter()
+                    .filter_map(|(column, op, query)| {
+                        let key =
+                            Address::new(filter.range.first().row(), *column).expect("valid key");
+                        let column = if edit.axis == super::Axis::Column {
+                            edit.move_address(key)?.col()
+                        } else {
+                            *column
+                        };
+                        Some((column, *op, query.clone()))
+                    })
+                    .collect();
+                next.filter = FilterRule::advanced(range, clauses);
             } else if edit.insert {
                 return Err(CellError::Limit);
             }
@@ -469,33 +480,66 @@ impl ValidationRule {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FilterRule {
     range: CellRange,
-    column: u32,
-    query: String,
+    clauses: Vec<(u32, u8, String)>,
 }
 impl FilterRule {
     pub fn new(range: CellRange, column: u32, query: String) -> Option<Self> {
+        Self::advanced(range, vec![(column, 0, query)])
+    }
+    /// AND across up to eight distinct columns. Operators: exact display-match
+    /// (0), numeric >, >=, <, <= and != (1 through 5).
+    pub fn advanced(range: CellRange, clauses: Vec<(u32, u8, String)>) -> Option<Self> {
         if range.first().row() == range.last().row()
             || range.last().row() - range.first().row() > 10000
-            || column < range.first().col()
-            || column > range.last().col()
-            || query.len() > super::MAX_INPUT
+            || clauses.is_empty()
+            || clauses.len() > 8
+            || clauses.iter().any(|(column, op, query)| {
+                *column < range.first().col()
+                    || *column > range.last().col()
+                    || query.len() > super::MAX_INPUT
+                    || *op > 5
+                    || (*op != 0 && query.parse::<f64>().ok().is_none_or(|n| !n.is_finite()))
+            })
+            || clauses
+                .iter()
+                .map(|c| c.0)
+                .collect::<std::collections::BTreeSet<_>>()
+                .len()
+                != clauses.len()
         {
             return None;
         }
-        Some(Self {
-            range,
-            column,
-            query,
-        })
+        Some(Self { range, clauses })
     }
     pub fn range(&self) -> CellRange {
         self.range
     }
     pub fn column(&self) -> u32 {
-        self.column
+        self.clauses[0].0
     }
     pub fn query(&self) -> &str {
-        &self.query
+        &self.clauses[0].2
+    }
+    pub fn clauses(&self) -> &[(u32, u8, String)] {
+        &self.clauses
+    }
+    pub(super) fn matches(&self, values: &[Value]) -> bool {
+        self.clauses.iter().zip(values).all(|((_, op, query), v)| {
+            if *op == 0 {
+                return v.to_string().eq_ignore_ascii_case(query);
+            }
+            let Value::Number(n) = v else {
+                return false;
+            };
+            let threshold = query.parse::<f64>().expect("validated");
+            match op {
+                1 => *n > threshold,
+                2 => *n >= threshold,
+                3 => *n < threshold,
+                4 => *n <= threshold,
+                _ => *n != threshold,
+            }
+        })
     }
 }
 

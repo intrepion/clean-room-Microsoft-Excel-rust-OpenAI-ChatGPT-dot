@@ -501,3 +501,22 @@ test('dynamic FILTER spill tracks table expansion collisions undo and offline sa
  await page.getByRole('button',{name:'Save locally'}).click();await expect(page.locator('#runtime')).toHaveText('Offline ready',{timeout:20000});await context.setOffline(true);await page.reload();await ready(page);
  await expect(cell(page,3,4)).toHaveText('19');await cell(page,3,4).click();await expect(page.getByLabel('Cell input or formula',{exact:true})).toHaveAttribute('readonly','');
 });
+
+test('advanced data tools sort, compact, split and filter with undo and XLSX persistence',async({page})=>{
+ await ready(page);for(const [r,c,v] of [[0,0,'Region'],[0,1,'Revenue'],[1,0,'West'],[1,1,'15'],[2,0,'East'],[2,1,'20'],[3,0,'West'],[3,1,'30'],[4,0,'West'],[4,1,'30']])await edit(page,r,c,v);
+ const range=async(value)=>{await page.getByLabel('Go to cell').fill(value);await page.getByRole('button',{name:'Go',exact:true}).click();};
+ const advanced=async()=>{await ribbon(page,'Data');await page.getByRole('button',{name:'Advanced data'}).click();};
+ await range('A1:B5');await advanced();await page.getByLabel('Sort keys').fill('A asc, B desc');await page.getByRole('button',{name:'Sort by keys'}).click();
+ await expect(cell(page,1,0)).toHaveText('East');await expect(cell(page,2,1)).toHaveText('30');await expect(cell(page,4,1)).toHaveText('15');
+ await range('A1:B5');await advanced();await page.getByRole('button',{name:'Remove duplicates'}).click();await expect(cell(page,3,1)).toHaveText('15');await expect(cell(page,4,1)).toHaveText('');
+ await page.getByRole('button',{name:'Undo',exact:true}).click();await expect(cell(page,4,1)).toHaveText('15');
+ await page.getByRole('button',{name:'Redo',exact:true}).click();await expect(cell(page,4,1)).toHaveText('');
+ await range('A1:B4');await advanced();await page.getByLabel('Filter criteria').fill('A=West\nB>=20');await page.getByRole('button',{name:'Apply all criteria'}).click();
+ await expect(cell(page,1,0)).toHaveCount(0);await expect(cell(page,2,0)).toHaveText('West');await expect(cell(page,3,0)).toHaveCount(0);
+ await expect(page.locator('#filter-count')).toHaveText('2 hidden');
+ await page.getByRole('button',{name:'Save locally'}).click();await page.reload();await expect(page.locator('#filter-count')).toHaveText('2 hidden');await expect(cell(page,2,1)).toHaveText('30');
+ await ribbon(page,'File');const pending=page.waitForEvent('download');await page.getByRole('button',{name:'Download XLSX'}).click();const path=await (await pending).path();
+ page.on('dialog',d=>d.accept());await page.locator('#xlsx-import').setInputFiles(path);await expect(page.locator('#filter-count')).toHaveText('2 hidden');
+ await ribbon(page,'Data');await page.getByRole('button',{name:'Clear filter',exact:true}).click();
+ await edit(page,0,3,'"hello, world",12');await range('D1');await advanced();await page.getByLabel('First row is a header').uncheck();await page.getByRole('button',{name:'Split text'}).click();await expect(cell(page,0,3)).toHaveText('hello, world');await expect(cell(page,0,4)).toHaveText('12');
+});

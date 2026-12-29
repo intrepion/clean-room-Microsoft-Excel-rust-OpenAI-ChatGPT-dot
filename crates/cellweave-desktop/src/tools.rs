@@ -22,6 +22,11 @@ fn choice(text: &str, options: &[&str]) -> Result<u32> {
         .map(|i| i as u32)
         .ok_or_else(|| "Unknown option".into())
 }
+fn column(text: &str) -> Result<u32> {
+    cellweave_core::Address::parse(&format!("{}1", text.trim()))
+        .map(|a| a.col())
+        .ok_or("Expected column letters".into())
+}
 fn error(e: WorkbookEditError) -> String {
     e.to_string()
 }
@@ -75,6 +80,57 @@ impl Editor {
             "sort" => self
                 .book
                 .sort_rows(id, r, a.col(), choice(arg, &["asc", "desc"])? == 1),
+            "sort-keys" => {
+                let keys = arg
+                    .split(',')
+                    .map(|k| {
+                        let (col, direction) =
+                            k.trim().split_once(' ').ok_or("Use A asc, B desc")?;
+                        Ok((
+                            column(col)?,
+                            choice(direction.trim(), &["asc", "desc"])? == 1,
+                        ))
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+                self.book.sort_rows_by(id, r, &keys)
+            }
+            "dedupe" => {
+                let keys = arg.split(',').map(column).collect::<Result<Vec<_>>>()?;
+                self.book.remove_duplicates(id, r, &keys).map(|_| ())
+            }
+            "split" => {
+                let ch = match arg {
+                    "tab" => '\t',
+                    "space" => ' ',
+                    _ => {
+                        let mut chars = arg.chars();
+                        let ch = chars.next().ok_or("Enter a delimiter")?;
+                        if chars.next().is_some() {
+                            return Err("Enter a single delimiter".into());
+                        }
+                        ch
+                    }
+                };
+                self.book.text_to_columns(id, r, ch).map(|_| ())
+            }
+            "filter-all" => {
+                let clauses = arg
+                    .split('|')
+                    .map(|clause| {
+                        let mut fields = clause.trim().splitn(3, ' ');
+                        let col = column(fields.next().unwrap_or_default())?;
+                        let op = choice(
+                            fields.next().ok_or("Use A eq West | B ge 10")?,
+                            &["eq", "gt", "ge", "lt", "le", "ne"],
+                        )? as u8;
+                        Ok((col, op, fields.next().unwrap_or_default().to_owned()))
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+                self.book.filter(
+                    id,
+                    Some(FilterRule::advanced(r, clauses).ok_or("Invalid filter conditions")?),
+                )
+            }
             "filter" => self.book.filter(
                 id,
                 Some(

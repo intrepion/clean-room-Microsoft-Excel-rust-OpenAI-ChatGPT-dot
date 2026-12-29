@@ -28,6 +28,13 @@ const OPERATORS: [&str; 6] = [
     "greaterThanOrEqual",
     "lessThanOrEqual",
 ];
+const FILTER_OPERATORS: [&str; 5] = [
+    "greaterThan",
+    "greaterThanOrEqual",
+    "lessThan",
+    "lessThanOrEqual",
+    "notEqual",
+];
 pub(super) fn read_options(root: &Node, sheet: &mut Sheet, dxfs: &[Option<u32>]) -> Result<()> {
     if let Some(p) = root
         .child("sheetViews")
@@ -69,29 +76,47 @@ pub(super) fn read_options(root: &Node, sheet: &mut Sheet, dxfs: &[Option<u32>])
     }
     if let Some(filter) = root.child("autoFilter") {
         let r = range(filter.attr("ref").ok_or(XlsxError::Xml)?)?;
-        let mut columns = filter.named("filterColumn");
-        if let Some(c) = columns.next() {
-            if columns.next().is_some() {
-                return Err(XlsxError::Unsupported);
-            }
+        let mut clauses = Vec::new();
+        for c in filter.named("filterColumn") {
             let col = r
                 .first()
                 .col()
                 .checked_add(number(c, "colId", "0")?)
                 .ok_or(XlsxError::Workbook)?;
-            let filters = c.require("filters")?;
-            let mut values = filters.named("filter");
-            let query = if let Some(v) = values.next() {
-                if values.next().is_some() || filters.attr("blank") == Some("1") {
+            if let Some(filters) = c.child("filters") {
+                let mut values = filters.named("filter");
+                let query = if let Some(v) = values.next() {
+                    if values.next().is_some() || filters.attr("blank") == Some("1") {
+                        return Err(XlsxError::Unsupported);
+                    }
+                    v.attr("val").ok_or(XlsxError::Xml)?
+                } else if filters.attr("blank") == Some("1") {
+                    ""
+                } else {
+                    return Err(XlsxError::Unsupported);
+                };
+                clauses.push((col, 0, query.to_owned()));
+            } else if let Some(filters) = c.child("customFilters") {
+                let mut values = filters.named("customFilter");
+                let v = values.next().ok_or(XlsxError::Unsupported)?;
+                if values.next().is_some() {
                     return Err(XlsxError::Unsupported);
                 }
-                v.attr("val").ok_or(XlsxError::Xml)?
-            } else if filters.attr("blank") == Some("1") {
-                ""
+                let op = FILTER_OPERATORS
+                    .iter()
+                    .position(|o| Some(*o) == v.attr("operator"))
+                    .ok_or(XlsxError::Unsupported)?;
+                clauses.push((
+                    col,
+                    op as u8 + 1,
+                    v.attr("val").ok_or(XlsxError::Xml)?.to_owned(),
+                ));
             } else {
                 return Err(XlsxError::Unsupported);
-            };
-            let rule = FilterRule::new(r, col, query.to_owned()).ok_or(XlsxError::Workbook)?;
+            }
+        }
+        if !clauses.is_empty() {
+            let rule = FilterRule::advanced(r, clauses).ok_or(XlsxError::Workbook)?;
             workbook(sheet.set_filter(Some(rule)))?;
         }
     }
@@ -177,19 +202,31 @@ pub(super) fn write_after_data(
 ) -> Result<()> {
     if let Some(f) = sheet.filter() {
         let r = range_text(f.range());
-        let col = f.column() - f.range().first().col();
-        write!(xml, r#"<autoFilter ref="{r}"><filterColumn colId="{col}">"#).unwrap();
-        if f.query().is_empty() {
-            xml.push_str(r#"<filters blank="1"/>"#);
-        } else {
-            write!(
-                xml,
-                r#"<filters><filter val="{}"/></filters>"#,
-                xml_text(f.query())?
-            )
-            .unwrap();
+        write!(xml, r#"<autoFilter ref="{r}">"#).unwrap();
+        for (col, op, query) in f.clauses() {
+            let col = col - f.range().first().col();
+            write!(xml, r#"<filterColumn colId="{col}">"#).unwrap();
+            if *op != 0 {
+                write!(
+                    xml,
+                    r#"<customFilters><customFilter operator="{}" val="{}"/></customFilters>"#,
+                    FILTER_OPERATORS[*op as usize - 1],
+                    xml_text(query)?
+                )
+                .unwrap();
+            } else if query.is_empty() {
+                xml.push_str(r#"<filters blank="1"/>"#);
+            } else {
+                write!(
+                    xml,
+                    r#"<filters><filter val="{}"/></filters>"#,
+                    xml_text(query)?
+                )
+                .unwrap();
+            }
+            xml.push_str("</filterColumn>");
         }
-        xml.push_str("</filterColumn></autoFilter>");
+        xml.push_str("</autoFilter>");
     }
     let count = sheet.merged_ranges().count();
     if count > 0 {
@@ -292,5 +329,39 @@ mod tests {
         let s=parse("<sheetViews><sheetView><pane state='frozenSplit' xSplit='2'/></sheetView></sheetViews>").unwrap();
         write_before_data(&mut xml, &s);
         assert!(xml.contains("topRight"));
+    }
+}
+
+#[cfg(test)]
+mod multiple_filter_tests {
+    use super::*;
+    #[test]
+    fn advanced_filters_round_trip_and_unsupported_pairs_rejected() {
+        let mut sheet = Sheet::default();
+        let rule = FilterRule::advanced(
+            range("A1:F4").unwrap(),
+            vec![
+                (0, 0, "west".into()),
+                (1, 1, "3".into()),
+                (2, 2, "3".into()),
+                (3, 3, "3".into()),
+                (4, 4, "3".into()),
+                (5, 5, "3".into()),
+            ],
+        )
+        .unwrap();
+        sheet.set_filter(Some(rule.clone())).unwrap();
+        let mut w = cellweave_core::Workbook::from_sheet(sheet);
+        let encoded = crate::encode_xlsx(&w).unwrap();
+        assert_eq!(
+            crate::decode_xlsx(&encoded)
+                .unwrap()
+                .sheet(w.first_sheet())
+                .unwrap()
+                .filter(),
+            Some(&rule)
+        );
+        w.filter(w.first_sheet(), None).unwrap();
+        assert!(w.sheet(w.first_sheet()).unwrap().filter().is_none());
     }
 }

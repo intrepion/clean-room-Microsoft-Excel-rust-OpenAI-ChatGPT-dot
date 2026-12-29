@@ -43,6 +43,42 @@ const MAX_HISTORY_BYTES: usize = 12 * 1024 * 1024;
 const MAX_CACHE_ENTRIES: usize = 4096;
 const MAX_CACHE_EDGES: usize = 200_000;
 
+fn split_delimited(raw: &str, delimiter: char) -> Result<Vec<String>, WorkbookEditError> {
+    let mut result = Vec::new();
+    let mut field = String::new();
+    let mut chars = raw.chars().peekable();
+    let (mut quoted, mut closed) = (false, false);
+    while let Some(ch) = chars.next() {
+        if quoted {
+            if ch == '"' {
+                if chars.peek() == Some(&'"') {
+                    chars.next();
+                    field.push('"');
+                } else {
+                    quoted = false;
+                    closed = true;
+                }
+            } else {
+                field.push(ch);
+            }
+        } else if ch == delimiter {
+            result.push(std::mem::take(&mut field));
+            closed = false;
+        } else if ch == '"' && field.is_empty() && !closed {
+            quoted = true;
+        } else if closed {
+            return Err(WorkbookEditError::Limit);
+        } else {
+            field.push(ch);
+        }
+    }
+    if quoted {
+        return Err(WorkbookEditError::Limit);
+    }
+    result.push(field);
+    Ok(result)
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum WorkbookEditError {
     MissingSheet,
@@ -1485,49 +1521,238 @@ impl Workbook {
         key: u32,
         descending: bool,
     ) -> Result<(), WorkbookEditError> {
+        self.sort_rows_by(id, range, &[(key, descending)])
+    }
+
+    /// Stable lexicographic order by up to eight selected key columns.
+    pub fn sort_rows_by(
+        &mut self,
+        id: SheetId,
+        range: super::CellRange,
+        keys: &[(u32, bool)],
+    ) -> Result<(), WorkbookEditError> {
+        self.validate_data_range(id, range, &keys.iter().map(|k| k.0).collect::<Vec<_>>())?;
+        let mut rows = self.data_keys(id, range, &keys.iter().map(|k| k.0).collect::<Vec<_>>())?;
+        rows.sort_by(|(_, a), (_, b)| {
+            let rank = |v: &Value| match v {
+                Value::Blank => 2,
+                Value::Error(_) => 1,
+                _ => 0,
+            };
+            for ((a, b), (_, descending)) in a.iter().zip(b).zip(keys) {
+                let rank_order = rank(a).cmp(&rank(b));
+                if !rank_order.is_eq() {
+                    return rank_order;
+                }
+                let order = super::compare_values(a, b);
+                if !order.is_eq() {
+                    return if *descending { order.reverse() } else { order };
+                }
+            }
+            std::cmp::Ordering::Equal
+        });
+        self.rewrite_data_rows(
+            id,
+            range,
+            &rows.into_iter().map(|(r, _)| r).collect::<Vec<_>>(),
+        )
+    }
+
+    fn validate_data_range(
+        &self,
+        id: SheetId,
+        range: super::CellRange,
+        keys: &[u32],
+    ) -> Result<(), WorkbookEditError> {
         let sheet = self.sheet(id).ok_or(WorkbookEditError::MissingSheet)?;
         if range.area() > MAX_BOOK_CELLS as u64
-            || key < range.first().col()
-            || key > range.last().col()
+            || keys.is_empty()
+            || keys.len() > 8
+            || keys
+                .iter()
+                .any(|&k| k < range.first().col() || k > range.last().col())
+            || keys.iter().collect::<BTreeSet<_>>().len() != keys.len()
         {
             return Err(WorkbookEditError::Limit);
         }
         if sheet.merged_ranges().any(|r| r.intersects(range)) {
             return Err(WorkbookEditError::MergedCells);
         }
-        let first = range.first().row();
-        let last = range.last().row();
-        let mut ordered = self.row_values(id, first, last, key)?;
-        ordered.sort_by(|(_, a), (_, b)| {
-            let rank = |v: &Value| match v {
-                Value::Blank => 2,
-                Value::Error(_) => 1,
-                _ => 0,
-            };
-            let rank_order = rank(a).cmp(&rank(b));
-            if !rank_order.is_eq() {
-                return rank_order;
+        if self.spill_state().is_some_and(|sp| {
+            (range.first().row()..=range.last().row()).any(|row| {
+                (range.first().col()..=range.last().col()).any(|col| {
+                    sp.owner(CellRef {
+                        sheet: id,
+                        address: Address { row, col },
+                    })
+                    .is_some()
+                })
+            })
+        }) {
+            return Err(WorkbookEditError::PartialReference);
+        }
+        Ok(())
+    }
+
+    fn data_keys(
+        &self,
+        id: SheetId,
+        range: super::CellRange,
+        keys: &[u32],
+    ) -> Result<Vec<(u32, Vec<Value>)>, WorkbookEditError> {
+        // Share a budget across all columns and rows; don't retain a per-key cache.
+        let mut eval = Evaluation {
+            source: Source::Book(&self.data),
+            spills: self.spill_state(),
+            building: None,
+            visited: None,
+            active: BTreeSet::new(),
+            cache: BTreeMap::new(),
+            work: MAX_WORK * 4,
+            depth: 0,
+        };
+        let mut text_bytes = 0;
+        let mut result = Vec::new();
+        for row in range.first().row()..=range.last().row() {
+            let mut values = Vec::with_capacity(keys.len());
+            for &col in keys {
+                let value = match eval.cell(CellRef {
+                    sheet: id,
+                    address: Address { row, col },
+                }) {
+                    Ok(v) => v,
+                    Err(CellError::Limit) => return Err(WorkbookEditError::Limit),
+                    Err(e) => Value::Error(e),
+                };
+                if let Value::Text(ref text) = value {
+                    text_bytes += text.len();
+                    if text_bytes > MAX_BOOK_INPUT {
+                        return Err(WorkbookEditError::Limit);
+                    }
+                }
+                values.push(value);
+                eval.cache.clear();
             }
-            let order = super::compare_values(a, b);
-            if descending { order.reverse() } else { order }
-        });
-        let (mut inputs, mut styles) = (Vec::new(), Vec::new());
-        for (offset, (from, _)) in ordered.into_iter().enumerate() {
-            let to = first + offset as u32;
-            if from == to {
+            result.push((row, values));
+        }
+        Ok(result)
+    }
+
+    fn rewrite_data_rows(
+        &mut self,
+        id: SheetId,
+        range: super::CellRange,
+        rows: &[u32],
+    ) -> Result<(), WorkbookEditError> {
+        let sheet = self.sheet(id).ok_or(WorkbookEditError::MissingSheet)?;
+        let mut inputs = Vec::new();
+        let mut styles = Vec::new();
+        let mut bytes = 0;
+        for to in range.first().row()..=range.last().row() {
+            let from = rows.get((to - range.first().row()) as usize).copied();
+            if from == Some(to) {
                 continue;
             }
             for col in range.first().col()..=range.last().col() {
-                let address = Address { row: from, col };
                 let dest = Address { row: to, col };
-                inputs.push((
-                    dest,
-                    super::translate_formula(sheet.input(address), to as i32 - from as i32, 0),
-                ));
-                styles.push((dest, sheet.style(address)));
+                let (raw, style) = from.map_or_else(
+                    || (String::new(), super::CellStyle::default()),
+                    |from| {
+                        let addr = Address { row: from, col };
+                        (
+                            super::translate_formula(sheet.input(addr), to as i32 - from as i32, 0),
+                            sheet.style(addr),
+                        )
+                    },
+                );
+                bytes += raw.len();
+                if bytes > MAX_BOOK_INPUT {
+                    return Err(WorkbookEditError::Limit);
+                }
+                inputs.push((dest, raw));
+                styles.push((dest, style));
             }
         }
         self.set_many_styled(id, &inputs, &styles)
+    }
+
+    /// Compact the selected rectangle, keeping the first occurrence of each
+    /// calculated key tuple. Contents outside this rectangle are not shifted.
+    pub fn remove_duplicates(
+        &mut self,
+        id: SheetId,
+        range: super::CellRange,
+        keys: &[u32],
+    ) -> Result<usize, WorkbookEditError> {
+        self.validate_data_range(id, range, keys)?;
+        let rows = self.data_keys(id, range, keys)?;
+        let mut seen = BTreeSet::new();
+        let unique: Vec<_> = rows
+            .into_iter()
+            .filter_map(|(row, vs)| {
+                let tuple: Vec<_> = vs
+                    .iter()
+                    .map(|v| v.to_string().to_ascii_lowercase())
+                    .collect();
+                seen.insert(tuple).then_some(row)
+            })
+            .collect();
+        let removed = (range.last().row() - range.first().row() + 1) as usize - unique.len();
+        self.rewrite_data_rows(id, range, &unique)?;
+        Ok(removed)
+    }
+
+    /// Split literal text in a single column by a specified delimiter. Quotes
+    /// protect embedded delimiters and doubled quotes form one literal quote.
+    /// Refuse occupied output cells, formulas, merged cells and spill children.
+    pub fn text_to_columns(
+        &mut self,
+        id: SheetId,
+        range: super::CellRange,
+        delimiter: char,
+    ) -> Result<usize, WorkbookEditError> {
+        self.validate_data_range(id, range, &[range.first().col()])?;
+        if range.first().col() != range.last().col()
+            || matches!(delimiter, '\n' | '\r' | '"' | '\0')
+        {
+            return Err(WorkbookEditError::Limit);
+        }
+        let sheet = self.sheet(id).ok_or(WorkbookEditError::MissingSheet)?;
+        let mut edits = Vec::new();
+        let mut bytes = 0;
+        let mut width = 1;
+        for row in range.first().row()..=range.last().row() {
+            let raw = sheet.input(Address {
+                row,
+                col: range.first().col(),
+            });
+            if raw.starts_with('=') {
+                return Err(WorkbookEditError::PartialReference);
+            }
+            let fields = split_delimited(raw.strip_prefix('\'').unwrap_or(raw), delimiter)?;
+            width = width.max(fields.len());
+            for (offset, mut value) in fields.into_iter().enumerate() {
+                let address = Address::new(row, range.first().col() + offset as u32)
+                    .ok_or(WorkbookEditError::Limit)?;
+                if offset > 0
+                    && (!sheet.input(address).is_empty()
+                        || sheet.merged_ranges().any(|r| r.contains(address)))
+                {
+                    return Err(WorkbookEditError::PartialReference);
+                }
+                // Never interpret a new text field as an executable formula.
+                if value.starts_with(['=', '\'']) {
+                    value.insert(0, '\'');
+                }
+                bytes += value.len();
+                if edits.len() >= MAX_BOOK_CELLS || bytes > MAX_BOOK_INPUT {
+                    return Err(WorkbookEditError::Limit);
+                }
+                edits.push((address, value));
+            }
+        }
+        self.set_many(id, &edits)?;
+        Ok(width)
     }
     /// Find the next occupied cell containing a literal in the raw input.
     /// Starts after the anchor and wraps once; ASCII case folding is optional.
@@ -1991,55 +2216,31 @@ impl Workbook {
             .presentation
             .clone();
         if let Some(filter) = &rule {
-            let r = filter.range();
-            self.row_values(id, r.first().row() + 1, r.last().row(), filter.column())?;
+            self.filter_rows(id, filter)?;
         }
         after
             .set_filter(rule)
             .map_err(|_| WorkbookEditError::MergedCells)?;
         self.presentation_edit(id, after)
     }
-    fn row_values(
+    fn filter_rows(
         &self,
         id: SheetId,
-        first: u32,
-        last: u32,
-        column: u32,
-    ) -> Result<Vec<(u32, Value)>, WorkbookEditError> {
-        // Use one shared budget for the operation, rather than a fresh formula
-        // budget for every key. A pathological table cannot monopolize the UI.
-        let mut eval = Evaluation {
-            source: Source::Book(&self.data),
-            spills: self.spill_state(),
-            building: None,
-            visited: None,
-            active: BTreeSet::new(),
-            cache: BTreeMap::new(),
-            work: MAX_WORK * 4,
-            depth: 0,
-        };
-        let mut values = Vec::new();
-        let mut text_bytes = 0;
-        for row in first..=last {
-            let value = match eval.cell(CellRef {
-                sheet: id,
-                address: Address { row, col: column },
-            }) {
-                Ok(v) => v,
-                Err(CellError::Limit) => return Err(WorkbookEditError::Limit),
-                Err(e) => Value::Error(e),
-            };
-            if let Value::Text(text) = &value {
-                text_bytes += text.len();
-                if text_bytes > MAX_BOOK_INPUT {
-                    return Err(WorkbookEditError::Limit);
-                }
-            }
-            values.push((row, value));
-            // Preserve the shared work budget while bounding temporary results.
-            eval.cache.clear();
-        }
-        Ok(values)
+        rule: &super::FilterRule,
+    ) -> Result<Vec<(u32, Vec<Value>)>, WorkbookEditError> {
+        let r = rule.range();
+        let data = super::CellRange::new(
+            Address {
+                row: r.first().row() + 1,
+                col: r.first().col(),
+            },
+            r.last(),
+        );
+        self.data_keys(
+            id,
+            data,
+            &rule.clauses().iter().map(|c| c.0).collect::<Vec<_>>(),
+        )
     }
     /// Evaluates only the bounded table's key column. Rows outside the table
     /// and the table's header remain visible; hidden rows are not deleted.
@@ -2048,11 +2249,10 @@ impl Workbook {
         let Some(rule) = sheet.filter() else {
             return Ok(Vec::new());
         };
-        let r = rule.range();
         Ok(self
-            .row_values(id, r.first().row() + 1, r.last().row(), rule.column())?
+            .filter_rows(id, rule)?
             .into_iter()
-            .filter(|(_, v)| !v.to_string().eq_ignore_ascii_case(rule.query()))
+            .filter(|(_, v)| !rule.matches(v))
             .map(|(r, _)| r)
             .collect())
     }

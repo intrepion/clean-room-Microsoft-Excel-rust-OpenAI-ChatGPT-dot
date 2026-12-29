@@ -794,6 +794,8 @@ fn worksheet_tools_cover_formatting_data_and_chart_commands() {
         "plain",
         "sort asc",
         "sort desc",
+        "sort-keys A asc, B desc",
+        "dedupe A,B",
         "condition gt 10 | ff0000",
         "clear-conditions",
     ] {
@@ -804,6 +806,7 @@ fn worksheet_tools_cover_formatting_data_and_chart_commands() {
     e.extend(cell("B3"), g);
     for cmd in [
         "filter 2",
+        "filter-all A eq 2 | B ge 1",
         "unfilter",
         "chart column Comparison",
         "chart bar Other",
@@ -906,4 +909,57 @@ fn native_filter_pauses_visibly_instead_of_showing_wrong_rows() {
     e.set_cell(cell("A2"), "=SUM(A1:XFD1048576)").unwrap();
     assert!(e.layout(g).filter_paused);
     assert!(e.layout(g).rows.iter().any(|s| s.index == 2));
+}
+
+#[test]
+fn native_advanced_data_commands_validate_and_split() {
+    let mut e = Editor::default();
+    let g = Grid::new(800., 600.);
+    for (c, v) in [
+        ("A1", "region"),
+        ("B1", "sales"),
+        ("A2", "West"),
+        ("B2", "10"),
+        ("A3", "East"),
+        ("B3", "20"),
+        ("D1", "a,b"),
+        ("D2", "x y"),
+        ("D3", "x\ty"),
+    ] {
+        e.set_cell(cell(c), v).unwrap();
+    }
+    e.select(cell("A2"), g);
+    e.extend(cell("B3"), g);
+    e.apply_tool("sort-keys A asc,B desc", g).unwrap();
+    assert_eq!(e.sheet().input(cell("B2").address()), "20");
+    for cmd in [
+        "sort-keys A",
+        "sort-keys ? asc",
+        "sort-keys A sideways",
+        "dedupe Z",
+        "filter-all",
+        "filter-all A",
+        "filter-all A unknown hi",
+        "filter-all A gt not-number",
+        "split",
+        "split abc",
+        "split ,",
+    ] {
+        assert!(e.apply_tool(cmd, g).is_err(), "{cmd}");
+    }
+    e.select(cell("A1"), g);
+    e.extend(cell("B3"), g);
+    e.apply_tool("filter-all A eq East | B ge 10", g).unwrap();
+    e.apply_tool("unfilter", g).unwrap();
+    for (address, cmd) in [
+        ("D1", "split ,"),
+        ("D2", "split space"),
+        ("D3", "split tab"),
+    ] {
+        e.select(cell(address), g);
+        e.apply_tool(cmd, g).unwrap();
+    }
+    assert_eq!(e.sheet().input(cell("E1").address()), "b");
+    assert_eq!(e.sheet().input(cell("E2").address()), "y");
+    assert_eq!(e.sheet().input(cell("E3").address()), "y");
 }
