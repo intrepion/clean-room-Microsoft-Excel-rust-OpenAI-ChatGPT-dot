@@ -21,7 +21,7 @@ mod workbook;
 pub use presentation::{
     CellStyle, ChartData, ChartSeries, ChartSpec, ConditionalRule, DEFAULT_BACKGROUND,
     DEFAULT_COLUMN_WIDTH, FilterRule, MAX_COLUMN_WIDTH, MAX_PRESENTATION_ITEMS, MIN_COLUMN_WIDTH,
-    ValidationRule,
+    StackedChart, ValidationRule,
 };
 pub use references::{Axis, CellRange, FormulaReference, translate_formula};
 use workbook::BookData;

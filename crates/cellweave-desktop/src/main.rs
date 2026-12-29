@@ -942,8 +942,17 @@ fn render_smoke() -> Result<(), String> {
     }
     let mut chart_hashes = std::collections::BTreeSet::new();
     let r = CellRange::new(Address::new(0, 0).unwrap(), Address::new(3, 1).unwrap());
-    for kind in 0..6 {
-        let spec = cellweave_core::ChartSpec::new(r, kind, "Native chart".into())
+    editor.set_cell(Position { row: 0, col: 2 }, "Other")?;
+    for (row, value) in [(1, "-15"), (2, "17"), (3, "30")] {
+        editor.set_cell(Position { row, col: 2 }, value)?;
+    }
+    for kind in 0..8 {
+        let range = if kind >= 6 {
+            CellRange::new(Address::new(0, 0).unwrap(), Address::new(3, 2).unwrap())
+        } else {
+            r
+        };
+        let spec = cellweave_core::ChartSpec::new(range, kind, "Native chart".into())
             .ok_or("Invalid chart fixture")?;
         editor
             .book
@@ -964,7 +973,7 @@ fn render_smoke() -> Result<(), String> {
             return Err("Different chart types rendered identically".into());
         }
     }
-    println!("CELLWEAVE CHART SMOKE PASS 6/6 chart types and deterministic live redraw");
+    println!("CELLWEAVE CHART SMOKE PASS 8/8 chart types and deterministic live redraw");
     println!(
         "CELLWEAVE RENDER SMOKE PASS backend={:?} adapter={} initial={:016x} updated={:016x} formula={:016x}/{:016x}",
         adapter.get_info().backend,

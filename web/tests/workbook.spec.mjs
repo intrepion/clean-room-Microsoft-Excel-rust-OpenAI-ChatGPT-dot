@@ -380,6 +380,19 @@ test('all six chart types stay live, editable and stored with the workbook',asyn
  await chart.getByRole('button',{name:'Edit chart'}).click();await page.getByRole('button',{name:'Remove chart',exact:true}).click();await expect(chart).toHaveCount(0);
  await page.getByRole('button',{name:'Undo',exact:true}).click();await expect(chart).toHaveCount(1);
 });
+test('stacked column and bar charts preserve positive and negative stacks across edits and XLSX',async({page})=>{
+ await ready(page);
+ for(const [r,c,v] of [[0,0,'Month'],[0,1,'A'],[0,2,'B'],[1,0,'Jan'],[1,1,'10'],[1,2,'20'],[2,0,'Feb'],[2,1,'-5'],[2,2,'-15'],[3,0,'Mar'],[3,1,'8'],[3,2,'-10']])await edit(page,r,c,v);
+ await page.getByLabel('Chart title').fill('Stacked report');await page.getByLabel('Source range').fill('A1:C4');await page.getByLabel('Chart type').selectOption('6');await page.getByRole('button',{name:'Add chart',exact:true}).click();
+ const chart=page.locator('.chart-card');await expect(chart).toHaveAttribute('data-kind','6');
+ await expect(chart.locator('rect[data-value="20"]')).toHaveAttribute('data-stack-start','0.5');await expect(chart.locator('rect[data-value="20"]')).toHaveAttribute('data-stack-end','1.5');
+ await expect(chart.locator('rect[data-value="-15"]')).toHaveAttribute('data-stack-start','-0.25');await expect(chart.locator('rect[data-value="-10"]')).toHaveAttribute('data-stack-start','0');
+ await page.getByLabel('Chart type').selectOption('7');await page.getByRole('button',{name:'Update chart',exact:true}).click();await expect(chart).toHaveAttribute('data-kind','7');
+ await edit(page,1,1,'5');await expect(chart.locator('rect[data-value="20"]')).toHaveAttribute('data-stack-start','0.25');
+ await ribbon(page,'File');const [download]=await Promise.all([page.waitForEvent('download'),page.getByRole('button',{name:'Download XLSX',exact:true}).click()]);await page.locator('#xlsx-import').setInputFiles(await download.path());
+ await expect(chart).toHaveAttribute('data-kind','7');await expect(chart.locator('rect[data-value="-15"]')).toHaveAttribute('data-stack-end','-1');
+});
+
 test('household budget and sales dashboard examples are complete interactive workbooks',async({page})=>{
  await ready(page);await ribbon(page,'File');await page.getByRole('button',{name:'Household budget',exact:true}).click();await expect(cell(page,0,0)).toHaveText('January household budget');await expect(page.locator('.chart-card')).toHaveCount(2);
  await expect(cell(page,8,4)).toHaveText('Over budget');await page.getByRole('button',{name:'Transactions',exact:true}).click();

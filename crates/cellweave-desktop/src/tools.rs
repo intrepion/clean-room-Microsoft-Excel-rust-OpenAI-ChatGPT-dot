@@ -357,8 +357,19 @@ impl Editor {
                     }
                 };
                 let (kind, title) = rest.split_once(' ').unwrap_or((rest, ""));
-                let kind =
-                    choice(kind, &["column", "bar", "line", "pie", "scatter", "area"])? as u8;
+                let kind = choice(
+                    kind,
+                    &[
+                        "column",
+                        "bar",
+                        "line",
+                        "pie",
+                        "scatter",
+                        "area",
+                        "stacked-column",
+                        "stacked-bar",
+                    ],
+                )? as u8;
                 let chart = ChartSpec::new(r, kind, title.into())
                     .ok_or("Select a table with headers and numeric data")?;
                 self.book.edit_chart(id, index, Some(chart))

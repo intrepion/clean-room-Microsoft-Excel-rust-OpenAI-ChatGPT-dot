@@ -1265,10 +1265,16 @@ pub fn chart_snapshot(book: &Workbook, id: SheetId, index: usize) -> Result<Stri
         .nth(index)
         .ok_or(WorkbookError::Address)?;
     let range = chart.range();
-    let data=book.chart_data(id,index).ok().map(|data|serde_json::json!({
-        "labels":data.labels,"x":data.x,
-        "series":data.series.into_iter().map(|s|serde_json::json!({"name":s.name,"values":s.values})).collect::<Vec<_>>()
-    }));
+    let data=book.chart_data(id,index).ok().map(|data|{
+        let stack=if matches!(chart.kind(),6|7) {
+            data.stacked().map(|s|serde_json::json!({"unit":s.unit,"min":s.min,"max":s.max,"segments":s.segments}))
+        } else {None};
+        serde_json::json!({
+          "labels":data.labels,"x":data.x,
+          "series":data.series.into_iter().map(|s|serde_json::json!({"name":s.name,"values":s.values})).collect::<Vec<_>>(),
+          "stack":stack
+        })
+    });
     let json=serde_json::to_string(&serde_json::json!({"index":index,"kind":chart.kind(),"title":chart.title(),"range":[range.first().row(),range.first().col(),range.last().row(),range.last().col()],"data":data})).map_err(|_|WorkbookError::Format)?;
     if json.len() > MAX_WORKBOOK_BYTES {
         return Err(WorkbookError::Limit);
@@ -1278,6 +1284,37 @@ pub fn chart_snapshot(book: &Workbook, id: SheetId, index: usize) -> Result<Stri
 #[cfg(test)]
 mod snapshot_tests {
     use super::*;
+    #[test]
+    fn stacked_snapshot_and_workbook_roundtrip() {
+        let mut b = Workbook::default();
+        let id = b.first_sheet();
+        let a = |s| Address::parse(s).unwrap();
+        for (address, value) in [
+            ("A1", "Category"),
+            ("B1", "X"),
+            ("C1", "Y"),
+            ("A2", "First"),
+            ("B2", "10"),
+            ("C2", "20"),
+        ] {
+            b.set(id, a(address), value).unwrap();
+        }
+        let spec = cellweave_core::ChartSpec::new(
+            cellweave_core::CellRange::new(a("A1"), a("C2")),
+            6,
+            "Stacked".into(),
+        )
+        .unwrap();
+        b.edit_chart(id, 0, Some(spec.clone())).unwrap();
+        let snapshot: serde_json::Value =
+            serde_json::from_str(&chart_snapshot(&b, id, 0).unwrap()).unwrap();
+        assert_eq!(
+            snapshot["data"]["stack"]["segments"],
+            serde_json::json!([[[0., 0.5]], [[0.5, 1.5]]])
+        );
+        let copy = decode_workbook(&encode_workbook(&b).unwrap()).unwrap();
+        assert_eq!(copy.sheet(id).unwrap().charts().next(), Some(&spec));
+    }
     #[test]
     fn snapshots_keep_metadata_when_calculation_fails() {
         let mut b = Workbook::default();

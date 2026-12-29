@@ -681,7 +681,8 @@ pub struct ChartSpec {
 }
 impl ChartSpec {
     pub fn new(range: CellRange, kind: u8, title: String) -> Option<Self> {
-        if kind > 5
+        if kind > 7
+            || (matches!(kind, 6 | 7) && range.last().col() - range.first().col() < 2)
             || (kind == 5 && range.last().col() - range.first().col() != 1)
             || title.len() > 128
             || title.contains('\0')
@@ -714,4 +715,73 @@ pub struct ChartData {
     pub labels: Vec<String>,
     pub x: Vec<Option<f64>>,
     pub series: Vec<ChartSeries>,
+}
+
+/// Normalized stacked segment endpoints, in original series/category order.
+/// Positive and negative values accumulate independently from zero.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StackedChart {
+    pub unit: f64,
+    pub min: f64,
+    pub max: f64,
+    pub segments: Vec<Vec<Option<(f64, f64)>>>,
+}
+impl ChartData {
+    pub fn stacked(&self) -> Option<StackedChart> {
+        let count = self.labels.len();
+        if count == 0
+            || self.series.is_empty()
+            || self.series.len() > 16
+            || count.checked_mul(self.series.len())? > 2048
+            || self.series.iter().any(|s| s.values.len() != count)
+            || self
+                .series
+                .iter()
+                .flat_map(|s| s.values.iter().flatten())
+                .any(|n| !n.is_finite())
+        {
+            return None;
+        }
+        let magnitude = self
+            .series
+            .iter()
+            .flat_map(|s| s.values.iter().flatten())
+            .fold(0_f64, |m, v| m.max(v.abs()));
+        let unit = if magnitude == 0. { 1. } else { magnitude };
+        let mut positive = vec![0_f64; count];
+        let mut negative = vec![0_f64; count];
+        let mut min = 0_f64;
+        let mut max = 0_f64;
+        let mut segments = Vec::with_capacity(self.series.len());
+        for series in &self.series {
+            let mut row = Vec::with_capacity(count);
+            for (i, value) in series.values.iter().enumerate() {
+                let Some(value) = value else {
+                    row.push(None);
+                    continue;
+                };
+                let scaled = value / unit;
+                let cursor = if scaled >= 0. {
+                    &mut positive[i]
+                } else {
+                    &mut negative[i]
+                };
+                let start = *cursor;
+                *cursor += scaled;
+                min = min.min(*cursor);
+                max = max.max(*cursor);
+                row.push(Some((start, *cursor)));
+            }
+            segments.push(row);
+        }
+        if min == max {
+            max = 1.;
+        }
+        Some(StackedChart {
+            unit,
+            min,
+            max,
+            segments,
+        })
+    }
 }

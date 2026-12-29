@@ -1,10 +1,11 @@
 export type ChartSeries = { name: string; values: (number | null)[] };
-export type ChartData = { labels: string[]; x: (number | null)[]; series: ChartSeries[] };
+export type StackedChart = {unit:number;min:number;max:number;segments:([number,number]|null)[][]};
+export type ChartData = { labels: string[]; x: (number | null)[]; series: ChartSeries[]; stack?:StackedChart|null };
 export type ChartSnapshot = {
   index: number; kind: number; title: string; range: [number, number, number, number];
   data: ChartData | null;
 };
-export const chartKinds = ['Column', 'Bar', 'Line', 'Pie', 'Scatter', 'Area'] as const;
+export const chartKinds = ['Column', 'Bar', 'Line', 'Pie', 'Scatter', 'Area', 'Stacked Column', 'Stacked Bar'] as const;
 const palette = ['#176f61','#d97732','#4369ad','#a34c80','#887126','#50a5a4','#844c39','#6579a0','#4a863e','#b24c4c','#7764a5','#3388ac','#bf9d37','#587a69','#873b70','#46566c'];
 const NS = 'http://www.w3.org/2000/svg';
 const W=720,H=330,L=80,R=24,T=24,B=64,PW=W-L-R,PH=H-T-B;
@@ -44,16 +45,21 @@ function dataTable(data:ChartData){
   return details;
 }
 function drawCartesian(el:SVGSVGElement,data:ChartData,kind:number){
-  const scatter=kind===4,horizontal=kind===1,grouped=kind===0||horizontal,area=kind===5;
+  const scatter=kind===4,horizontal=kind===1||kind===7,stacked=kind===6||kind===7,grouped=kind===0||horizontal||stacked,area=kind===5;
+  const stack=stacked?data.stack:null;
+  if(stacked&&!stack){emptyPlot(el,'Stacked data is unavailable.');return;}
   const points=data.series.flatMap(s=>s.values.filter((n):n is number=>n!==null));
   const xPoints=data.x.filter((n):n is number=>n!==null);
   if(!points.length||(scatter&&!xPoints.length)){emptyPlot(el,'No numeric data to plot.');return;}
   const scale=numberRange(points,grouped||area),xScale=numberRange(xPoints,false);
   const count=Math.max(1,data.labels.length),nSeries=Math.max(1,data.series.length);
-  const zero=scale.at(0);
+  const stackAt=(v:number)=>stack?(v-stack.min)/(stack.max-stack.min):0;
+  const zero=stack?stackAt(0):scale.at(0);
   const x=(v:number)=>L+v*PW,y=(v:number)=>T+(1-v)*PH;
   for(let i=0;i<=4;i++){
-    const f=i/4,tick=fmt(scale.tick(f));
+    const f=i/4,normalized=stack?stack.min+(stack.max-stack.min)*f:0;
+    const raw=stack?normalized*stack.unit:scale.tick(f);
+    const tick=Number.isFinite(raw)?fmt(raw):fmt(normalized)+' × '+fmt(stack!.unit);
     if(horizontal){el.append(svg('line',{x1:x(f),x2:x(f),y1:T,y2:T+PH,stroke:'#d5e1db'}),svg('text',{x:x(f),y:T+PH+20,'text-anchor':'middle','font-size':12,fill:'#4d6057'},tick));}
     else{el.append(svg('line',{x1:L,x2:L+PW,y1:y(f),y2:y(f),stroke:'#d5e1db'}),svg('text',{x:L-8,y:y(f)+4,'text-anchor':'end','font-size':12,fill:'#4d6057'},tick));}
     if(scatter)el.append(svg('text',{x:x(f),y:T+PH+20,'text-anchor':'middle','font-size':12,fill:'#4d6057'},fmt(xScale.tick(f))));
@@ -69,11 +75,15 @@ function drawCartesian(el:SVGSVGElement,data:ChartData,kind:number){
     el.append(horizontal?svg('line',{x1:base,x2:base,y1:T,y2:T+PH,stroke:'#7c9187'}):svg('line',{x1:L,x2:L+PW,y1:base,y2:base,stroke:'#7c9187'}));
     data.series.forEach((series,j)=>series.values.forEach((value,i)=>{
       if(value===null)return;
-      const color=palette[j%palette.length],size=(horizontal?PH:PW)/count*.78/nSeries;
-      const position=(horizontal?T:L)+(i+.11)*(horizontal?PH:PW)/count+j*size;
-      const endpoint=horizontal?x(scale.at(value)):y(scale.at(value));
-      const attrs=horizontal?{x:Math.min(base,endpoint),y:position,width:Math.max(.6,Math.abs(endpoint-base)),height:Math.max(.6,size-1)}:{x:position,y:Math.min(base,endpoint),width:Math.max(.6,size-1),height:Math.max(.6,Math.abs(endpoint-base))};
-      el.append(mark(svg('rect',{...attrs,fill:color,'data-value':value}),data.labels[i]+' · '+series.name+': '+fmt(value)));
+      const segment=stack?.segments[j]?.[i];
+      if(stacked&&(!segment||segment[0]===segment[1]))return;
+      const color=palette[j%palette.length],size=(horizontal?PH:PW)/count*.78/(stacked?1:nSeries);
+      const position=(horizontal?T:L)+(i+.11)*(horizontal?PH:PW)/count+(stacked?0:j*size);
+      const start=segment?(horizontal?x(stackAt(segment[0])):y(stackAt(segment[0]))):base;
+      const endpoint=segment?(horizontal?x(stackAt(segment[1])):y(stackAt(segment[1]))):(horizontal?x(scale.at(value)):y(scale.at(value)));
+      const attrs=horizontal?{x:Math.min(start,endpoint),y:position,width:Math.max(.6,Math.abs(endpoint-start)),height:Math.max(.6,size-1)}:{x:position,y:Math.min(start,endpoint),width:Math.max(.6,size-1),height:Math.max(.6,Math.abs(endpoint-start))};
+      const marks=segment?{'data-stack-start':String(segment[0]),'data-stack-end':String(segment[1])}:{};
+      el.append(mark(svg('rect',{...attrs,...marks,fill:color,'data-value':value}),data.labels[i]+' · '+series.name+': '+fmt(value)));
     }));
   }else data.series.forEach((series,j)=>{
     let path='',connected=false,prior:[number,number]|null=null;const color=palette[j%palette.length];

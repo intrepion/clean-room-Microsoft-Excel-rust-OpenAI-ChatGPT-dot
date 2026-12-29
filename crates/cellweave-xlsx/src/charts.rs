@@ -78,7 +78,7 @@ fn chart_xml(
     let last = r.last();
     let addr = |row, col| Address::new(row, col).expect("chart range");
     let tag = match spec.kind() {
-        0 | 1 => "barChart",
+        0 | 1 | 6 | 7 => "barChart",
         2 => "lineChart",
         3 => "pieChart",
         5 => "areaChart",
@@ -88,10 +88,19 @@ fn chart_xml(
     title(&mut xml, spec.title())?;
     write!(xml, r#"<c:plotArea><c:layout/><c:{tag}>"#).unwrap();
     match spec.kind() {
-        0 | 1 => write!(
+        0 | 1 | 6 | 7 => write!(
             xml,
-            r#"<c:barDir val="{}"/><c:grouping val="clustered"/>"#,
-            if spec.kind() == 0 { "col" } else { "bar" }
+            r#"<c:barDir val="{}"/><c:grouping val="{}"/>"#,
+            if matches!(spec.kind(), 0 | 6) {
+                "col"
+            } else {
+                "bar"
+            },
+            if matches!(spec.kind(), 6 | 7) {
+                "stacked"
+            } else {
+                "clustered"
+            }
         )
         .unwrap(),
         2 | 5 => xml.push_str(r#"<c:grouping val="standard"/>"#),
@@ -155,12 +164,15 @@ fn chart_xml(
         }
         xml.push_str("</c:ser>");
     }
+    if matches!(spec.kind(), 6 | 7) {
+        xml.push_str(r#"<c:overlap val="100"/>"#);
+    }
     if spec.kind() != 3 {
         xml.push_str(r#"<c:axId val="101"/><c:axId val="102"/>"#);
     }
     write!(xml, "</c:{tag}>").unwrap();
     if spec.kind() != 3 {
-        let (x, y) = if spec.kind() == 1 {
+        let (x, y) = if matches!(spec.kind(), 1 | 7) {
             ("l", "b")
         } else {
             ("b", "l")
@@ -245,11 +257,18 @@ fn read_chart(root: &Node, name: &str) -> Result<ChartSpec> {
         return Err(XlsxError::Unsupported);
     }
     let kind = match n.name.as_str() {
-        "barChart" => match n.require("barDir")?.attr("val") {
-            Some("col") => 0,
-            Some("bar") => 1,
-            _ => return Err(XlsxError::Unsupported),
-        },
+        "barChart" => {
+            let horizontal = match n.require("barDir")?.attr("val") {
+                Some("col") => 0,
+                Some("bar") => 1,
+                _ => return Err(XlsxError::Unsupported),
+            };
+            match n.child("grouping").and_then(|n| n.attr("val")) {
+                None | Some("clustered") => horizontal,
+                Some("stacked") => horizontal + 6,
+                _ => return Err(XlsxError::Unsupported),
+            }
+        }
         "lineChart" => 2,
         "pieChart" => 3,
         "scatterChart" => 4,
@@ -385,6 +404,27 @@ mod tests {
             "<chartSpace><chart><plotArea><barChart><barDir val='col'/>{s}</barChart></plotArea></chart></chartSpace>"
         ))?;
         read_chart(&root, "Data")
+    }
+    #[test]
+    fn bar_groupings_match_supported_chart_modes() {
+        let data = series("Data!A2:A4", "Data!B2:B4", "Data!B1")
+            + &series("Data!A2:A4", "Data!C2:C4", "Data!C1");
+        assert_eq!(
+            parse(&format!("<grouping val='clustered'/>{data}"))
+                .unwrap()
+                .kind(),
+            0
+        );
+        assert_eq!(
+            parse(&format!("<grouping val='stacked'/>{data}"))
+                .unwrap()
+                .kind(),
+            6
+        );
+        assert_eq!(
+            parse(&format!("<grouping val='percentStacked'/>{data}")),
+            Err(XlsxError::Unsupported)
+        );
     }
     #[test]
     fn unsupported_chart_source_shapes_rejected() {

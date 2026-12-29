@@ -711,6 +711,21 @@ impl Draw<'_> {
             }
             return;
         }
+        let stack = if matches!(kind, 6 | 7) {
+            let Some(stack) = data.stacked() else {
+                self.centered("Stacked data unavailable", area, 15., 0x43665b);
+                return;
+            };
+            let zero = ((0. - stack.min) / (stack.max - stack.min)) as f32;
+            if kind == 6 {
+                self.rect(area.x, area.y + area.h * (1. - zero), area.w, 1., 0x7c9187);
+            } else {
+                self.rect(area.x + area.w * zero, area.y, 1., area.h, 0x7c9187);
+            }
+            Some(stack)
+        } else {
+            None
+        };
         let scale = data
             .series
             .iter()
@@ -741,6 +756,41 @@ impl Draw<'_> {
                     continue;
                 };
                 match kind {
+                    6 | 7 => {
+                        let stack = stack.as_ref().expect("stacked mode");
+                        let Some((from, to)) = stack.segments[i][j] else {
+                            continue;
+                        };
+                        if from == to {
+                            continue;
+                        }
+                        let at =
+                            |value: f64| ((value - stack.min) / (stack.max - stack.min)) as f32;
+                        if kind == 6 {
+                            let step = area.w / n as f32;
+                            let (a, b) = (
+                                area.y + area.h * (1. - at(from)),
+                                area.y + area.h * (1. - at(to)),
+                            );
+                            self.rect(
+                                category_x(j) - step * 0.4,
+                                a.min(b),
+                                step * 0.8,
+                                (a - b).abs(),
+                                ink,
+                            );
+                        } else {
+                            let step = area.h / n as f32;
+                            let (a, b) = (area.x + area.w * at(from), area.x + area.w * at(to));
+                            self.rect(
+                                a.min(b),
+                                area.y + (j as f32 + 0.1) * step,
+                                (a - b).abs(),
+                                step * 0.8,
+                                ink,
+                            );
+                        }
+                    }
                     0 => {
                         let step = area.w / n as f32;
                         let width = step * 0.8 / count;
