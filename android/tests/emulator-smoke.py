@@ -97,7 +97,7 @@ assert saved["version"] == 2 and dict(saved["sheets"][0]["cells"]) == {"A1": "7"
 tap(desc="Add worksheet")
 tap(desc="Worksheet name")
 shell("input", "text", "Forecast")
-tap(text="Save")
+tap(text="SAVE")
 find(text="A1: ")
 type_formula("=Sheet1!A1*2")
 find(text="A1: 14")
