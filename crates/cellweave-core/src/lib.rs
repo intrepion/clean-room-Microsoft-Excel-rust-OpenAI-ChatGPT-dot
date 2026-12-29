@@ -2,7 +2,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::{fmt, rc::Rc};
 mod advanced_formulas;
+mod pivot;
 mod presentation;
+pub use pivot::{MAX_PIVOT_COLUMNS, MAX_PIVOT_ROWS, MAX_PIVOTS, PivotData, PivotSpec};
 mod references;
 mod workbook;
 pub use presentation::{

@@ -467,3 +467,21 @@ test('structured tables support expansion totals styling and XLSX round trip',as
  await page.getByRole('button',{name:'Add row Sales'}).click();await page.getByRole('button',{name:'Close',exact:true}).click();
  await edit(page,3,1,'5');await expect(cell(page,4,1)).toHaveText('25');await expect(cell(page,0,3)).toHaveText('25');
 });
+
+test('pivot worksheet groups and filters recalculate with live chart and save',async({page})=>{
+ await ready(page);
+ for(const [r,c,v] of [[0,0,'Region'],[0,1,'Month'],[0,2,'Revenue'],[1,0,'East'],[1,1,'Jan'],[1,2,'4'],[2,0,'West'],[2,1,'Jan'],[2,2,'8'],[3,0,'East'],[3,1,'Feb'],[3,2,'6']])await edit(page,r,c,v);
+ await page.getByLabel('Go to cell').fill('A1:C4');await page.getByRole('button',{name:'Go',exact:true}).click();
+ await page.locator('#pivot-workspace summary').click();await page.locator('#pivot-use-selection').click();
+ await page.getByLabel('Pivot name').fill('Sales pivot');await page.getByLabel('Column group (optional)').fill('B');await page.locator('#pivot-save').click();
+ await expect(page.locator('#pivot-result tfoot')).toContainText('18');
+ await expect(page.locator('#pivot-chart svg')).toBeVisible();
+ await expect(page.locator('#pivot-result tbody')).toContainText('East');
+ await page.getByLabel('Filter column (optional)').fill('B');await page.getByLabel('Filter value',{exact:true}).fill('Jan');await page.locator('#pivot-save').click();
+ await expect(page.locator('#pivot-result tfoot')).toContainText('12');
+ await edit(page,2,2,'10');await expect(page.locator('#pivot-result tfoot')).toContainText('14');
+ await page.getByRole('button',{name:'Save locally'}).click();await page.reload();await ready(page);
+ await page.locator('#pivot-workspace summary').click();await expect(page.locator('#pivot-result tfoot')).toContainText('14');
+ await page.getByLabel('Go to cell').fill('E1');await page.getByRole('button',{name:'Go',exact:true}).click();
+ await page.locator('#pivot-materialize').click();await expect(cell(page,1,4)).toHaveText('East');
+});

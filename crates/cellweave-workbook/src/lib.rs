@@ -157,6 +157,8 @@ struct V3Output<'a> {
     names: Vec<NameRecord>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     tables: Vec<TableRecord>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pivots: Vec<PivotRecord>,
 }
 
 #[derive(Deserialize)]
@@ -170,6 +172,56 @@ struct V4Input {
     names: Vec<NameRecord>,
     #[serde(default)]
     tables: Vec<TableRecord>,
+    #[serde(default)]
+    pivots: Vec<PivotRecord>,
+}
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct PivotRecord {
+    name: String,
+    sheet: SheetId,
+    first: String,
+    last: String,
+    row_group: u32,
+    column_group: Option<u32>,
+    value: u32,
+    aggregate: u8,
+    filter: Option<(u32, String)>,
+    table: Option<String>,
+}
+impl From<&cellweave_core::PivotSpec> for PivotRecord {
+    fn from(p: &cellweave_core::PivotSpec) -> Self {
+        Self {
+            name: p.name.clone(),
+            sheet: p.sheet,
+            first: p.range.first().to_string(),
+            last: p.range.last().to_string(),
+            row_group: p.row_group,
+            column_group: p.column_group,
+            value: p.value,
+            aggregate: p.aggregate,
+            filter: p.filter.clone(),
+            table: p.table.clone(),
+        }
+    }
+}
+impl PivotRecord {
+    fn decode(self) -> Result<cellweave_core::PivotSpec, WorkbookError> {
+        Ok(cellweave_core::PivotSpec {
+            name: self.name,
+            sheet: self.sheet,
+            range: CellRange::new(
+                Address::parse(&self.first).ok_or(WorkbookError::Address)?,
+                Address::parse(&self.last).ok_or(WorkbookError::Address)?,
+            ),
+            row_group: self.row_group,
+            column_group: self.column_group,
+            value: self.value,
+            aggregate: self.aggregate,
+            filter: self.filter,
+            table: self.table,
+        })
+    }
 }
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -224,6 +276,7 @@ fn decode_v4(json: &str) -> Result<Workbook, WorkbookError> {
         || doc.sheets.len() > cellweave_core::MAX_SHEETS
         || doc.names.len() > cellweave_core::MAX_NAMES
         || doc.tables.len() > cellweave_core::MAX_TABLES
+        || doc.pivots.len() > cellweave_core::MAX_PIVOTS
     {
         return Err(WorkbookError::Limit);
     }
@@ -242,7 +295,12 @@ fn decode_v4(json: &str) -> Result<Workbook, WorkbookError> {
         .into_iter()
         .map(TableRecord::decode)
         .collect::<Result<Vec<_>, _>>()?;
-    Workbook::from_sheets_with_metadata(sheets, names, tables).map_err(|e| match e {
+    let pivots = doc
+        .pivots
+        .into_iter()
+        .map(PivotRecord::decode)
+        .collect::<Result<Vec<_>, _>>()?;
+    Workbook::from_sheets_with_analytics(sheets, names, tables, pivots).map_err(|e| match e {
         cellweave_core::WorkbookEditError::Limit => WorkbookError::Limit,
         _ => WorkbookError::Sheet,
     })
@@ -363,12 +421,16 @@ fn decode_v3(json: &str) -> Result<Workbook, WorkbookError> {
 }
 fn encode_v3(book: &Workbook) -> Result<String, WorkbookError> {
     serde_json::to_string(&V3Output {
-        version: if book.named_ranges().next().is_some() || book.tables().next().is_some() {
+        version: if book.named_ranges().next().is_some()
+            || book.tables().next().is_some()
+            || book.pivots().next().is_some()
+        {
             4
         } else {
             3
         },
         title: "Workbook",
+        pivots: book.pivots().map(PivotRecord::from).collect(),
         tables: book
             .tables()
             .map(|t| TableRecord {
@@ -488,6 +550,7 @@ pub fn decode_workbook(json: &str) -> Result<Workbook, WorkbookError> {
 pub fn encode_workbook(book: &Workbook) -> Result<String, WorkbookError> {
     let out = if book.named_ranges().next().is_some()
         || book.tables().next().is_some()
+        || book.pivots().next().is_some()
         || book.sheets().any(|(_, _, s)| s.has_presentation())
     {
         encode_v3(book)?
@@ -1063,5 +1126,58 @@ mod table_codec_tests {
             decode_workbook(&bad.to_string()).err(),
             Some(WorkbookError::Address)
         );
+    }
+}
+
+/// JSON host boundary for validated pivot definitions and live snapshots.
+pub fn decode_pivot(json: &str) -> Result<cellweave_core::PivotSpec, WorkbookError> {
+    if json.len() > 16384 {
+        return Err(WorkbookError::Limit);
+    }
+    serde_json::from_str::<PivotRecord>(json)
+        .map_err(|_| WorkbookError::Format)?
+        .decode()
+}
+pub fn pivot_list(book: &Workbook) -> Result<String, WorkbookError> {
+    let records: Vec<_> = book
+        .pivots()
+        .map(|p| {
+            book.pivot_spec(&p.name)
+                .map(|p| PivotRecord::from(&p))
+                .map_err(|_| WorkbookError::Sheet)
+        })
+        .collect::<Result<_, _>>()?;
+    serde_json::to_string(&records).map_err(|_| WorkbookError::Format)
+}
+pub fn pivot_snapshot(book: &Workbook, name: &str) -> Result<String, WorkbookError> {
+    let data = book.pivot_data(name).map_err(|_| WorkbookError::Limit)?;
+    serde_json::to_string(&serde_json::json!({"rows":data.rows,"columns":data.columns,"values":data.values,"row_totals":data.row_totals,"column_totals":data.column_totals,"grand_total":data.grand_total})).map_err(|_|WorkbookError::Format)
+}
+
+#[cfg(test)]
+mod pivot_codec_tests {
+    use super::*;
+    #[test]
+    fn pivot_json_and_snapshot_roundtrip() {
+        let mut b = Workbook::default();
+        let id = b.first_sheet();
+        let a = |s| Address::parse(s).unwrap();
+        b.set(id, a("A1"), "Group").unwrap();
+        b.set(id, a("B1"), "Amount").unwrap();
+        b.set(id, a("A2"), "East").unwrap();
+        b.set(id, a("B2"), "9").unwrap();
+        let json = r#"{"name":"Report","sheet":1,"first":"A1","last":"B2","row_group":0,"column_group":null,"value":1,"aggregate":0,"filter":null,"table":null}"#;
+        b.define_pivot(decode_pivot(json).unwrap()).unwrap();
+        let saved = encode_workbook(&b).unwrap();
+        let copy = decode_workbook(&saved).unwrap();
+        assert_eq!(copy.pivots().count(), 1);
+        assert_eq!(pivot_list(&b).unwrap(), pivot_list(&copy).unwrap());
+        assert_eq!(
+            pivot_snapshot(&copy, "Report").unwrap(),
+            pivot_snapshot(&b, "Report").unwrap()
+        );
+        assert!(pivot_snapshot(&copy, "missing").is_err());
+        assert!(decode_pivot(&" ".repeat(16385)).is_err());
+        assert!(decode_pivot("bad").is_err());
     }
 }

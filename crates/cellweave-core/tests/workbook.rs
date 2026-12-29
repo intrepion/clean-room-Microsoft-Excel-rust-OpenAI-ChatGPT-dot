@@ -1667,3 +1667,254 @@ fn table_totals_and_batch_expansion() {
     w.table_totals("Sales", true).unwrap();
     assert_eq!(w.value(s, a("B7")), Value::Number(19.));
 }
+
+#[test]
+fn pivot_groups_two_axes_filters_and_updates() {
+    use cellweave_core::{CellRange, PivotSpec, WorkbookEditError};
+    let mut w = Workbook::default();
+    let s = w.first_sheet();
+    let rows = [
+        ["Region", "Month", "Amount"],
+        ["East", "Jan", "4"],
+        ["East", "Feb", "8"],
+        ["West", "Jan", "10"],
+        ["West", "Jan", "2"],
+        ["West", "Feb", ""],
+    ];
+    for (r, row) in rows.iter().enumerate() {
+        for (c, v) in row.iter().enumerate() {
+            w.set(s, Address::new(r as u32, c as u32).unwrap(), v)
+                .unwrap();
+        }
+    }
+    let range = CellRange::new(a("A1"), a("C6"));
+    w.define_table("Sales", s, range).unwrap();
+    let mut pivot = PivotSpec {
+        name: "By region".into(),
+        sheet: s,
+        range,
+        row_group: 0,
+        column_group: Some(1),
+        value: 2,
+        aggregate: 0,
+        filter: None,
+        table: None,
+    };
+    w.define_pivot(pivot.clone()).unwrap();
+    let p = w.pivot_data("By region").unwrap();
+    assert_eq!(p.rows, vec!["East", "West"]);
+    assert_eq!(p.columns, vec!["Feb", "Jan"]);
+    assert_eq!(
+        p.values,
+        vec![vec![Some(8.), Some(4.)], vec![Some(0.), Some(12.)]]
+    );
+    assert_eq!(p.grand_total, Some(24.));
+    for (mode, expected) in [(1, 4.), (2, 6.), (3, 2.), (4, 10.)] {
+        pivot.aggregate = mode;
+        w.define_pivot(pivot.clone()).unwrap();
+        assert_eq!(
+            w.pivot_data("By region").unwrap().grand_total,
+            Some(expected)
+        );
+    }
+    pivot.aggregate = 0;
+    pivot.filter = Some((1, "Jan".into()));
+    w.define_pivot(pivot.clone()).unwrap();
+    assert_eq!(w.pivot_data("By region").unwrap().grand_total, Some(16.));
+    pivot.filter = None;
+    pivot.column_group = None;
+    w.define_pivot(pivot).unwrap();
+    w.set_many(
+        s,
+        &[
+            (a("A7"), "North".into()),
+            (a("B7"), "Mar".into()),
+            (a("C7"), "6".into()),
+        ],
+    )
+    .unwrap();
+    assert_eq!(w.pivot_data("By region").unwrap().grand_total, Some(30.));
+    w.materialize_pivot("By region", s, a("E1")).unwrap();
+    assert_eq!(w.value(s, a("E2")), Value::Text("East".into()));
+    assert_eq!(
+        w.materialize_pivot("By region", s, a("E1")),
+        Err(WorkbookEditError::PartialReference)
+    );
+    w.undo().unwrap();
+    w.remove_table("Sales").unwrap();
+    assert_eq!(w.pivot_data("By region").unwrap().grand_total, Some(30.));
+    w.remove_pivot("By region").unwrap();
+    assert!(w.pivot_data("By region").is_err());
+    w.undo().unwrap();
+    assert_eq!(w.pivot_data("By region").unwrap().grand_total, Some(30.));
+}
+
+#[test]
+fn pivot_validation_limits_and_structural_repairs() {
+    use cellweave_core::{Axis, CellRange, PivotSpec, WorkbookEditError};
+    let mut w = Workbook::default();
+    let s = w.first_sheet();
+    let other = w.add_sheet("Output").unwrap();
+    w.set_many(
+        s,
+        &[
+            (a("A1"), "Group".into()),
+            (a("B1"), "Amount".into()),
+            (a("A2"), "East".into()),
+            (a("B2"), "4".into()),
+            (a("A3"), "West".into()),
+            (a("B3"), "8".into()),
+        ],
+    )
+    .unwrap();
+    let range = CellRange::new(a("A1"), a("B3"));
+    let p = PivotSpec {
+        name: "Analysis".into(),
+        sheet: s,
+        range,
+        row_group: 0,
+        column_group: None,
+        value: 1,
+        aggregate: 0,
+        filter: None,
+        table: None,
+    };
+    for malformed in [
+        PivotSpec {
+            name: "".into(),
+            ..p.clone()
+        },
+        PivotSpec {
+            name: "\n".into(),
+            ..p.clone()
+        },
+        PivotSpec {
+            name: "x".repeat(129),
+            ..p.clone()
+        },
+        PivotSpec {
+            sheet: 999,
+            ..p.clone()
+        },
+        PivotSpec {
+            range: CellRange::new(a("A1"), a("B1")),
+            ..p.clone()
+        },
+        PivotSpec {
+            range: CellRange::new(a("A1"), a("XFD100")),
+            ..p.clone()
+        },
+        PivotSpec {
+            row_group: 2,
+            ..p.clone()
+        },
+        PivotSpec {
+            column_group: Some(2),
+            ..p.clone()
+        },
+        PivotSpec {
+            value: 2,
+            ..p.clone()
+        },
+        PivotSpec {
+            aggregate: 5,
+            ..p.clone()
+        },
+        PivotSpec {
+            filter: Some((2, "x".into())),
+            ..p.clone()
+        },
+        PivotSpec {
+            filter: Some((0, "x".repeat(129))),
+            ..p.clone()
+        },
+        PivotSpec {
+            table: Some("missing".into()),
+            ..p.clone()
+        },
+    ] {
+        assert!(w.define_pivot(malformed).is_err());
+    }
+    w.define_pivot(p.clone()).unwrap();
+    w.define_pivot(p.clone()).unwrap();
+    assert!(w.remove_pivot("missing").is_err());
+    assert_eq!(
+        w.materialize_pivot("Analysis", 999, a("A1")),
+        Err(WorkbookEditError::MissingSheet)
+    );
+    assert_eq!(
+        w.materialize_pivot("Analysis", other, a("XFD1048576")),
+        Err(WorkbookEditError::Limit)
+    );
+    w.edit_axis(s, Axis::Column, 0, true).unwrap();
+    assert_eq!(w.pivot_spec("Analysis").unwrap().range.first(), a("B1"));
+    assert_eq!(w.pivot_data("Analysis").unwrap().grand_total, Some(12.));
+    assert_eq!(
+        w.edit_axis(s, Axis::Column, 1, false),
+        Err(WorkbookEditError::PartialReference)
+    );
+    assert_eq!(
+        w.move_range(s, CellRange::new(a("B2"), a("C3")), other, a("D1")),
+        Err(WorkbookEditError::PartialReference)
+    );
+    w.move_range(s, CellRange::new(a("B1"), a("C3")), other, a("D1"))
+        .unwrap();
+    assert_eq!(w.pivot_spec("Analysis").unwrap().range.first(), a("D1"));
+    assert_eq!(w.pivot_data("Analysis").unwrap().grand_total, Some(12.));
+    w.delete_sheet(other).unwrap();
+    assert!(w.pivot_data("Analysis").is_err());
+    w.undo().unwrap();
+    w.define_pivot(PivotSpec {
+        filter: Some((0, "no matches".into())),
+        sheet: other,
+        range: CellRange::new(a("D1"), a("E3")),
+        aggregate: 2,
+        ..p.clone()
+    })
+    .unwrap();
+    assert_eq!(w.pivot_data("Analysis").unwrap().grand_total, None);
+    w.define_pivot(PivotSpec {
+        sheet: other,
+        range: CellRange::new(a("D1"), a("E3")),
+        ..p
+    })
+    .unwrap();
+    w.set(other, a("D2"), "").unwrap();
+    w.set(other, a("E2"), "1e308").unwrap();
+    w.set(other, a("E3"), "1e308").unwrap();
+    assert_eq!(w.pivot_data("Analysis"), Err(WorkbookEditError::Limit));
+    w.set(other, a("E3"), "=SUM(A1:XFD1048576)").unwrap();
+    assert_eq!(w.pivot_data("Analysis"), Err(WorkbookEditError::Limit));
+}
+
+#[test]
+fn table_total_conflicts_axes_and_header_references() {
+    use cellweave_core::{Axis, CellRange, WorkbookEditError};
+    let mut w = Workbook::default();
+    let s = w.first_sheet();
+    let range = CellRange::new(a("A1"), a("B2"));
+    w.set(s, a("A1"), "Region").unwrap();
+    w.set(s, a("B1"), "Amount").unwrap();
+    w.set(s, a("B2"), "10").unwrap();
+    w.set(s, a("B3"), "Other data").unwrap();
+    w.define_table("Data", s, range).unwrap();
+    assert_eq!(
+        w.table_totals("missing", true),
+        Err(WorkbookEditError::InvalidName)
+    );
+    assert_eq!(
+        w.table_totals("Data", true),
+        Err(WorkbookEditError::PartialReference)
+    );
+    w.set(s, a("B3"), "").unwrap();
+    w.table_totals("Data", true).unwrap();
+    w.table_totals("Data", true).unwrap();
+    w.set(s, a("D1"), "=Data[[#Headers],[Region]]").unwrap();
+    assert_eq!(w.value(s, a("D1")), Value::Text("Region".into()));
+    w.set(s, a("D2"), "=SUM(Data[[#All],[Amount]])").unwrap();
+    assert_eq!(w.value(s, a("D2")), Value::Number(20.));
+    w.set(s, a("D3"), "=Data[[#Bogus],[Amount]]").unwrap();
+    assert_eq!(w.value(s, a("D3")), Value::Error(CellError::Ref));
+    w.edit_axis(s, Axis::Row, 2, false).unwrap();
+    assert!(!w.tables().next().unwrap().totals);
+}
