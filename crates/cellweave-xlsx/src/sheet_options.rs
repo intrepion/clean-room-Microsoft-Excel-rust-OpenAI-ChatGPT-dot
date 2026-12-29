@@ -1,6 +1,9 @@
 //! Shared worksheet metadata mapped to standard OOXML worksheet elements.
 use super::{Address, Node, Result, XlsxError, xml_text};
-use cellweave_core::{COLS, CellRange, ConditionalRule, FilterRule, Sheet, ValidationRule};
+use cellweave_core::{
+    Axis, COLS, CellRange, ConditionalRule, FilterRule, ROWS, Sheet, ValidationRule,
+};
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 pub(super) fn range_text(r: CellRange) -> String {
@@ -121,6 +124,131 @@ fn write_print(xml: &mut String, sheet: &Sheet) {
         }
     }
 }
+fn flag(n: &Node, key: &str) -> Result<bool> {
+    match n.attr(key) {
+        None | Some("0" | "false") => Ok(false),
+        Some("1" | "true") => Ok(true),
+        _ => Err(XlsxError::Xml),
+    }
+}
+#[derive(Clone, Copy, Default)]
+struct AxisFlags {
+    hidden: bool,
+    outline: bool,
+    collapsed: bool,
+}
+fn flags(node: &Node) -> Result<AxisFlags> {
+    let level = number(node, "outlineLevel", "0")?;
+    if level > 1 {
+        return Err(XlsxError::Unsupported);
+    }
+    Ok(AxisFlags {
+        hidden: flag(node, "hidden")?,
+        outline: level == 1,
+        collapsed: flag(node, "collapsed")?,
+    })
+}
+fn restore_axes(sheet: &mut Sheet, axis: Axis, records: BTreeMap<u32, AxisFlags>) -> Result<()> {
+    let outlined: Vec<_> = records
+        .iter()
+        .filter(|(_, f)| f.outline)
+        .map(|(&i, _)| i)
+        .collect();
+    let mut collapsed_members = BTreeSet::new();
+    let mut at = 0;
+    while at < outlined.len() {
+        let first = outlined[at];
+        let mut last = first;
+        at += 1;
+        while at < outlined.len() && outlined[at] == last + 1 && !records[&outlined[at]].collapsed {
+            last = outlined[at];
+            at += 1;
+        }
+        if first == last {
+            continue;
+        }
+        let marked = records.get(&(last + 1)).is_some_and(|f| f.collapsed);
+        let collapsed = marked || (first..=last).all(|i| records[&i].hidden);
+        workbook(sheet.set_axis_group(axis, first, last, Some(collapsed)))?;
+        if collapsed {
+            collapsed_members.extend(first..=last);
+        }
+    }
+    let filter = sheet.filter().map(|f| f.range());
+    for (i, f) in records {
+        // With a standard autoFilter, hidden rows in its data region may have
+        // been hidden by the filter rather than explicitly. Recompute those
+        // from the live filter instead of permanently hiding matching rows.
+        let filter_hidden =
+            axis == Axis::Row && filter.is_some_and(|r| i > r.first().row() && i <= r.last().row());
+        if f.hidden && !collapsed_members.contains(&i) && !filter_hidden {
+            workbook(sheet.set_hidden_axes(axis, i, i, true))?;
+        }
+    }
+    Ok(())
+}
+fn read_axes(root: &Node, sheet: &mut Sheet) -> Result<()> {
+    let mut cols = BTreeMap::new();
+    if let Some(group) = root.child("cols") {
+        for c in group.named("col") {
+            if c.attr("style").is_some_and(|s| s != "0") {
+                return Err(XlsxError::Unsupported);
+            }
+            let first = number(c, "min", "0")?;
+            let last = number(c, "max", "0")?;
+            if first == 0 || first > last || last > COLS {
+                return Err(XlsxError::Workbook);
+            }
+            let flags = flags(c)?;
+            let pixels = if let Some(width) = c.attr("width") {
+                let width = width.parse::<f64>().map_err(|_| XlsxError::Xml)?;
+                if !width.is_finite() || !(0. ..=255.).contains(&width) {
+                    return Err(XlsxError::Workbook);
+                }
+                Some((width * 7. + 5.).round().clamp(40., 800.) as u16)
+            } else {
+                None
+            };
+            for i in first - 1..last {
+                if cols.insert(i, flags).is_some() {
+                    return Err(XlsxError::Workbook);
+                }
+                if let Some(px) = pixels {
+                    workbook(sheet.set_column_width(i, px))?;
+                }
+            }
+        }
+    }
+    restore_axes(sheet, Axis::Column, cols)?;
+    let mut rows = BTreeMap::new();
+    for row in root
+        .child("sheetData")
+        .into_iter()
+        .flat_map(|d| d.named("row"))
+    {
+        let flags = flags(row)?;
+        if row.attr("ht").is_none() && !flags.hidden && !flags.outline && !flags.collapsed {
+            continue;
+        }
+        let i = number(row, "r", "0")?;
+        if i == 0 || i > ROWS || rows.insert(i - 1, flags).is_some() {
+            return Err(XlsxError::Workbook);
+        }
+        if let Some(height) = row.attr("ht") {
+            let height = height.parse::<f64>().map_err(|_| XlsxError::Xml)?;
+            if !height.is_finite() || !(0. ..=600.).contains(&height) {
+                return Err(XlsxError::Workbook);
+            }
+            let px = (height * 4. / 3.).round().clamp(
+                f64::from(cellweave_core::MIN_ROW_HEIGHT),
+                f64::from(cellweave_core::MAX_ROW_HEIGHT),
+            ) as u16;
+            workbook(sheet.set_row_heights(i - 1, i - 1, Some(px)))?;
+        }
+    }
+    restore_axes(sheet, Axis::Row, rows)
+}
+
 pub(super) fn read_options(root: &Node, sheet: &mut Sheet, dxfs: &[Option<u32>]) -> Result<()> {
     if let Some(p) = root
         .child("sheetViews")
@@ -131,29 +259,6 @@ pub(super) fn read_options(root: &Node, sheet: &mut Sheet, dxfs: &[Option<u32>])
             return Err(XlsxError::Unsupported);
         }
         workbook(sheet.set_frozen(number(p, "ySplit", "0")?, number(p, "xSplit", "0")?))?;
-    }
-    if let Some(cols) = root.child("cols") {
-        for c in cols.named("col") {
-            if c.attr("hidden") == Some("1") || c.attr("style").is_some_and(|s| s != "0") {
-                return Err(XlsxError::Unsupported);
-            }
-            let a = number(c, "min", "0")?;
-            let b = number(c, "max", "0")?;
-            let width = c
-                .attr("width")
-                .ok_or(XlsxError::Xml)?
-                .parse::<f64>()
-                .map_err(|_| XlsxError::Xml)?;
-            if a == 0 || a > b || b > COLS || !width.is_finite() || !(0. ..=255.).contains(&width) {
-                return Err(XlsxError::Workbook);
-            }
-            // Excel stores character widths, Cellweave pixels. Use standard
-            // seven-pixel digit advance + margin, clamped to the editor limits.
-            let pixels = (width * 7. + 5.).round().clamp(40., 800.) as u16;
-            for i in a - 1..b {
-                workbook(sheet.set_column_width(i, pixels))?;
-            }
-        }
     }
     if let Some(merges) = root.child("mergeCells") {
         for m in merges.named("mergeCell") {
@@ -240,20 +345,40 @@ pub(super) fn read_options(root: &Node, sheet: &mut Sheet, dxfs: &[Option<u32>])
     }
     if let Some(rules) = root.child("dataValidations") {
         for node in rules.named("dataValidation") {
-            if node.attr("type") != Some("list") {
-                return Err(XlsxError::Unsupported);
-            }
             let r = range(node.attr("sqref").ok_or(XlsxError::Xml)?)?;
             let formula = &node.require("formula1")?.text;
-            let list = formula
-                .strip_prefix('"')
-                .and_then(|s| s.strip_suffix('"'))
-                .ok_or(XlsxError::Unsupported)?;
-            let rule = ValidationRule::new(r, list.split(',').map(str::to_owned).collect())
-                .ok_or(XlsxError::Workbook)?;
+            let rule = match node.attr("type") {
+                Some("list") => {
+                    let list = formula
+                        .strip_prefix('"')
+                        .and_then(|s| s.strip_suffix('"'))
+                        .ok_or(XlsxError::Unsupported)?;
+                    ValidationRule::new(r, list.split(',').map(str::to_owned).collect())
+                }
+                Some(kind @ ("whole" | "decimal" | "date")) => {
+                    if node.attr("operator").is_some_and(|v| v != "between") {
+                        return Err(XlsxError::Unsupported);
+                    }
+                    let kind = match kind {
+                        "whole" => 0,
+                        "decimal" => 1,
+                        _ => 2,
+                    };
+                    let min = formula.parse::<f64>().map_err(|_| XlsxError::Unsupported)?;
+                    let max = node
+                        .require("formula2")?
+                        .text
+                        .parse::<f64>()
+                        .map_err(|_| XlsxError::Unsupported)?;
+                    ValidationRule::numeric(r, kind, min, max)
+                }
+                _ => return Err(XlsxError::Unsupported),
+            }
+            .ok_or(XlsxError::Workbook)?;
             workbook(sheet.add_validation(rule))?;
         }
     }
+    read_axes(root, sheet)?;
     read_print(root, sheet)?;
     Ok(())
 }
@@ -268,16 +393,43 @@ pub(super) fn write_before_data(xml: &mut String, sheet: &Sheet) {
         };
         write!(xml,r#"<sheetViews><sheetView workbookViewId="0"><pane xSplit="{cols}" ySplit="{rows}" topLeftCell="{cell}" activePane="{pane}" state="frozen"/><selection pane="{pane}" activeCell="{cell}" sqref="{cell}"/></sheetView></sheetViews>"#).unwrap();
     }
-    if sheet.column_widths().next().is_some() {
+    let hidden: BTreeSet<_> = sheet.hidden_axes(Axis::Column).into_iter().collect();
+    let outlined: BTreeSet<_> = sheet
+        .axis_groups(Axis::Column)
+        .flat_map(|g| g.first..=g.last)
+        .collect();
+    let collapsed: BTreeSet<_> = sheet
+        .axis_groups(Axis::Column)
+        .filter(|g| g.collapsed && g.last + 1 < COLS)
+        .map(|g| g.last + 1)
+        .collect();
+    let widths: BTreeMap<_, _> = sheet.column_widths().collect();
+    let columns: BTreeSet<_> = widths
+        .keys()
+        .copied()
+        .chain(hidden.iter().copied())
+        .chain(outlined.iter().copied())
+        .chain(collapsed.iter().copied())
+        .collect();
+    if !columns.is_empty() {
         xml.push_str("<cols>");
-        for (col, px) in sheet.column_widths() {
-            let c = col + 1;
-            let width = (f64::from(px) - 5.) / 7.;
-            write!(
-                xml,
-                r#"<col min="{c}" max="{c}" width="{width:.8}" customWidth="1"/>"#
-            )
-            .unwrap();
+        for index in columns {
+            let c = index + 1;
+            write!(xml, r#"<col min="{c}" max="{c}""#).unwrap();
+            if let Some(px) = widths.get(&index) {
+                let width = (f64::from(*px) - 5.) / 7.;
+                write!(xml, r#" width="{width:.8}" customWidth="1""#).unwrap();
+            }
+            if hidden.contains(&index) {
+                xml.push_str(r#" hidden="1""#);
+            }
+            if outlined.contains(&index) {
+                xml.push_str(r#" outlineLevel="1""#);
+            }
+            if collapsed.contains(&index) {
+                xml.push_str(r#" collapsed="1""#);
+            }
+            xml.push_str("/>");
         }
         xml.push_str("</cols>");
     }
@@ -334,6 +486,11 @@ pub(super) fn write_after_data(
     if count > 0 {
         write!(xml, r#"<dataValidations count="{count}">"#).unwrap();
         for v in sheet.validations() {
+            if let Some((kind, min, max)) = v.numeric_bounds() {
+                let kind = ["whole", "decimal", "date"][kind as usize];
+                write!(xml,r#"<dataValidation type="{kind}" operator="between" allowBlank="1" showErrorMessage="1" sqref="{}"><formula1>{min}</formula1><formula2>{max}</formula2></dataValidation>"#,range_text(v.range())).unwrap();
+                continue;
+            }
             if v.choices().iter().any(|c| c.contains([',', '"'])) {
                 return Err(XlsxError::Unsupported);
             }
@@ -366,7 +523,7 @@ mod tests {
     fn invalid_or_complex_options_are_not_silently_discarded() {
         for options in [
             "<sheetViews><sheetView><pane state='split'/></sheetView></sheetViews>",
-            "<cols><col min='1' max='1' width='5' hidden='1'/></cols>",
+            "<cols><col min='1' max='1' width='5' outlineLevel='2'/></cols>",
             "<cols><col min='1' max='1' width='5' style='1'/></cols>",
             "<cols><col min='0' max='1' width='5'/></cols>",
             "<cols><col min='2' max='1' width='5'/></cols>",
@@ -517,6 +674,113 @@ mod print_filter_malformed_edges {
         ] {
             let options = crate::parse_xml(&format!("<worksheet>{bad}</worksheet>")).unwrap();
             assert!(read_options(&options, &mut sheet, &[]).is_err());
+        }
+    }
+}
+
+#[cfg(test)]
+mod axis_metadata_tests {
+    use super::*;
+    use crate::{Package, decode_xlsx, encode_xlsx, parse_xml};
+    use cellweave_core::{Value, Workbook};
+    #[test]
+    fn row_heights_hidden_and_flat_outline_roundtrip() {
+        let mut b = Workbook::default();
+        let id = b.first_sheet();
+        b.set(id, Address::new(0, 1).unwrap(), "20").unwrap();
+        b.resize_rows(id, 1, 1, Some(61)).unwrap();
+        b.hide_axis(id, Axis::Column, 1, 1, true).unwrap();
+        b.hide_axis(id, Axis::Row, 3, 3, true).unwrap();
+        b.set_axis_group(id, Axis::Row, 5, 7, Some(true)).unwrap();
+        b.set_axis_group(id, Axis::Column, 3, 5, Some(false))
+            .unwrap();
+        let data = encode_xlsx(&b).unwrap();
+        let p = Package::read(&data).unwrap();
+        let xml = &p.parts["xl/worksheets/sheet1.xml"];
+        assert!(xml.contains(r#"ht="45.7500" customHeight="1""#));
+        assert!(xml.contains(r#"outlineLevel="1""#));
+        assert!(xml.contains(r#"collapsed="1""#));
+        let loaded = decode_xlsx(&data).unwrap();
+        assert_eq!(
+            loaded.value(id, Address::new(0, 1).unwrap()),
+            Value::Number(20.)
+        );
+        for axis in [Axis::Row, Axis::Column] {
+            let a = b.sheet(id).unwrap();
+            let z = loaded.sheet(id).unwrap();
+            assert_eq!(
+                z.axis_groups(axis).collect::<Vec<_>>(),
+                a.axis_groups(axis).collect::<Vec<_>>()
+            );
+            assert_eq!(z.hidden_axes(axis), a.hidden_axes(axis));
+            assert_eq!(
+                z.manual_hidden_axes(axis).collect::<Vec<_>>(),
+                a.manual_hidden_axes(axis).collect::<Vec<_>>()
+            );
+            assert_eq!(
+                z.explicit_row_heights().collect::<Vec<_>>(),
+                a.explicit_row_heights().collect::<Vec<_>>()
+            );
+        }
+    }
+    #[test]
+    fn invalid_axis_attributes_rejected_and_filtered_row_visibility_recalculated() {
+        for xml in [
+            "<worksheet><cols><col min='1' max='2' hidden='maybe'/></cols><sheetData/></worksheet>",
+            "<worksheet><cols><col min='1' max='2'/><col min='2' max='3'/></cols><sheetData/></worksheet>",
+            "<worksheet><sheetData><row r='0' ht='20'/></sheetData></worksheet>",
+            "<worksheet><sheetData><row r='1' ht='NaN'/></sheetData></worksheet>",
+            "<worksheet><sheetData><row r='1' ht='601'/></sheetData></worksheet>",
+            "<worksheet><sheetData><row r='1' hidden='1'/><row r='1' hidden='1'/></sheetData></worksheet>",
+            "<worksheet><sheetData><row r='1' outlineLevel='2'/></sheetData></worksheet>",
+        ] {
+            assert!(
+                read_options(&parse_xml(xml).unwrap(), &mut Sheet::default(), &[]).is_err(),
+                "{xml}"
+            );
+        }
+        let mut sheet = Sheet::default();
+        read_options(&parse_xml("<worksheet><sheetData><row r='2' hidden='true'/><row r='3' hidden='false'/><row r='6' hidden='1'/><row r='7' outlineLevel='1'/></sheetData><autoFilter ref='A1:B4'><filterColumn><filters><filter val='West'/></filters></filterColumn></autoFilter></worksheet>").unwrap(),&mut sheet,&[]).unwrap();
+        assert_eq!(sheet.hidden_axes(Axis::Row), vec![5]);
+    }
+}
+
+#[cfg(test)]
+mod numeric_validation_tests {
+    use super::*;
+    use crate::{Package, decode_xlsx, encode_xlsx, parse_xml};
+    use cellweave_core::Workbook;
+    #[test]
+    fn numeric_validations_roundtrip_standard_xlsx() {
+        let mut b = Workbook::default();
+        let id = b.first_sheet();
+        for (i, min, max) in [(0, 1., 10.), (1, 0.5, 9.25), (2, 45292., 45657.)] {
+            let r = CellRange::new(Address::new(0, i).unwrap(), Address::new(2, i).unwrap());
+            b.add_validation(id, ValidationRule::numeric(r, i as u8, min, max).unwrap())
+                .unwrap();
+        }
+        let data = encode_xlsx(&b).unwrap();
+        let p = Package::read(&data).unwrap();
+        let xml = &p.parts["xl/worksheets/sheet1.xml"];
+        for kind in ["whole", "decimal", "date"] {
+            assert!(xml.contains(&format!("type=\"{kind}\" operator=\"between\"")));
+        }
+        let z = decode_xlsx(&data).unwrap();
+        assert_eq!(
+            z.sheet(id).unwrap().validations().collect::<Vec<_>>(),
+            b.sheet(id).unwrap().validations().collect::<Vec<_>>()
+        );
+        for xml in [
+            "<dataValidation type='whole' operator='lessThan' sqref='A1'><formula1>1</formula1><formula2>2</formula2></dataValidation>",
+            "<dataValidation type='decimal' sqref='A1'><formula1>A2</formula1><formula2>3</formula2></dataValidation>",
+            "<dataValidation type='date' sqref='A1'><formula1>1</formula1><formula2>A2</formula2></dataValidation>",
+            "<dataValidation type='whole' sqref='A1'><formula1>3</formula1><formula2>1</formula2></dataValidation>",
+        ] {
+            let root = parse_xml(&format!(
+                "<worksheet><dataValidations>{xml}</dataValidations></worksheet>"
+            ))
+            .unwrap();
+            assert!(read_options(&root, &mut Sheet::default(), &[]).is_err());
         }
     }
 }

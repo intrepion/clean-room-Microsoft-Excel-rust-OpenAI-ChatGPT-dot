@@ -593,3 +593,42 @@ test('professional functions, dotted autocomplete, error fallback and XLSX round
  await expect(cell(page,0,1)).toHaveText('2');await expect(cell(page,2,1)).toHaveText('8|4|6');
  await cell(page,0,1).click();await expect(formula).toHaveValue('=STDEV.S(A1:A3)');
 });
+
+test('worksheet layout hides, groups, resizes, navigates and saves original logical cells',async({page,context})=>{
+ await ready(page);await edit(page,1,1,'40');await edit(page,0,2,'=SUM(B1:B4)');
+ await ribbon(page,'Format');await page.getByRole('button',{name:'Worksheet layout'}).click();
+ const dialog=page.getByRole('dialog',{name:'Worksheet layout'}),axis=dialog.getByLabel('Axis'),first=dialog.getByLabel('First',{exact:true}),last=dialog.getByLabel('Last',{exact:true});
+ await first.fill('2');await last.fill('2');await dialog.getByLabel('Height (px)').fill('60');await dialog.getByRole('button',{name:'Set row height',exact:true}).click();
+ await expect(cell(page,1,0)).toHaveCSS('height','60px');
+ await first.fill('3');await last.fill('4');await dialog.getByRole('button',{name:'Create group',exact:true}).click();await dialog.getByRole('button',{name:'Collapse Rows 3:4',exact:true}).click();
+ await expect(cell(page,2,0)).toHaveCount(0);await expect(cell(page,3,0)).toHaveCount(0);
+ await axis.selectOption('1');await first.fill('B');await last.fill('B');await dialog.getByRole('button',{name:'Hide',exact:true}).click();await expect(cell(page,1,1)).toHaveCount(0);
+ await dialog.getByRole('button',{name:'Close',exact:true}).click();await expect(cell(page,0,2)).toHaveText('40');
+ await cell(page,0,0).click();await page.keyboard.press('ArrowRight');await expect(page.getByLabel('Cell input or formula')).toHaveValue('=SUM(B1:B4)');await page.keyboard.press('ArrowDown');await page.keyboard.press('ArrowDown');await expect(page.getByLabel('Go to cell')).toHaveValue('C5');
+ await page.getByRole('button',{name:'Save locally'}).click();await expect(page.locator('#runtime')).toHaveText('Offline ready',{timeout:20000});
+ await context.setOffline(true);await page.reload();await ready(page);await expect(cell(page,2,0)).toHaveCount(0);await expect(cell(page,1,1)).toHaveCount(0);
+ await ribbon(page,'Format');await page.getByRole('button',{name:'Worksheet layout'}).click();
+ await dialog.getByRole('button',{name:'Expand Rows 3:4',exact:true}).click();await axis.selectOption('1');await first.fill('B');await last.fill('B');await dialog.getByRole('button',{name:'Show',exact:true}).click();await dialog.getByRole('button',{name:'Close',exact:true}).click();
+ await expect(cell(page,1,1)).toHaveText('40');await expect(cell(page,2,0)).toBeVisible();await expect(cell(page,1,0)).toHaveCSS('height','60px');
+});
+
+test('XLSX preserves explicit worksheet heights and hidden axes without losing values',async({page})=>{
+ await ready(page);await edit(page,0,1,'15');
+ await ribbon(page,'Format');await page.getByRole('button',{name:'Worksheet layout'}).click();
+ const d=page.getByRole('dialog',{name:'Worksheet layout'}),first=d.getByLabel('First',{exact:true}),last=d.getByLabel('Last',{exact:true});
+ await first.fill('2');await last.fill('2');await d.getByLabel('Height (px)').fill('64');await d.getByRole('button',{name:'Set row height',exact:true}).click();
+ await d.getByLabel('Axis').selectOption('1');await first.fill('B');await last.fill('B');await d.getByRole('button',{name:'Hide',exact:true}).click();await d.getByRole('button',{name:'Close',exact:true}).click();
+ await ribbon(page,'File');const [download]=await Promise.all([page.waitForEvent('download'),page.getByRole('button',{name:'Download XLSX',exact:true}).click()]);
+ await page.locator('#xlsx-import').setInputFiles(await download.path());
+ await expect(cell(page,0,1)).toHaveCount(0);await expect(cell(page,1,0)).toHaveCSS('height','64px');
+ await ribbon(page,'Format');await page.getByRole('button',{name:'Worksheet layout'}).click();await d.getByLabel('Axis').selectOption('1');await first.fill('B');await last.fill('B');await d.getByRole('button',{name:'Show',exact:true}).click();await d.getByRole('button',{name:'Close',exact:true}).click();await expect(cell(page,0,1)).toHaveText('15');
+});
+
+test('numeric and date validation prevent invalid entry and persist in XLSX',async({page})=>{
+ await ready(page);await ribbon(page,'Data');await page.getByRole('button',{name:'Numeric / date validation'}).click();
+ const d=page.getByRole('dialog',{name:'Numeric / date validation'});await d.getByLabel('Validation type').selectOption('1');await d.getByLabel('Minimum').fill('0.5');await d.getByLabel('Maximum').fill('2.5');await d.getByRole('button',{name:'Apply validation'}).click();
+ await expect(page.locator('#numeric-hint')).toContainText('Decimal · 0.5 to 2.5');await edit(page,0,0,'3');await expect(page.locator('#result')).toContainText('rejected by validation');await edit(page,0,0,'1.5');await expect(cell(page,0,0)).toHaveText('1.5');
+ await cell(page,0,1).click();await ribbon(page,'Data');await page.getByRole('button',{name:'Numeric / date validation'}).click();await d.getByLabel('Validation type').selectOption('2');await d.getByLabel('Minimum').fill('45292');await d.getByLabel('Maximum').fill('45657');await d.getByRole('button',{name:'Apply validation'}).click();
+ await edit(page,0,1,'45300.5');await expect(page.locator('#result')).toContainText('rejected by validation');await edit(page,0,1,'45300');await expect(cell(page,0,1)).toHaveText('45300');
+ await ribbon(page,'File');const [dl]=await Promise.all([page.waitForEvent('download'),page.getByRole('button',{name:'Download XLSX',exact:true}).click()]);await page.locator('#xlsx-import').setInputFiles(await dl.path());await expect(cell(page,0,0)).toHaveText('1.5');await edit(page,0,0,'4');await expect(page.locator('#result')).toContainText('rejected by validation');
+});

@@ -151,6 +151,7 @@ pub(super) fn paginate(
     let width = (w - left - right) * 96 / 1000 - 2;
     let height = (h - top - bottom) * 96 / 1000 - 2;
     let rows = sheet.row_heights();
+    let hidden_cols: BTreeSet<_> = sheet.hidden_axes(super::Axis::Column).into_iter().collect();
     let row_bands = sections(
         area.first().row(),
         area.last().row(),
@@ -169,7 +170,13 @@ pub(super) fn paginate(
         area.last().col(),
         &settings.column_breaks,
         width,
-        |c| u32::from(sheet.column_width(c)),
+        |c| {
+            if hidden_cols.contains(&c) {
+                0
+            } else {
+                u32::from(sheet.column_width(c))
+            }
+        },
     )?;
     if row_bands.len() * col_bands.len() > MAX_PRINT_PAGES {
         return Err(WorkbookEditError::Limit);
@@ -237,7 +244,11 @@ impl Workbook {
                 CellRange::new(Address::new(0, 0).unwrap(), Address::new(0, 0).unwrap())
             })
         });
-        let hidden_rows = self.hidden_rows(id)?.into_iter().collect();
+        let hidden_rows = self
+            .hidden_rows(id)?
+            .into_iter()
+            .chain(sheet.hidden_axes(super::Axis::Row))
+            .collect();
         paginate(sheet, &settings, area, hidden_rows)
     }
 }

@@ -2180,3 +2180,193 @@ mod multi_abi {
         assert_eq!(cw_styles_only(), 0);
     }
 }
+
+fn layout_axis(axis: u32) -> Option<cellweave_core::Axis> {
+    match axis {
+        0 => Some(cellweave_core::Axis::Row),
+        1 => Some(cellweave_core::Axis::Column),
+        _ => None,
+    }
+}
+
+/// Axis 0 rows/1 columns. Action 0 row height (0 auto), 1 manual hide (0/1),
+/// 2 group (0 remove, 1 expand, 2 collapse).
+#[unsafe(no_mangle)]
+pub extern "C" fn cw_axis_edit(axis: u32, first: u32, last: u32, action: u32, value: u32) -> u32 {
+    let Some(axis) = layout_axis(axis) else {
+        return 0;
+    };
+    STATE.with_borrow_mut(|s| {
+        let result = match action {
+            0 if axis == cellweave_core::Axis::Row => {
+                let Ok(height) = u16::try_from(value) else {
+                    return 0;
+                };
+                s.book
+                    .resize_rows(s.active, first, last, (height != 0).then_some(height))
+            }
+            1 if value <= 1 => s.book.hide_axis(s.active, axis, first, last, value == 1),
+            2 if value <= 2 => s.book.set_axis_group(
+                s.active,
+                axis,
+                first,
+                last,
+                (value != 0).then_some(value == 2),
+            ),
+            _ => return 0,
+        };
+        u32::from(result.is_ok())
+    })
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn cw_axis_hidden(axis: u32) -> *const u8 {
+    let Some(axis) = layout_axis(axis) else {
+        return std::ptr::null();
+    };
+    STATE.with_borrow_mut(|s| {
+        s.output.clear();
+        for i in s
+            .book
+            .sheet(s.active)
+            .expect("active sheet")
+            .hidden_axes(axis)
+        {
+            s.output.extend_from_slice(&i.to_le_bytes());
+        }
+        s.output.as_ptr()
+    })
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn cw_axis_groups(axis: u32) -> *const u8 {
+    let Some(axis) = layout_axis(axis) else {
+        return std::ptr::null();
+    };
+    STATE.with_borrow_mut(|s| {
+        s.output.clear();
+        for group in s
+            .book
+            .sheet(s.active)
+            .expect("active sheet")
+            .axis_groups(axis)
+        {
+            for field in [group.first, group.last, u32::from(group.collapsed)] {
+                s.output.extend_from_slice(&field.to_le_bytes());
+            }
+        }
+        s.output.as_ptr()
+    })
+}
+#[cfg(test)]
+mod axis_layout_abi {
+    use super::*;
+    #[test]
+    fn layout_records_and_undo() {
+        cw_clear();
+        assert_eq!(cw_axis_edit(2, 0, 0, 0, 20), 0);
+        assert_eq!(cw_axis_edit(1, 0, 0, 0, 20), 0);
+        assert_eq!(cw_axis_edit(0, 0, 0, 0, u32::MAX), 0);
+        assert_eq!(cw_axis_edit(0, 0, 0, 1, 2), 0);
+        assert_eq!(cw_axis_edit(0, 0, 0, 2, 3), 0);
+        assert_eq!(cw_axis_edit(0, 0, 0, 3, 0), 0);
+        assert_eq!(cw_axis_edit(0, 1, 1, 0, 60), 1);
+        cw_row_heights();
+        STATE.with_borrow(|s| assert_eq!(s.output, [1, 0, 0, 0, 60, 0, 0, 0]));
+        assert_eq!(cw_axis_edit(0, 1, 1, 0, 0), 1);
+        cw_row_heights();
+        assert_eq!(cw_output_len(), 0);
+        assert_eq!(cw_axis_edit(1, 2, 3, 1, 1), 1);
+        cw_axis_hidden(1);
+        STATE.with_borrow(|s| assert_eq!(s.output, [2, 0, 0, 0, 3, 0, 0, 0]));
+        assert!(cw_axis_hidden(2).is_null());
+        assert_eq!(cw_axis_edit(1, 2, 3, 1, 0), 1);
+        assert_eq!(cw_axis_edit(0, 3, 4, 2, 2), 1);
+        cw_axis_groups(0);
+        STATE.with_borrow(|s| assert_eq!(s.output, [3, 0, 0, 0, 4, 0, 0, 0, 1, 0, 0, 0]));
+        assert!(cw_axis_groups(2).is_null());
+        assert_eq!(cw_axis_edit(0, 3, 4, 2, 1), 1);
+        cw_axis_hidden(0);
+        assert_eq!(cw_output_len(), 0);
+        assert_eq!(cw_axis_edit(0, 3, 4, 2, 0), 1);
+        cw_axis_groups(0);
+        assert_eq!(cw_output_len(), 0);
+        assert_eq!(cw_axis_edit(0, 0, 0, 2, 2), 0);
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn cw_numeric_validation(
+    r1: u32,
+    c1: u32,
+    r2: u32,
+    c2: u32,
+    kind: u32,
+    min: f64,
+    max: f64,
+) -> u32 {
+    let (Some(a), Some(b), Ok(kind)) = (
+        Address::new(r1, c1),
+        Address::new(r2, c2),
+        u8::try_from(kind),
+    ) else {
+        return 0;
+    };
+    let Some(rule) = cellweave_core::ValidationRule::numeric(
+        cellweave_core::CellRange::new(a, b),
+        kind,
+        min,
+        max,
+    ) else {
+        return 0;
+    };
+    STATE.with_borrow_mut(|s| u32::from(s.book.add_validation(s.active, rule).is_ok()))
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn cw_numeric_bounds(row: u32, col: u32) -> *const u8 {
+    let Some(address) = Address::new(row, col) else {
+        return std::ptr::null();
+    };
+    STATE.with_borrow_mut(|s| {
+        s.output.clear();
+        if let Some((kind, min, max)) = s
+            .book
+            .sheet(s.active)
+            .expect("active sheet")
+            .validation(address)
+            .and_then(|r| r.numeric_bounds())
+        {
+            s.output = format!("{kind}\t{min}\t{max}").into_bytes();
+        }
+        s.output.as_ptr()
+    })
+}
+#[cfg(test)]
+mod numeric_validation_abi {
+    use super::*;
+    #[test]
+    fn bounds_and_validation() {
+        cw_clear();
+        assert!(cw_numeric_bounds(u32::MAX, 0).is_null());
+        cw_numeric_bounds(0, 0);
+        assert_eq!(cw_output_len(), 0);
+        for args in [
+            (u32::MAX, 0, 0, 0, 0, 1., 2.),
+            (0, 0, u32::MAX, 0, 0, 1., 2.),
+            (0, 0, 0, 0, u32::MAX, 1., 2.),
+            (0, 0, 0, 0, 0, 2., 1.),
+        ] {
+            assert_eq!(
+                cw_numeric_validation(args.0, args.1, args.2, args.3, args.4, args.5, args.6),
+                0
+            );
+        }
+        assert_eq!(cw_numeric_validation(0, 0, 1, 0, 1, 0.5, 2.5), 1);
+        cw_numeric_bounds(0, 0);
+        STATE.with_borrow(|s| assert_eq!(s.output, b"1\t0.5\t2.5"));
+        cw_validation_choices(0, 0);
+        assert_eq!(cw_output_len(), 0);
+        cw_input(1);
+        STATE.with_borrow_mut(|s| s.input.copy_from_slice(b"3"));
+        assert_eq!(cw_set(0, 0), 0);
+        assert_eq!(cw_validation(0, 0, 1, 0, 0), 1);
+    }
+}

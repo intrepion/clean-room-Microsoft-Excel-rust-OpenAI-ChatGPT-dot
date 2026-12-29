@@ -85,3 +85,25 @@ fn limits_protect_metadata_and_keep_old_values() {
     assert_eq!(sheet.set_row_heights(0, 0, Some(17)), Err(CellError::Value));
     assert!(sheet.hidden_axes(Axis::Row).is_empty());
 }
+
+#[test]
+fn at_least_one_column_must_stay_visible() {
+    let mut s = Sheet::default();
+    assert_eq!(
+        s.set_hidden_axes(Axis::Column, 0, 16383, true),
+        Err(CellError::Value)
+    );
+    s.set_hidden_axes(Axis::Column, 0, 16380, true).unwrap();
+    assert_eq!(
+        s.set_axis_group(Axis::Column, 16381, 16383, Some(true)),
+        Err(CellError::Value)
+    );
+    s.set_axis_group(Axis::Column, 16381, 16383, Some(false))
+        .unwrap();
+    s.set_hidden_axes(Axis::Column, 16381, 16382, true).unwrap();
+    assert_eq!(
+        s.set_hidden_axes(Axis::Column, 16383, 16383, true),
+        Err(CellError::Value)
+    );
+    assert_eq!(s.hidden_axes(Axis::Column).len(), 16383);
+}

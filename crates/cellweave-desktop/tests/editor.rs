@@ -995,3 +995,94 @@ fn native_print_layout_commands_use_shared_state() {
         assert!(e.apply_tool(bad, g).is_err(), "{bad}");
     }
 }
+
+#[test]
+fn native_axis_commands_render_visible_layout_and_skip_hidden_axes() {
+    use cellweave_core::Axis;
+    let g = Grid::new(1000., 720.);
+    let mut e = Editor::default();
+    e.select(cell("A2"), g);
+    e.apply_tool("height 24", g).unwrap();
+    assert_eq!(
+        e.layout(g).rows.iter().find(|s| s.index == 1).unwrap().size,
+        24.
+    );
+    e.apply_tool("auto-height", g).unwrap();
+    e.select(cell("B2"), g);
+    e.extend(cell("C3"), g);
+    for command in ["group-rows", "collapse-rows", "group-cols", "collapse-cols"] {
+        e.apply_tool(command, g).unwrap();
+    }
+    assert!(
+        !e.layout(g)
+            .columns
+            .iter()
+            .any(|s| s.index == 1 || s.index == 2)
+    );
+    assert!(
+        !e.layout(g)
+            .rows
+            .iter()
+            .any(|s| s.index == 1 || s.index == 2)
+    );
+    e.select(cell("A1"), g);
+    e.navigate(0, 1, g);
+    assert_eq!(e.selected, cell("D1"));
+    e.navigate(1, 0, g);
+    assert_eq!(e.selected, cell("D4"));
+    e.select(cell("B2"), g);
+    e.extend(cell("C3"), g);
+    for command in [
+        "group-rows",
+        "group-cols",
+        "ungroup-rows",
+        "ungroup-cols",
+        "hide-rows",
+        "hide-cols",
+    ] {
+        e.apply_tool(command, g).unwrap();
+    }
+    e.select(cell("D4"), g);
+    e.apply_tool("freeze", g).unwrap();
+    assert!(
+        !e.layout(g)
+            .columns
+            .iter()
+            .any(|s| s.index == 1 || s.index == 2)
+    );
+    e.select(cell("B2"), g);
+    e.extend(cell("C3"), g);
+    e.apply_tool("show-rows", g).unwrap();
+    e.apply_tool("show-cols", g).unwrap();
+    assert!(e.sheet().hidden_axes(Axis::Row).is_empty());
+    assert!(e.sheet().hidden_axes(Axis::Column).is_empty());
+    assert!(e.apply_tool("height bad", g).is_err());
+    e.select(cell("XFD1048576"), g);
+    e.apply_tool("hide-rows", g).unwrap();
+    e.apply_tool("hide-cols", g).unwrap();
+    e.select(cell("XFC1048575"), g);
+    e.navigate(1, 0, g);
+    e.navigate(0, 1, g);
+    assert_eq!(e.selected, cell("XFC1048575"));
+}
+
+#[test]
+fn native_numeric_validation_command() {
+    let g = Grid::new(800., 600.);
+    let mut e = Editor::default();
+    for bad in [
+        "validate-number",
+        "validate-number wrong 0 1",
+        "validate-number whole",
+        "validate-number whole 0",
+        "validate-number whole x 1",
+        "validate-number whole 0 2 extra",
+        "validate-number whole 3 1",
+    ] {
+        assert!(e.apply_tool(bad, g).is_err(), "{bad}");
+    }
+    e.apply_tool("validate-number decimal 0.5 2.5", g).unwrap();
+    assert!(e.book.set(e.active, cell("A1").address(), "3").is_err());
+    assert!(e.book.set(e.active, cell("A1").address(), "1.5").is_ok());
+    e.apply_tool("clear-list", g).unwrap();
+}
