@@ -691,6 +691,15 @@ test('extended analytics, decision and working-day formulas recalculate and roun
  await expect(cell(page,0,2)).toHaveText('8');await expect(cell(page,3,2)).toHaveText('10');await cell(page,3,2).click();await expect(formula).toHaveValue('=PERCENTILE.INC(B1:B3,0.5)');
 });
 
+test('service analysis example updates regional metrics and stacked data offline',async({page,context})=>{
+ await ready(page);await ribbon(page,'File');await page.getByRole('button',{name:'Templates',exact:true}).click();await page.getByRole('button',{name:'Use service analysis example'}).click();
+ await expect(cell(page,0,0)).toHaveText('Service performance report');await expect(cell(page,3,1)).toHaveText('7');await expect(cell(page,4,1)).toHaveText('2');await expect(cell(page,5,1)).toHaveText('12');await expect(cell(page,6,1)).toHaveText('11.9');await expect(cell(page,7,1)).toHaveText('7.5');await expect(cell(page,9,1)).toHaveText('4');await expect(cell(page,11,1)).toHaveText('Watch');
+ await expect(page.locator('.chart-card[data-kind="6"]')).toHaveCount(1);await expect(page.locator('.chart-card[data-kind="7"]')).toHaveCount(1);
+ await cell(page,1,1).click();await page.getByLabel('Allowed value').selectOption('South');await expect(cell(page,3,1)).toHaveText('8');
+ await page.getByRole('button',{name:'Tickets',exact:true}).click();await edit(page,2,2,'15');await page.getByRole('button',{name:'Overview',exact:true}).click();await expect(cell(page,3,1)).toHaveText('10');await expect(cell(page,11,1)).toHaveText('Review');
+ await page.getByRole('button',{name:'Save locally'}).click();await expect(page.locator('#runtime')).toHaveText('Offline ready',{timeout:20000});await context.setOffline(true);await page.reload();await expect(cell(page,3,1)).toHaveText('10');await expect(page.locator('.chart-card[data-kind="7"]')).toHaveCount(1);
+});
+
 test('worksheet layout hides, groups, resizes, navigates and saves original logical cells',async({page,context})=>{
  await ready(page);await edit(page,1,1,'40');await edit(page,0,2,'=SUM(B1:B4)');
  await ribbon(page,'Format');await page.getByRole('button',{name:'Worksheet layout'}).click();
@@ -753,7 +762,7 @@ test('table manager header picker sorts records and filters appended rows withou
 });
 
 test('Harborlight planner offline example links cash, validated assumptions and inventory',async({page,context})=>{
- await ready(page);await expect(page.locator('.sub')).toContainText('v0.7');await ribbon(page,'File');await page.getByRole('button',{name:'Operations planner'}).click();
+ await ready(page);await expect(page.locator('.sub')).toContainText('v0.8');await ribbon(page,'File');await page.getByRole('button',{name:'Operations planner'}).click();
  await expect(cell(page,3,1)).toHaveText('$173100.00');await expect(cell(page,7,1)).toHaveText('$7523.00');await expect(cell(page,8,1)).toHaveText('18');
  const payment=await cell(page,6,1).textContent();await page.getByRole('button',{name:'Assumptions',exact:true}).click();await edit(page,2,1,'1');await expect(page.locator('#result')).toContainText('rejected by validation');await edit(page,2,1,'0.08');
  await page.getByRole('button',{name:'Overview',exact:true}).click();await expect(cell(page,6,1)).not.toHaveText(payment);

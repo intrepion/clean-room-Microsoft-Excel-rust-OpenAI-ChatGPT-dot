@@ -63,3 +63,14 @@ barChart grouping=stacked with overlap=100, distinguishing ordinary clustered
 charts. Percentage-stacked charts and unsupported grouping are rejected
 rather than silently rendered as clustered. Imported stacked charts with
 fewer than two series are outside the supported subset.
+
+## Service performance example
+
+File → Templates → Use service analysis example loads a fresh original
+fictional three-worksheet dashboard. Change the region to recalculate the
+average/min/max hours and service assessment; edit ticket hours and see
+stacked charts update. The report includes percentile, quartile, correlation,
+working-day and review-date calculations, synthetic holidays, and closed/open
+and above/below-target stacked columns/bars. It works offline and is covered
+by browser and XLSX round-trip tests. Regenerate with
+`python3 scripts/generate-service-analysis.py`.

@@ -5,7 +5,7 @@ import {createServer} from 'node:http';
 import {readFile} from 'node:fs/promises';
 import {resolve,extname,sep} from 'node:path';
 import assert from 'node:assert/strict';
-const [oldPath,newPath,oldVersion="v0.6",newVersion="v0.7"]=process.argv.slice(2);
+const [oldPath,newPath,oldVersion="v0.7",newVersion="v0.8"]=process.argv.slice(2);
 if(!oldPath||!newPath)throw Error('Usage: node tools/verify-upgrade.mjs OLD_DIST NEW_DIST [OLD_VERSION NEW_VERSION]');
 let root=resolve(oldPath);
 const base=(process.env.CELLWEAVE_BASE||'/').replace(/\/?$/,'/');

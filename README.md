@@ -14,11 +14,11 @@ An original, clean-room spreadsheet application inspired by the general capabili
 - Typed formulas with mixed/absolute references, comparisons, lazy IF, SUMIF/COUNTIF/SUMIFS/COUNTIFS, INDEX/MATCH, LET, exact XLOOKUP, text/date functions, scoped named ranges and autocomplete. [Professional formulas](docs/v05-milestone.md) cover math, statistics, logical/error handling, calendar, financial and vertical/horizontal lookup functions.
 - Dynamic array FILTER, SORT, UNIQUE and SEQUENCE, composable scalar and array formulas, spill ranges, collisions and references such as A1#. Spilled cells are calculated, not writable inputs.
 - Structured tables with editable totals, automatic adjacent row expansion, banded styling and named column/current-row references. Live pivot summaries group on one or two columns with five aggregation options, filters, chart previews and values-only worksheet snapshots.
-- Browser charts (column/bar/line/pie/scatter/area) update automatically from their source table; household budget and sales dashboard examples, plus reusable annual cash flow and project tracker templates.
-- Bounded standard XLSX interchange for supported cells, formulas, worksheets, styles and charts; [exact compatibility limits](docs/xlsx.md). Native desktop uses the same XLSX codec, with range editing, internal clipboard, variable row/column geometry, frozen/filter views, worksheet commands and all six raw-wgpu chart previews. The web UI is still the leading client (system clipboard, UI controls, full font styling and autocomplete).
+- Browser charts (column/bar/line/pie/scatter/area/stacked column/stacked bar) update automatically from their source table; household budget and sales dashboard examples, plus reusable annual cash flow and project tracker templates.
+- Bounded standard XLSX interchange for supported cells, formulas, worksheets, styles and charts; [exact compatibility limits](docs/xlsx.md). Native desktop uses the same XLSX codec, with range editing, internal clipboard, variable row/column geometry, frozen/filter views, worksheet commands and all eight raw-wgpu chart previews. The web UI is still the leading client (system clipboard, UI controls, full font styling and autocomplete).
 - Original UI, no spreadsheet UI framework and no third-party calculation library.
 
-The browser and desktop open legacy v1 and v2 workbooks; v3 preserves sparse presentation metadata; v4 preserves named ranges, tables and pivot definitions; v5 adds sparse worksheet layout, numeric validation and richer conditional formatting. Legacy iOS/Android candidate clients remain single-sheet and reject newer formats rather than silently discard sheets. Macros and collaboration are not implemented. v0.7 is a development milestone; public downloadable releases remain at the previous version until v1.0. See [desktop](crates/cellweave-desktop/README.md), [iOS/iPadOS](ios/README.md) and [Android](android/README.md) build instructions.
+The browser and desktop open legacy v1 and v2 workbooks; v3 preserves sparse presentation metadata; v4 preserves named ranges, tables and pivot definitions; v5 adds sparse worksheet layout, numeric validation and richer conditional formatting. Legacy iOS/Android candidate clients remain single-sheet and reject newer formats rather than silently discard sheets. Macros and collaboration are not implemented. v0.8 is a development milestone; public downloadable releases remain at the previous version until v1.0. See [desktop](crates/cellweave-desktop/README.md), [iOS/iPadOS](ios/README.md) and [Android](android/README.md) build instructions.
 
 [Native release candidate and signing plan](docs/releases.md) · [GitHub Releases](https://github.com/intrepion/clean-room-Microsoft-Excel-rust-OpenAI-ChatGPT-dot/releases)
 
@@ -44,7 +44,7 @@ Open the HTTP URL printed by Astro. For the browser suite, install Chromium via
 
 - Shared dependency-free Rust engine and C-compatible WASM bridge initially.
 - Astro web host, browser-local save and service-worker asset cache.
-- Next: richer formulas, charts and analysis, then editing/accessibility, compatibility and reliability before the v1.0 release.
+- Next: editing/accessibility, compatibility and reliability before the v1.0 release.
 - Native desktop (winit and raw wgpu), iOS (Swift native controls), Android (Kotlin native controls) use the shared engine. Optional Axum/ConnectRPC/SQLite sync remains a later milestone.
 - [Architecture decision](docs/adr/0001-shared-engine.md), [glossary](docs/glossary.md), [benchmarks](docs/benchmarks.md), [testing](docs/testing.md).
 
@@ -85,7 +85,7 @@ validation, explicit conditional scales and bars, grouped/hidden axes, and
 reproducible formula results are all exercised. The workbook is offline-cached
 and supports standard XLSX export. It is generated with
 `python3 scripts/generate-professional-example.py`; all figures are fictional.
-See [v0.7](docs/v07-milestone.md), [v0.6](docs/v06-milestone.md) and [v0.5](docs/v05-milestone.md) milestone notes for compatibility limits.
+See [v0.8](docs/v08-milestone.md), [v0.7](docs/v07-milestone.md), [v0.6](docs/v06-milestone.md) and [v0.5](docs/v05-milestone.md) milestone notes for compatibility limits.
 
 ### Northstar field supply (business analytics example)
 
