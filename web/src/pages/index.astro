@@ -7,20 +7,31 @@ const base = import.meta.env.BASE_URL;
 <body data-base={base}>
 <header class="top"><div class="mark" aria-hidden="true">▦</div><div><strong>Cellweave</strong><span class="sub">Workbook workspace</span></div><span id="runtime" role="status">Loading calculation engine…</span></header>
 <main>
-<section class="toolbar" aria-label="Workbook tools">
+<div class="ribbon-header">
+  <div id="ribbon-tabs" class="ribbon-tabs" role="tablist" aria-label="Worksheet ribbon">
+    <button id="ribbon-file-tab" role="tab" aria-selected="true" aria-controls="ribbon-file" type="button">File</button>
+    <button id="ribbon-edit-tab" role="tab" aria-selected="false" aria-controls="ribbon-edit" tabindex="-1" type="button">Edit</button>
+    <button id="ribbon-format-tab" role="tab" aria-selected="false" aria-controls="ribbon-format" tabindex="-1" type="button">Format</button>
+    <button id="ribbon-data-tab" role="tab" aria-selected="false" aria-controls="ribbon-data" tabindex="-1" type="button">Data</button>
+  </div>
+  <div class="ribbon-quick" aria-label="Quick actions">
+    <button id="save" type="button" disabled>Save locally</button><button id="undo" disabled>Undo</button><button id="redo" disabled>Redo</button>
+    <a href="#chart-workspace" class="ribbon-link">Charts</a>
+  </div>
+</div>
+<section id="ribbon-file" class="toolbar ribbon-panel" role="tabpanel" aria-labelledby="ribbon-file-tab">
   <button id="new" type="button" disabled>New</button><button id="sample" type="button" disabled>Example</button><button id="budget-example" type="button" disabled>Household budget</button><button id="sales-example" type="button" disabled>Sales dashboard</button>
-  <button id="save" type="button" disabled>Save locally</button><button id="export" type="button" disabled>Download workbook</button>
+  <button id="export" type="button" disabled>Download workbook</button>
   <label class="file" for="import">Open workbook<input type="file" id="import" accept=".json,application/json" disabled></label>
   <label class="file" for="csv-import">Import CSV<input type="file" id="csv-import" accept=".csv,text/csv" disabled></label>
   <button id="csv-export" type="button" disabled>Export CSV values</button><label class="file" for="xlsx-import">Open XLSX<input type="file" id="xlsx-import" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" disabled></label><button id="xlsx-export" disabled>Download XLSX</button>
 </section>
-<section class="formula-row" aria-label="Formula bar">
-  <label>Go to cell <input id="address" value="A1" maxlength="10" disabled></label><button id="go" disabled>Go</button>
-  <label class="formula">fx <input id="formula" aria-label="Cell input or formula" placeholder="Type a value or =SUM(A1:A4)" maxlength="16384" disabled></label>
-  <button id="apply" class="primary" disabled>Apply</button><label id="validation-picker" hidden>Allowed value <select id="validation-choice" disabled></select></label>
-  <div id="formula-suggestions" role="listbox" aria-label="Formula suggestions" hidden></div>
+
+<section id="ribbon-edit" class="toolbar ribbon-panel" role="tabpanel" aria-labelledby="ribbon-edit-tab" hidden>
+  <button id="copy-range" title="Copy selection within Cellweave" disabled>Copy range</button><button id="cut-range" title="Move selection on paste" disabled>Cut range</button><button id="paste-range" title="Paste the last copied or cut Cellweave range" disabled>Paste copied range</button><button id="clear-range" disabled>Clear contents</button>
+  <button id="fill-down" disabled>Fill down</button><button id="fill-right" disabled>Fill right</button><button id="insert-row" disabled>Insert row</button><button id="delete-row" disabled>Delete row</button><button id="insert-col" disabled>Insert column</button><button id="delete-col" disabled>Delete column</button>
 </section>
-<section class="format-tools" aria-label="Formatting tools">
+<section id="ribbon-format" class="format-tools ribbon-panel" role="tabpanel" aria-labelledby="ribbon-format-tab" hidden>
   <button id="format-bold" aria-pressed="false" aria-label="Bold" title="Bold" disabled><strong>B</strong></button>
   <button id="format-italic" aria-pressed="false" aria-label="Italic" title="Italic" disabled><em>I</em></button>
   <button id="format-underline" aria-pressed="false" aria-label="Underline" title="Underline" disabled><u>U</u></button>
@@ -38,7 +49,7 @@ const base = import.meta.env.BASE_URL;
   <button id="condition-add" disabled>Add rule</button><button id="condition-clear" title="Remove every rule intersecting the selection" disabled>Clear rules</button>
   <label>Column width <input id="column-width" type="number" min="40" max="800" value="128" disabled></label><button id="resize-column" disabled>Resize</button>
 </section>
-<section class="format-tools data-tools" aria-label="Data tools">
+<section id="ribbon-data" class="format-tools data-tools ribbon-panel" role="tabpanel" aria-labelledby="ribbon-data-tab" hidden>
   <label>Key column <input id="data-key" maxlength="3" value="A" disabled></label>
   <label><input id="data-header" type="checkbox" checked disabled> Header row</label>
   <button id="sort-asc" disabled>Sort ↑</button><button id="sort-desc" disabled>Sort ↓</button>
@@ -48,16 +59,23 @@ const base = import.meta.env.BASE_URL;
   <label>Replace <input id="data-replace" maxlength="16384" disabled></label><label><input type="checkbox" id="find-case" disabled> Match case</label><button id="replace-all" disabled>Replace all</button>
   <label>Validation list <input id="validation-list" maxlength="4096" placeholder="Yes, No, Maybe" disabled></label><button id="validation-add" disabled>Add dropdown</button><button id="validation-clear" disabled>Clear validation</button>
 </section>
+<section class="formula-row" aria-label="Formula bar">
+  <label>Go to cell <input id="address" value="A1" maxlength="24" title="Cell or range, for example A1:B5" disabled></label><button id="go" disabled>Go</button>
+  <label class="formula">fx <input id="formula" aria-label="Cell input or formula" placeholder="Type a value or =SUM(A1:A4)" maxlength="16384" disabled></label>
+  <button id="apply" class="primary" disabled>Apply</button><label id="validation-picker" hidden>Allowed value <select id="validation-choice" disabled></select></label>
+  <div id="formula-suggestions" role="listbox" aria-label="Formula suggestions" hidden></div>
+</section>
+<div class="bottom"><span id="selection">A1</span><span id="result" aria-live="polite" role="status"></span></div>
 <div class="workspace"><div class="sheet-scroll" tabindex="0" aria-label="Worksheet viewport"><div class="sheet-track"><table id="grid" role="grid" aria-label="Sheet 1" aria-rowcount="1048576" aria-colcount="16384" aria-multiselectable="true"><thead></thead><tbody></tbody></table></div></div></div>
 <section class="sheet-tools" aria-label="Worksheet tools">
   <div id="sheet-tabs" class="sheet-tabs" aria-label="Worksheets"></div>
   <label>Worksheet name <input id="sheet-name" maxlength="128" placeholder="New worksheet name" disabled></label>
   <button id="sheet-add" disabled>Add sheet</button><button id="sheet-rename" disabled>Rename sheet</button>
   <button id="sheet-delete" disabled>Delete sheet</button><button id="sheet-left" disabled>Move left</button><button id="sheet-right" disabled>Move right</button>
-  <button id="undo" disabled>Undo</button><button id="redo" disabled>Redo</button><button id="fill-down" disabled>Fill down</button><button id="fill-right" disabled>Fill right</button><button id="insert-row" disabled>Insert row</button><button id="delete-row" disabled>Delete row</button><button id="insert-col" disabled>Insert column</button><button id="delete-col" disabled>Delete column</button>
+
 </section>
-<div class="bottom"><span id="selection">A1</span><span id="result" aria-live="polite" role="status"></span></div>
-<section class="chart-workspace" aria-label="Charts">
+
+<section id="chart-workspace" class="chart-workspace" aria-label="Charts">
   <div class="chart-heading"><div><h2>Charts</h2><p>Select a table with a header row, first category or X column and numeric series.</p></div><span id="chart-count"></span></div>
   <div class="format-tools chart-tools">
     <label>Chart <select id="chart-selected" disabled><option value="-1">New chart</option></select></label>
@@ -68,7 +86,7 @@ const base = import.meta.env.BASE_URL;
   </div>
   <div id="charts" class="chart-gallery"></div>
 </section>
-<details><summary>Formula reference</summary><p>Start a formula with =. Arithmetic (+, −, ×, ÷), comparisons, text concatenation (&amp;), cell references, SUM, AVERAGE, MIN, MAX, COUNT, IF, SUMIF, COUNTIF, XLOOKUP, LEN, UPPER, LOWER, TRIM, LEFT, RIGHT, MID, CONCAT, DATE, YEAR, MONTH, DAY and DAYS are supported. XLOOKUP uses exact matching; SUMIF and COUNTIF support text/number comparisons. Examples: <code>=SUM(B2:B5)</code>, <code>=Sheet2!A1</code>, <code>=SUM('Sales data'!A1:A10)</code>. Double apostrophes inside quoted names. Worksheet names are matched without ASCII letter case. CSV is per worksheet; workbook files preserve all worksheets. A workbook download preserves formulas; CSV export contains calculated values.</p><p>Use the arrow keys to move, Shift+arrows or drag to select a range, Ctrl/Command+C/X/V to copy, cut or paste, Enter to edit, Escape to cancel, and Delete to clear. Use dollar signs to anchor a formula reference, for example $A$1. Scroll through all 1,048,576 rows and 16,384 columns (A–XFD), or go directly to any cell by typing its address. Workbooks stay in this browser unless downloaded.</p></details>
+<details><summary>Formula reference</summary><p>Start a formula with =. Arithmetic (+, −, ×, ÷), comparisons, text concatenation (&amp;), cell references, SUM, AVERAGE, MIN, MAX, COUNT, IF, SUMIF, COUNTIF, XLOOKUP, LEN, UPPER, LOWER, TRIM, LEFT, RIGHT, MID, CONCAT, DATE, YEAR, MONTH, DAY and DAYS are supported. XLOOKUP uses exact matching; SUMIF and COUNTIF support text/number comparisons. Examples: <code>=SUM(B2:B5)</code>, <code>=Sheet2!A1</code>, <code>=SUM('Sales data'!A1:A10)</code>. Double apostrophes inside quoted names. Worksheet names are matched without ASCII letter case. CSV is per worksheet; workbook files preserve all worksheets. A workbook download preserves formulas; CSV export contains calculated values.</p><p>Use the arrow keys to move, Shift+arrows or drag to select a range, Ctrl/Command+C/X/V to copy, cut or paste, Enter to edit, Escape to cancel, and Delete to clear. Use dollar signs to anchor a formula reference, for example $A$1. Scroll through all 1,048,576 rows and 16,384 columns (A–XFD), or go directly to a cell by typing its address. Type a range such as A1:B5 to select it without dragging, then use the Edit ribbon for in-app copy, cut, paste, fill or axis operations. Workbooks stay in this browser unless downloaded.</p></details>
 </main>
 <footer>Original clean-room spreadsheet project · Multiple worksheets · <a href="https://github.com/intrepion/clean-room-Microsoft-Excel-rust-OpenAI-ChatGPT-dot">Source</a></footer>
 <script>
@@ -406,7 +424,18 @@ function render(force=true){
 function scheduleRender(){if(!scrollFrame)scrollFrame=requestAnimationFrame(()=>{scrollFrame=0;render(false);});}
 function renderValues(){if(engine.cw_filter_active()){render();return;}for(const td of grid.querySelectorAll<HTMLTableCellElement>('td[data-r]')){const r=Number(td.dataset.r),c=Number(td.dataset.c);cellContents(td,r,c);}renderCharts();}
 function apply(){try{set(row,col,formula.value);renderValues();select(row,col,true);report('Updated '+label(row,col));}catch(e){report(String(e));}}
-function goto(){try{select(...parseAddress(address.value),true);}catch(e){report(String(e));}}
+function goto(){
+  try{
+    const parts=address.value.trim().split(':');
+    if(parts.length===1){select(...parseAddress(parts[0].trim()),true);return;}
+    if(parts.length!==2)throw Error('Enter a cell or range such as A1:B5.');
+    const [r1,c1]=parseAddress(parts[0].trim()),[r2,c2]=parseAddress(parts[1].trim());
+    const range={top:Math.min(r1,r2),left:Math.min(c1,c2),bottom:Math.max(r1,r2),right:Math.max(c1,c2)};
+    checkRange(range);
+    if(hiddenRows.has(range.top)||hiddenRows.has(range.bottom))throw Error('Range endpoint is hidden by the filter.');
+    select(range.top,range.left);select(range.bottom,range.right,true,true);report('Selected '+rangeText(range)+'.');
+  }catch(e){report(String(e));}
+}
 function save(){try{const data=workbook();if(JSON.parse(data).version===3){localStorage.setItem(styledStorage,data);}else{localStorage.setItem(storage,data);localStorage.removeItem(styledStorage);}dirty=false;report('Workbook saved locally.');}catch(e){report('Could not save locally: '+String(e));}}
 function download(name:string,content:string|Uint8Array,type:string){const url=URL.createObjectURL(new Blob([typeof content==='string'?content:new Uint8Array(content)],{type}));const a=document.createElement('a');a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}
 function replaceAllowed(){return !dirty||confirm('Replace the current unsaved workbook?');}
@@ -446,6 +475,22 @@ function updateDataSelection(){
 function dataResult(message:string){dirty=true;render();select(row,col,true);updateHistory();report(message);}
 function keyColumn(){return parseAddress(byId<HTMLInputElement>('data-key').value.trim()+'1')[1];}
 function wire(){
+  const ribbonTabs=Array.from(byId('ribbon-tabs').querySelectorAll<HTMLButtonElement>('[role="tab"]'));
+  const activateRibbon=(index:number,focus=false)=>{
+    ribbonTabs.forEach((tab,i)=>{
+      const active=i===index;tab.setAttribute('aria-selected',String(active));tab.tabIndex=active?0:-1;
+      const panel=byId(tab.getAttribute('aria-controls')!);panel.hidden=!active;
+      if(active)panel.scrollLeft=0;
+    });
+    if(focus)ribbonTabs[index].focus();
+  };
+  ribbonTabs.forEach((tab,index)=>{
+    tab.addEventListener('click',()=>activateRibbon(index));
+    tab.addEventListener('keydown',event=>{
+      const next=event.key==='ArrowRight'?(index+1)%ribbonTabs.length:event.key==='ArrowLeft'?(index+ribbonTabs.length-1)%ribbonTabs.length:event.key==='Home'?0:event.key==='End'?ribbonTabs.length-1:-1;
+      if(next>=0){event.preventDefault();activateRibbon(next,true);}
+    });
+  });
   byId('chart-selected').addEventListener('change',()=>setChartEditor(Number(byId<HTMLSelectElement>('chart-selected').value)));
   byId('chart-use-selection').addEventListener('click',()=>{byId<HTMLInputElement>('chart-range').value=rangeText(selectedRange());});
   byId('chart-add').addEventListener('click',()=>chartSave(false));byId('chart-update').addEventListener('click',()=>chartSave(true));
@@ -522,6 +567,9 @@ function wire(){
   byId('sheet-delete').addEventListener('click',()=>{if(confirm('Delete this worksheet? Undo can restore it.'))sheetChange(engine.cw_sheet_delete,'Deleted worksheet.');});
   for(const [id,offset] of [['sheet-left',-1],['sheet-right',1]] as const)byId(id).addEventListener('click',()=>sheetChange(()=>engine.cw_sheet_move(sheetNames().findIndex(s=>s.id===engine.cw_sheet_active())+offset),'Moved worksheet.'));
   for(const [id,axis,insert] of [['insert-row',0,1],['delete-row',0,0],['insert-col',1,1],['delete-col',1,0]] as const)byId(id).addEventListener('click',()=>{try{const index=axis===0?selectedRange().top:selectedRange().left;if(!engine.cw_edit_axis(axis,index,insert))throw Error('Worksheet edit exceeds a workbook limit.');copied=null;dirty=true;render();select(row,col,true);updateHistory();report((insert?'Inserted ':'Deleted ')+(axis===0?'row '+(index+1):'column '+column(index)));}catch(err){report(String(err));}});
+  for(const cut of [false,true])byId(cut?'cut-range':'copy-range').addEventListener('click',()=>{try{capture(cut);report(cut?'Cut range; paste to move.':'Copied range within Cellweave.');}catch(err){report(String(err));}});
+  byId('paste-range').addEventListener('click',()=>{try{if(!copied)throw Error('Copy or cut a range first.');paste(copied.text,copied.token);}catch(err){report(String(err));}});
+  byId('clear-range').addEventListener('click',()=>{try{clearRange();report('Cleared contents.');}catch(err){report(String(err));}});
   byId('fill-down').addEventListener('click',()=>fillButton('row'));byId('fill-right').addEventListener('click',()=>fillButton('col'));
   byId('undo').addEventListener('click',()=>history(false));byId('redo').addEventListener('click',()=>history(true));
   const xlsxInput=byId<HTMLInputElement>('xlsx-import');
@@ -586,5 +634,37 @@ void start();
 <style is:global>
 *{box-sizing:border-box}body{margin:0;font-family:system-ui,sans-serif;color:#213a37;background:#f0f5f2}
 .top{display:flex;align-items:center;gap:12px;padding:14px 24px;background:#133b35;color:#fff}.mark{font-size:32px;color:#a8d8bf}.top strong{font-size:20px;letter-spacing:.03em}.sub{display:block;font-size:12px;color:#b5d8d0}#runtime{margin-left:auto;font-size:13px;color:#d4eae2}.toolbar,.formula-row{display:flex;gap:8px;flex-wrap:wrap;align-items:end;padding:12px 16px;background:white;border-bottom:1px solid #c6dbd1}.formula-row{align-items:center}.formula-row label{display:flex;gap:8px;align-items:center;font-size:13px}.formula-row input{padding:8px;border:1px solid #b6ccc2;border-radius:5px;min-width:0}.formula-row #address{width:92px}.formula{flex:1;min-width:220px}.formula input{flex:1;width:100%}button,.file{font:inherit;font-size:13px;color:#21433a;border:1px solid #b6ccc2;background:#fff;border-radius:5px;padding:8px 12px;cursor:pointer;min-height:36px}button:disabled{opacity:.45}.primary{background:#236751;color:white;font-weight:650}.file{position:relative;overflow:hidden}.file input{position:absolute;width:100%;height:100%;inset:0;opacity:0;cursor:pointer}.file:focus-within,button:focus-visible,input:focus-visible,td:focus-visible{outline:3px solid #277dbe;outline-offset:-2px}.workspace{padding:12px 16px}.sheet-scroll{overflow:auto;height:62vh;border:1px solid #a9bbb3;background:white;min-height:240px;position:relative;overscroll-behavior:contain;overflow-anchor:none;scrollbar-color:#829b91 #e7eeea;scrollbar-width:auto}.sheet-scroll::-webkit-scrollbar{width:14px;height:14px}.sheet-scroll::-webkit-scrollbar-track,.sheet-scroll::-webkit-scrollbar-corner{background:#e7eeea}.sheet-scroll::-webkit-scrollbar-thumb{background:#829b91;border:3px solid #e7eeea;border-radius:8px}.sheet-track{position:relative;overflow:hidden}table#grid{position:absolute;border-collapse:separate;border-spacing:0;table-layout:fixed;background:white;margin:0}#grid th,#grid td{border-bottom:1px solid #b4c2bb;border-right:1px solid #b4c2bb;height:28px;padding:3px 8px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;width:128px;min-width:128px;max-width:128px;text-align:left;font-size:14px;line-height:20px;font-weight:400;color:#213a37}#grid thead th{background:#e1ebe6;text-align:center;font-weight:600;color:#36574b}#grid tr th:first-child{width:66px;min-width:66px;max-width:66px;background:#e1ebe6;text-align:right;font-weight:600;color:#36574b}#grid td[aria-selected=true]{background:#e7f4e9;position:relative}#grid td[data-active]{outline:2px solid #236751;outline-offset:-2px}#grid td[data-fill-handle]::after{content:'';position:absolute;width:8px;height:8px;right:0;bottom:0;background:#236751;cursor:crosshair}#grid td[aria-selected=true]:focus-visible{outline:3px solid #236751;outline-offset:-3px}#grid td{cursor:cell}.sheet-tools{display:flex;flex-wrap:wrap;gap:6px;padding:8px 16px;align-items:center}.sheet-tabs{display:flex;gap:4px;max-width:100%;overflow:auto}.sheet-tabs button[aria-pressed=true]{border-bottom:3px solid #236751;font-weight:650}.sheet-tools label{display:flex;gap:6px;align-items:center;font-size:13px}.sheet-tools input{width:150px;max-width:100%;padding:8px;border:1px solid #b6ccc2;border-radius:5px}.bottom{display:flex;align-items:center;gap:15px;padding:3px 16px 10px;font-size:13px;flex-wrap:wrap}.tab{padding:8px 20px;background:white;border-bottom:3px solid #236751;font-weight:650}#result{margin-left:auto}.format-tools{display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:8px 16px;border-bottom:1px solid #c6dbd1;background:#f9fcfa}.format-tools label{display:flex;align-items:center;gap:4px;font-size:12px}.format-tools input,.format-tools select{min-height:32px;border:1px solid #b6ccc2;border-radius:4px;max-width:140px;background:white;color:inherit}.format-tools input[type=number]{width:64px;padding:4px}.format-tools input[type=color]{width:32px;padding:2px}.format-tools button[aria-pressed=true]{background:#d7ecd9;border-color:#236751}#grid th[data-column]{position:relative}#grid th[data-column]::after{content:'';position:absolute;right:0;top:0;bottom:0;width:8px;cursor:col-resize}#grid td[aria-selected=true]{box-shadow:inset 0 0 0 1px #77a58e}#grid td .cell-value{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#grid td[data-wrap] .cell-value{white-space:pre-wrap;overflow-wrap:anywhere}#grid [data-frozen-row]{border-bottom-color:#54947c}#grid [data-frozen-col]{border-right-color:#54947c}#validation-picker[hidden]{display:none}.chart-workspace{margin:8px 16px 20px;padding:16px;background:#fff;border:1px solid #c6dbd1;border-radius:8px}.chart-heading{display:flex;justify-content:space-between;align-items:center;gap:10px}.chart-heading h2{font-size:18px;margin:0}.chart-heading p{font-size:13px;color:#52675d;margin:4px 0 10px}.chart-tools{padding:8px 0 12px}.chart-tools input{padding:6px 8px;width:144px}.chart-gallery{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,440px),1fr));gap:14px;padding-top:12px}.chart-card{min-width:0;padding:14px;border:1px solid #d9e4de;border-radius:6px;background:#fcfdfc}.chart-card header{display:grid;grid-template-columns:1fr auto;gap:4px 12px;align-items:start}.chart-card h3{font-size:17px;margin:0;overflow-wrap:anywhere;grid-column:1}.chart-card header span{font-size:12px;color:#52675d;grid-column:1}.chart-card header button{grid-column:2;grid-row:1/3}.chart-card svg{display:block;width:100%;height:auto;min-height:160px}.chart-legend{list-style:none;display:flex;gap:8px 14px;flex-wrap:wrap;margin:0;padding:0;font-size:12px}.chart-legend li{display:flex;align-items:center;gap:5px;overflow-wrap:anywhere}.chart-legend li span{display:inline-block;width:10px;height:10px;border-radius:2px;flex:none}.chart-data-table{width:100%;border-collapse:collapse;margin-top:8px;font-size:12px}.chart-data-table th,.chart-data-table td{border:1px solid #c6dbd1;padding:4px 8px;overflow-wrap:anywhere}.chart-card details{overflow:auto;max-height:300px;padding:10px 0}.chart-empty,.chart-note{font-size:13px;color:#52675d}.chart-workspace #chart-count{font-size:12px;color:#52675d}.data-tools input:not([type=checkbox]){width:110px}#formula-suggestions{flex-basis:100%;display:flex;gap:4px;flex-wrap:wrap;padding:4px;background:#f0f5f2;border-radius:5px}#formula-suggestions[hidden]{display:none}#formula-suggestions [aria-selected=true]{background:#d7ecd9;border-color:#236751}details,footer{padding:12px 20px;font-size:13px}footer{color:#557168}a{color:#165c49}@media(max-width:640px){.top{padding:12px}.toolbar,.formula-row{padding:8px}.formula{flex-basis:100%}.workspace{padding:8px}.sheet-scroll{height:58vh}}
+
+/* A single ribbon panel keeps the spreadsheet above the fold. Keep the
+   current cell/selection in the engine when switching tools. */
+.ribbon-header{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 16px 0;background:#f0f5f2;border-bottom:1px solid #c6dbd1}
+.ribbon-tabs,.ribbon-quick{display:flex;align-items:center;gap:5px;min-width:0;flex-wrap:wrap}
+.ribbon-tabs [role=tab]{border:1px solid transparent;border-bottom:3px solid transparent;border-radius:5px 5px 0 0;background:transparent;padding:6px 14px;font-weight:600;min-height:36px}
+.ribbon-tabs [aria-selected=true]{background:#fff;color:#165c49;border-color:#c6dbd1;border-bottom-color:#236751}
+.ribbon-quick{gap:6px;padding-bottom:5px}
+.ribbon-quick button,.ribbon-link{min-height:30px;padding:5px 9px;font-size:12px}
+.ribbon-link{display:inline-flex;align-items:center;text-decoration:none;border:1px solid #b6ccc2;border-radius:5px;background:#fff;color:#21433a}
+.ribbon-panel{min-height:54px;max-width:100%;min-width:0;align-content:center;padding:8px 16px}
+.ribbon-panel[hidden]{display:none}
+.bottom{min-height:26px;padding:4px 16px 0;border-bottom:1px solid #c6dbd1;background:#f7faf8;font-size:12px;overflow-wrap:anywhere}
+@media(max-width:820px){
+  .ribbon-panel{flex-wrap:nowrap;overflow-x:auto;overflow-y:hidden;scrollbar-width:thin;white-space:nowrap;justify-content:flex-start;min-height:54px;padding:7px 8px}
+  .ribbon-panel>*{flex-shrink:0}
+  .ribbon-header{padding:5px 8px 0;flex-wrap:wrap;gap:4px}
+  .ribbon-tabs [role=tab]{padding:5px 10px}
+  .ribbon-quick{gap:4px}
+}
+@media(max-width:640px){
+  .ribbon-header{justify-content:space-between}
+  .ribbon-tabs [role=tab]{padding:4px 9px}
+  .ribbon-quick button,.ribbon-link{padding:4px 6px;min-height:30px}
+  .formula-row{display:grid;grid-template-columns:auto max-content minmax(0,1fr) max-content;gap:6px;align-items:center}
+  .formula-row>label:first-child{grid-column:1/3}
+  .formula-row #go{grid-column:3;justify-self:start}
+  .formula-row .formula{grid-column:1/4;min-width:0}
+  .formula-row #apply{grid-column:4;grid-row:2}
+  .formula-row #validation-picker,#formula-suggestions{grid-column:1/-1}
+  .formula-row .formula input{width:100%;min-width:0}
+}
 </style>
 </body></html>
