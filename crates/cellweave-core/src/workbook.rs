@@ -405,6 +405,53 @@ impl Workbook {
         self.set_many(to, &edits)
     }
 
+    /// Insert or delete a row or column, shifting occupied cells and rewriting
+    /// references on every worksheet. The structural action is undoable.
+    pub fn edit_axis(
+        &mut self,
+        id: SheetId,
+        axis: super::Axis,
+        index: u32,
+        insert: bool,
+    ) -> Result<(), WorkbookEditError> {
+        let target = self
+            .data
+            .sheets
+            .iter()
+            .find(|s| s.id == id)
+            .ok_or(WorkbookEditError::MissingSheet)?;
+        if index >= axis.limit() {
+            return Err(WorkbookEditError::Limit);
+        }
+        let edit = super::references::AxisEdit {
+            axis,
+            index,
+            insert,
+        };
+        let mut after = self.data.clone();
+        for named in &mut after.sheets {
+            let previous = self.data.sheet(named.id).expect("existing sheet");
+            let mut next = Sheet::default();
+            for (address, input) in previous.cells() {
+                let destination = if named.id == id {
+                    match edit.move_address(address) {
+                        Some(a) => a,
+                        None if !insert => continue,
+                        None => return Err(WorkbookEditError::Limit),
+                    }
+                } else {
+                    address
+                };
+                let rewritten =
+                    super::references::rewrite_axis(input, &named.name, &target.name, &edit);
+                next.set(destination, &rewritten)
+                    .map_err(|_| WorkbookEditError::Limit)?;
+            }
+            named.sheet = next;
+        }
+        self.structure(after)
+    }
+
     fn structure(&mut self, after: BookData) -> Result<(), WorkbookEditError> {
         if after.bytes() > MAX_BOOK_INPUT
             || after.count() > MAX_BOOK_CELLS

@@ -523,3 +523,40 @@ mod translation_abi {
         assert_eq!(cw_output_len(), 0);
     }
 }
+
+#[unsafe(no_mangle)]
+pub extern "C" fn cw_edit_axis(axis: u32, index: u32, insert: u32) -> u32 {
+    let axis = match axis {
+        0 => cellweave_core::Axis::Row,
+        1 => cellweave_core::Axis::Column,
+        _ => return 0,
+    };
+    if insert > 1 {
+        return 0;
+    }
+    STATE.with_borrow_mut(|s| {
+        u32::from(s.book.edit_axis(s.active, axis, index, insert == 1).is_ok())
+    })
+}
+#[cfg(test)]
+mod axis_abi {
+    use super::*;
+    #[test]
+    fn structural_edit_handles_bounds() {
+        cw_clear();
+        cw_input(1);
+        STATE.with_borrow_mut(|s| s.input[0] = b'9');
+        assert_eq!(cw_set(0, 0), 1);
+        assert_eq!(cw_edit_axis(1, 0, 1), 1);
+        assert_eq!(cw_edit_axis(0, 0, 1), 1);
+        cw_get(1, 1, 1);
+        STATE.with_borrow(|s| assert_eq!(s.output, b"9"));
+        assert_eq!(cw_edit_axis(0, 1, 0), 1);
+        cw_get(1, 1, 1);
+        STATE.with_borrow(|s| assert!(s.output.is_empty()));
+        assert_eq!(cw_undo(), 1);
+        assert_eq!(cw_edit_axis(2, 0, 1), 0);
+        assert_eq!(cw_edit_axis(1, 0, 2), 0);
+        assert_eq!(cw_edit_axis(0, u32::MAX, 0), 0);
+    }
+}
