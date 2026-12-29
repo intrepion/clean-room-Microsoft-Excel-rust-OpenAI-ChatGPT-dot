@@ -58,3 +58,37 @@ WASM engine 972,116 bytes before transport compression; the increased
 feature set includes standard ZIP/XML workbook interchange. No new public
 release archive is created for this development milestone. Native window
 performance is not inferred from these calculation-only measurements.
+
+## v0.4 analytics and same-host regression comparison
+
+```sh
+cargo build --locked --release -p cellweave-workbook --example analytics_bench
+for i in 1 2 3; do target/release/examples/analytics_bench; done
+```
+
+The deterministic Northstar fixture loads 2,400 synthetic transactions, computes
+West's twelve monthly amounts, aggregates the region/product pivot, then switches
+to East and recalculates the summary and filtered spill. Asserted totals:
+553,062 overall; 138,970 West; 132,678 East, with 598 East detail rows. The
+fixture is included only in this example and the lazy-loaded web sample, not the
+shared engine or WASM binary.
+
+Dec 28, 2026, Omarchy ARM64, pinned release toolchain, serial three-sample
+measurements (no instrumentation):
+
+| Workload | v0.3 main `d38382f` | v0.4 development |
+| --- | ---: | ---: |
+| 10,000 simple evaluations | 3.33–3.47 ms | 3.83–3.86 ms |
+| Incremental 64 edits | 5.75–5.84 ms | 5.72–5.83 ms |
+| Cold independent roots | 87.79–88.22 ms | 92.46–92.88 ms |
+| Analytics decode | — | 7.99–8.10 ms |
+| First monthly dashboard | — | 24.07–24.69 ms |
+| Live pivot | — | 6.97–7.08 ms |
+| Region change + summary and detail | — | 8.16–8.40 ms |
+
+The existing regression digest and 64 vs 131,072 recalculations remain identical.
+Simple uncached evaluations are roughly 15% slower than v0.3, while this
+warm incremental workload is unchanged. Track the parser/array bookkeeping
+cost in later milestones. Native host timings are not browser frame benchmarks.
+The measured uncompressed WASM engine is 1,377,381 bytes; the separately
+loaded synthetic example is 477,142 bytes. No dependencies were added.

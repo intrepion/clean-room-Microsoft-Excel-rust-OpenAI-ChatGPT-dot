@@ -50,12 +50,12 @@ pub(super) fn formula_may_spill(formula: &str) -> bool {
     formula
         .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
         .any(|w| {
-            ["FILTER", "SORT", "UNIQUE", "SEQUENCE", "ANCHORARRAY"]
+            ["FILTER", "SORT", "UNIQUE", "SEQUENCE", "ANCHORARRAY", "LET"]
                 .iter()
                 .any(|f| w.eq_ignore_ascii_case(f))
                 || ["_xlfn", "_xlws"].iter().any(|p| {
                     w.starts_with(p)
-                        && ["FILTER", "SORT", "UNIQUE", "SEQUENCE", "ANCHORARRAY"]
+                        && ["FILTER", "SORT", "UNIQUE", "SEQUENCE", "ANCHORARRAY", "LET"]
                             .iter()
                             .any(|f| w.ends_with(f))
                 })
@@ -258,5 +258,81 @@ mod tests {
                 "{bad}"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod malformed_dynamic_tests {
+    use super::*;
+    use crate::parse_xml;
+    #[test]
+    fn dynamic_metadata_requires_the_specific_verified_record() {
+        for xml in [
+            METADATA.replace("XLDAPR", "other"),
+            METADATA.replace(
+                "<futureMetadata name=\"XLDAPR\"",
+                "<futureMetadata name=\"other\"",
+            ),
+            METADATA.replace("fDynamic=\"1\"", "fDynamic=\"0\""),
+            METADATA.replace("t=\"1\" v=\"0\"", "t=\"2\" v=\"0\""),
+            METADATA.replace("t=\"1\" v=\"0\"", "t=\"1\" v=\"1\""),
+        ] {
+            assert!(!recognized(&parse_xml(&xml).unwrap()));
+        }
+        assert!(recognized(
+            &parse_xml(&METADATA.replace("fDynamic=\"1\"", "fDynamic=\"true\"")).unwrap()
+        ));
+    }
+    #[test]
+    fn invalid_cached_spill_rectangles_cannot_discard_unrelated_cells() {
+        let anchor = |cell: &str, range: &str| {
+            format!(r#"<c r="{cell}" cm="1"><f t="array" ref="{range}">SEQUENCE(2)</f></c>"#)
+        };
+        for body in [
+            anchor("A2", "A2:A1"),
+            anchor("B1", "B1:A1"),
+            format!("{}{}", anchor("A1", "A1:A1"), anchor("A1", "A1:A1")),
+            format!("{}{}", anchor("B1", "B1:B3"), anchor("A2", "A2:C2")),
+            format!("{}{}", anchor("B2", "B2:B2"), anchor("A1", "A1:B2")),
+        ] {
+            let node = parse_xml(&format!("<sheetData><row>{body}</row></sheetData>")).unwrap();
+            assert_eq!(cached_children(&node, true), Err(XlsxError::Workbook));
+        }
+        let body = (b'A'..=b'M')
+            .map(|col| {
+                anchor(
+                    &format!("{}1", col as char),
+                    &format!("{}1:{}8192", col as char, col as char),
+                )
+            })
+            .collect::<String>();
+        let node = parse_xml(&format!("<sheetData><row>{body}</row></sheetData>")).unwrap();
+        assert_eq!(cached_children(&node, true), Err(XlsxError::Limit));
+        assert_eq!(
+            export_hash_refs("Missing#+Sheet1!NoCell#+Table[[#Data],[A1#]]"),
+            "Missing#+Sheet1!NoCell#+Table[[#Data],[A1#]]"
+        );
+    }
+}
+
+#[cfg(test)]
+mod named_let_interchange {
+    use super::*;
+    use cellweave_core::{CellRange, Value, Workbook};
+    #[test]
+    fn let_bound_named_range_spills_after_xlsx_roundtrip() {
+        let a = |s| Address::parse(s).unwrap();
+        let mut w = Workbook::default();
+        let id = w.first_sheet();
+        w.set(id, a("A1"), "1").unwrap();
+        w.set(id, a("A2"), "7").unwrap();
+        w.define_name("Numbers", None, id, CellRange::new(a("A1"), a("A2")))
+            .unwrap();
+        w.set(id, a("B1"), "=LET(values,Numbers,values)").unwrap();
+        assert_eq!(w.value(id, a("B2")), Value::Number(7.));
+        let bytes = crate::encode_xlsx(&w).unwrap();
+        let loaded = crate::decode_xlsx(&bytes).unwrap();
+        assert_eq!(loaded.value(id, a("B2")), Value::Number(7.));
+        assert_eq!(loaded.input(id, a("B2")), "");
     }
 }

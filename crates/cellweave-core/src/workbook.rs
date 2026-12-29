@@ -113,19 +113,41 @@ pub(super) struct BookData {
     pivots: Vec<super::PivotSpec>,
 }
 impl BookData {
+    pub(super) fn named_array_candidate(&self, id: SheetId, address: Address) -> bool {
+        self.sheet(id).is_some_and(|s| {
+            s.named_let_candidates.contains(&address)
+                && super::arrays::let_uses_range(s.input(address), self, id)
+        })
+    }
     pub(super) fn has_arrays(&self) -> bool {
         self.sheets
             .iter()
             .any(|s| !s.sheet.array_candidates.is_empty())
+            || (self.names.iter().any(|n| n.range.area() > 1)
+                && self
+                    .sheets
+                    .iter()
+                    .any(|s| !s.sheet.named_let_candidates.is_empty()))
     }
     pub(super) fn array_cells(&self) -> Vec<CellRef> {
         self.sheets
             .iter()
             .flat_map(|s| {
-                s.sheet.array_candidates.iter().map(move |a| CellRef {
-                    sheet: s.id,
-                    address: *a,
-                })
+                s.sheet
+                    .array_candidates
+                    .iter()
+                    .copied()
+                    .chain(
+                        s.sheet
+                            .named_let_candidates
+                            .iter()
+                            .copied()
+                            .filter(|a| self.named_array_candidate(s.id, *a)),
+                    )
+                    .map(|address| CellRef {
+                        sheet: s.id,
+                        address,
+                    })
             })
             .collect()
     }
@@ -1312,6 +1334,25 @@ impl Workbook {
         }
         let dest = source.at(target).ok_or(WorkbookEditError::Limit)?;
         if let Some(spills) = self.spill_state() {
+            let bounds = |(anchor, rows, cols): (Address, u32, u32)| {
+                super::CellRange::new(
+                    anchor,
+                    Address::new(anchor.row() + rows - 1, anchor.col() + cols - 1)
+                        .expect("bounded spill"),
+                )
+            };
+            if spills
+                .shapes(from)
+                .map(bounds)
+                .any(|r| r.intersects(source) && !source.contains_range(r))
+                || spills.shapes(to).map(bounds).any(|r| {
+                    r.intersects(dest)
+                        && !(from == to && source.contains_range(r))
+                        && !dest.contains_range(r)
+                })
+            {
+                return Err(WorkbookEditError::PartialReference);
+            }
             if spills.cells(from).any(|(a, _)| {
                 source.contains(a)
                     && spills

@@ -494,3 +494,29 @@ mod print_layout_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod print_filter_malformed_edges {
+    use super::*;
+    #[test]
+    fn portrait_and_manual_only_print_settings_and_ambiguous_filter() {
+        let mut sheet = Sheet::default();
+        let options = crate::parse_xml(
+            r#"<worksheet><rowBreaks><brk id="12" man="1"/></rowBreaks></worksheet>"#,
+        )
+        .unwrap();
+        read_options(&options, &mut sheet, &[]).unwrap();
+        let mut xml = String::new();
+        write_after_data(&mut xml, &sheet, &Default::default()).unwrap();
+        assert!(xml.contains("orientation=\"portrait\""));
+        assert!(!xml.contains("<colBreaks"));
+        for bad in [
+            r#"<pageMargins left="NaN"/>"#,
+            r#"<rowBreaks><brk id="1" max="10" man="1"/></rowBreaks>"#,
+            r#"<autoFilter ref="A1:B4"><filterColumn><customFilters><customFilter operator="greaterThan" val="1"/><customFilter operator="lessThan" val="3"/></customFilters></filterColumn></autoFilter>"#,
+        ] {
+            let options = crate::parse_xml(&format!("<worksheet>{bad}</worksheet>")).unwrap();
+            assert!(read_options(&options, &mut sheet, &[]).is_err());
+        }
+    }
+}

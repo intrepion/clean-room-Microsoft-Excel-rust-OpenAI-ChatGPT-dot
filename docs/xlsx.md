@@ -84,3 +84,16 @@ paper, portrait/landscape, and full-width/full-height manual page breaks.
 Automatic breaks are recomputed. Multiple print areas, unsupported paper
 sizes and partial manual breaks are not supported. Headers/footers, scale
 and fit-to-page settings are not preserved.
+
+Independent LibreOffice Calc check (Omarchy ARM64, Dec 28, 2026):
+the ordinary fixture produced cached results 60 (structured table sum),
+60 (named range), 40 (SUMIFS), and 20 (INDEX/MATCH), retained the table and
+both filter clauses, and printed the selected report range over two A4
+landscape pages plus the filtered source sheet. The dynamic fixture opened
+and calculated SEQUENCE and LET with the named-range spill (10, 20, 30).
+Calc did not evaluate Excel's future-function ANCHORARRAY spill reference
+(`#NAME?`); therefore we do not claim compatibility for that construct in
+Calc. Cellweave's own XLSX round-trip tests verify its spill references.
+A Calc re-save may rewrite formulas, styles and metadata beyond this import
+subset; it is not a lossless round-trip claim. Microsoft Excel itself was
+not exercised on these machines.

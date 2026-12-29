@@ -60,10 +60,12 @@ jobs:
       - run: cargo install cargo-audit --locked --version 0.23.0
       - run: cargo audit
       - run: cargo build --locked --release -p cellweave-core --example calc_bench --example recalc_bench
+      - run: cargo build --locked --release -p cellweave-workbook --example analytics_bench
       - run: |
           for i in 1 2 3; do target/release/examples/calc_bench; done
           /usr/bin/time -v target/release/examples/calc_bench
           for i in 1 2 3; do target/release/examples/recalc_bench; done
+          for i in 1 2 3; do target/release/examples/analytics_bench; done
           cargo tree --locked --workspace
   web:
     name: Web and offline
