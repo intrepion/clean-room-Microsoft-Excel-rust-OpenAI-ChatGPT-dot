@@ -2895,3 +2895,116 @@ mod delimited_abi_tests {
         STATE.with_borrow(|s| assert_eq!(s.output, b"=1+2"));
     }
 }
+
+#[unsafe(no_mangle)]
+pub extern "C" fn cw_annotation(row: u32, col: u32) -> *const u8 {
+    STATE.with_borrow_mut(|s| {
+        s.output.clear();
+        let Some(address) = Address::new(row, col) else {
+            return std::ptr::null();
+        };
+        if let Some(note) = s
+            .book
+            .sheet(s.active)
+            .and_then(|sheet| sheet.annotation(address))
+        {
+            s.output.extend_from_slice(note.note().as_bytes());
+            s.output.push(0);
+            s.output.extend_from_slice(note.link().as_bytes());
+        }
+        s.output.as_ptr()
+    })
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn cw_annotate(row: u32, col: u32) -> u32 {
+    STATE.with_borrow_mut(|s| {
+        let (Some(a), Ok(raw)) = (Address::new(row, col), std::str::from_utf8(&s.input)) else {
+            return 0;
+        };
+        let Some((note, link)) = raw.split_once('\0') else {
+            return 0;
+        };
+        let Some(value) = cellweave_core::CellAnnotation::new(note, link) else {
+            return 0;
+        };
+        u32::from(s.book.annotate(s.active, a, value).is_ok())
+    })
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn cw_annotations() -> *const u8 {
+    STATE.with_borrow_mut(|s| {
+        s.output.clear();
+        for (address, note) in s
+            .book
+            .sheet(s.active)
+            .expect("active worksheet")
+            .annotations()
+        {
+            for n in [
+                address.row(),
+                address.col(),
+                u32::from(!note.note().is_empty()) | (u32::from(!note.link().is_empty()) * 2),
+            ] {
+                s.output.extend_from_slice(&n.to_le_bytes());
+            }
+        }
+        s.output.as_ptr()
+    })
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn cw_protected() -> u32 {
+    STATE.with_borrow(|s| u32::from(s.book.sheet(s.active).expect("active sheet").protected()))
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn cw_protect(value: u32) -> u32 {
+    STATE.with_borrow_mut(|s| {
+        if value > 1 {
+            return 0;
+        }
+        u32::from(s.book.protect_sheet(s.active, value == 1).is_ok())
+    })
+}
+
+#[cfg(test)]
+mod annotation_abi {
+    use super::*;
+    fn input(raw: &[u8]) {
+        cw_input(raw.len());
+        STATE.with_borrow_mut(|s| s.input.copy_from_slice(raw));
+    }
+    fn out() -> Vec<u8> {
+        STATE.with_borrow(|s| s.output.clone())
+    }
+    #[test]
+    fn notes_links_and_protection() {
+        cw_clear();
+        assert!(cw_annotation(u32::MAX, 0).is_null());
+        assert!(!cw_annotation(0, 0).is_null());
+        assert!(out().is_empty());
+        input(b"note\0#B2");
+        assert_eq!(cw_annotate(1, 1), 1);
+        cw_annotation(1, 1);
+        assert_eq!(out(), b"note\0#B2");
+        cw_annotations();
+        assert_eq!(out(), [1, 0, 0, 0, 1, 0, 0, 0, 3, 0, 0, 0]);
+        assert_eq!(cw_protected(), 0);
+        assert_eq!(cw_protect(2), 0);
+        assert_eq!(cw_protect(1), 1);
+        assert_eq!(cw_protected(), 1);
+        assert_eq!(cw_annotate(0, 0), 0);
+        assert_eq!(cw_set(0, 0), 0);
+        assert_eq!(cw_protect(0), 1);
+        input(b"\0");
+        assert_eq!(cw_annotate(1, 1), 1);
+        cw_annotations();
+        assert!(out().is_empty());
+        input(b"malformed");
+        assert_eq!(cw_annotate(0, 0), 0);
+        input(b"x\0javascript:bad");
+        assert_eq!(cw_annotate(0, 0), 0);
+        input(b"x\0");
+        assert_eq!(cw_annotate(u32::MAX, 0), 0);
+        input(b"\xff");
+        assert_eq!(cw_annotate(0, 0), 0);
+    }
+}

@@ -1,6 +1,7 @@
 //! Bounded, deterministic Office Open XML workbook interchange. No filesystem
 //! extraction, network access, macro execution, or external entity resolution.
 use cellweave_core::{Address, CellStyle, MAX_SHEETS, Sheet, Workbook};
+mod annotations;
 mod charts;
 mod dynamic;
 mod names;
@@ -233,14 +234,23 @@ fn relationship_map(root: &Node, base: &str) -> Result<BTreeMap<String, (String,
     }
     let mut relations = BTreeMap::new();
     for n in root.named("Relationship") {
-        if n.attr("TargetMode")
-            .is_some_and(|v| v.eq_ignore_ascii_case("External"))
-        {
-            return Err(XlsxError::Unsupported);
-        }
         let id = n.attr("Id").ok_or(XlsxError::Xml)?.to_owned();
         let kind = n.attr("Type").ok_or(XlsxError::Xml)?.to_owned();
-        let target = target_path(base, n.attr("Target").ok_or(XlsxError::Xml)?)?;
+        let raw = n.attr("Target").ok_or(XlsxError::Xml)?;
+        let target = if n
+            .attr("TargetMode")
+            .is_some_and(|v| v.eq_ignore_ascii_case("External"))
+        {
+            if kind != format!("{REL}/hyperlink")
+                || !raw.starts_with("http")
+                || cellweave_core::CellAnnotation::new("", raw).is_none()
+            {
+                return Err(XlsxError::Unsupported);
+            }
+            raw.to_owned()
+        } else {
+            target_path(base, raw)?
+        };
         if relations.insert(id, (kind, target)).is_some() {
             return Err(XlsxError::Package);
         }
@@ -559,6 +569,7 @@ pub fn decode_xlsx(bytes: &[u8]) -> Result<Workbook> {
             &mut sheet,
             &mut table_specs,
         )?;
+        annotations::read(&package, target, &root, name, &mut sheet)?;
         sheets.push((*sheet_id, name.clone(), sheet));
     }
     let mut pivot_specs = Vec::new();
@@ -921,6 +932,15 @@ fn encode_plain_xlsx(book: &Workbook, native: &[pivots::NativePivot]) -> Result<
             xml.push_str(r#"<drawing r:id="drawing"/>"#);
             write!(sheet_rels,r#"<Relationship Id="drawing" Type="{REL}/drawing" Target="../drawings/drawing{n}.xml"/>"#).unwrap();
         }
+        annotations::write_parts(
+            &mut zip,
+            &mut total,
+            &mut types,
+            sheet,
+            n,
+            &mut sheet_rels,
+            &mut xml,
+        )?;
         tables::write(
             &mut zip,
             &mut total,

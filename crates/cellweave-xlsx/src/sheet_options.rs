@@ -607,6 +607,9 @@ pub(super) fn write_after_data(
     sheet: &Sheet,
     colors: &std::collections::BTreeMap<u32, usize>,
 ) -> Result<()> {
+    if sheet.protected() {
+        xml.push_str(r#"<sheetProtection sheet="1" objects="1" scenarios="1"/>"#);
+    }
     if let Some(f) = sheet.filter() {
         let r = range_text(f.range());
         write!(xml, r#"<autoFilter ref="{r}">"#).unwrap();
@@ -693,6 +696,7 @@ pub(super) fn write_after_data(
         }
         xml.push_str("</dataValidations>");
     }
+    super::annotations::write_links(xml, sheet)?;
     write_print(xml, sheet)?;
     Ok(())
 }

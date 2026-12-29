@@ -78,3 +78,10 @@ or `table-unfilter Orders` to operate on a named table without selecting its
 range; headers and totals are preserved.
 
 Delimited file import auto-detects comma, tab, semicolon or pipe. The browser also offers a preview, explicit dialect selection and a literal-text option.
+
+
+Professional editing commands: `number accounting`, `number scientific`,
+`number time`, `number elapsed`, or a documented bounded number-format code;
+`note Text`, `link https://example.org` (or `link #A1`),
+`inspect-note`, `protect`, `unprotect`, `find-book text`, and
+`replace-book old | new`. Notes and protection persist in workbook JSON/XLSX.

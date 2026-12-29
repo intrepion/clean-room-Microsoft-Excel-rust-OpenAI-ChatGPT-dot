@@ -297,6 +297,10 @@ struct V3SheetInput {
     frozen: (u32, u32),
     #[serde(default)]
     charts: Vec<(String, String, u8, String)>,
+    #[serde(default)]
+    annotations: Vec<(String, String, String)>,
+    #[serde(default)]
+    protected: bool,
 }
 #[derive(Serialize)]
 struct V3Output<'a> {
@@ -420,7 +424,15 @@ impl NameRecord {
 }
 fn decode_v4(json: &str) -> Result<Workbook, WorkbookError> {
     let doc: V4Input = serde_json::from_str(json).map_err(|_| WorkbookError::Format)?;
-    debug_assert!(matches!(doc.version, 4 | 5));
+    debug_assert!(matches!(doc.version, 4..=6));
+    if doc.version < 6
+        && doc
+            .sheets
+            .iter()
+            .any(|s| s.protected || !s.annotations.is_empty())
+    {
+        return Err(WorkbookError::Version);
+    }
     if doc.version == 4
         && doc.sheets.iter().any(|s| {
             s.axes.is_some() || !s.numeric_validations.is_empty() || !s.rich_conditions.is_empty()
@@ -485,6 +497,10 @@ struct V3SheetOutput<'a> {
     print: Option<PrintRecord>,
     frozen: (u32, u32),
     charts: Vec<(String, String, u8, String)>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    annotations: Vec<(String, String, String)>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    protected: bool,
 }
 fn decode_presentation(source: V3SheetInput) -> Result<(SheetId, String, Sheet), WorkbookError> {
     if source.styles.len()
@@ -498,6 +514,8 @@ fn decode_presentation(source: V3SheetInput) -> Result<(SheetId, String, Sheet),
         + usize::from(source.frozen != (0, 0))
         + usize::from(source.print.is_some())
         + source.charts.len()
+        + source.annotations.len()
+        + usize::from(source.protected)
         > MAX_PRESENTATION_ITEMS
     {
         return Err(WorkbookError::Limit);
@@ -617,13 +635,30 @@ fn decode_presentation(source: V3SheetInput) -> Result<(SheetId, String, Sheet),
     if let Some(axes) = source.axes {
         axes.apply(&mut sheet)?;
     }
+    let mut seen_annotations = BTreeSet::new();
+    for (key, note, link) in source.annotations {
+        let address = Address::parse(&key).ok_or(WorkbookError::Address)?;
+        if !seen_annotations.insert(address) {
+            return Err(WorkbookError::Duplicate);
+        }
+        let annotation =
+            cellweave_core::CellAnnotation::new(&note, &link).ok_or(WorkbookError::Format)?;
+        sheet
+            .annotate(address, annotation)
+            .map_err(|_| WorkbookError::Limit)?;
+    }
+    sheet.set_protected(source.protected);
     Ok((source.id, source.name, sheet))
 }
 fn decode_v3(json: &str) -> Result<Workbook, WorkbookError> {
     let document: V3Input = serde_json::from_str(json).map_err(|_| WorkbookError::Format)?;
     debug_assert_eq!(document.version, 3);
     if document.sheets.iter().any(|s| {
-        s.axes.is_some() || !s.numeric_validations.is_empty() || !s.rich_conditions.is_empty()
+        s.axes.is_some()
+            || !s.numeric_validations.is_empty()
+            || !s.rich_conditions.is_empty()
+            || s.protected
+            || !s.annotations.is_empty()
     }) {
         return Err(WorkbookError::Version);
     }
@@ -643,7 +678,12 @@ fn decode_v3(json: &str) -> Result<Workbook, WorkbookError> {
 }
 fn encode_v3(book: &Workbook) -> Result<String, WorkbookError> {
     serde_json::to_string(&V3Output {
-        version: if book.sheets().any(|(_, _, s)| {
+        version: if book
+            .sheets()
+            .any(|(_, _, s)| s.protected() || s.annotations().next().is_some())
+        {
+            6
+        } else if book.sheets().any(|(_, _, s)| {
             AxisRecord::for_sheet(s).is_some()
                 || s.validations().any(|r| r.numeric_bounds().is_some())
                 || s.rich_conditions().next().is_some()
@@ -689,6 +729,11 @@ fn encode_v3(book: &Workbook) -> Result<String, WorkbookError> {
             .map(|(id, name, sheet)| V3SheetOutput {
                 id,
                 name,
+                protected: sheet.protected(),
+                annotations: sheet
+                    .annotations()
+                    .map(|(a, n)| (a.to_string(), n.note().into(), n.link().into()))
+                    .collect(),
                 cells: sheet.cells().map(|(a, v)| (a.to_string(), v)).collect(),
                 styles: sheet
                     .styles()
@@ -817,7 +862,7 @@ pub fn decode_workbook(json: &str) -> Result<Workbook, WorkbookError> {
             })
         }
         3 => decode_v3(json),
-        4 | 5 => decode_v4(json),
+        4..=6 => decode_v4(json),
         _ => Err(WorkbookError::Version),
     }
 }
@@ -1815,5 +1860,58 @@ mod reusable_templates {
         project.set(1, a("C2"), "Done").unwrap();
         assert_eq!(project.value(2, a("B5")), Value::Number(1.));
         assert_eq!(project.value(2, a("B6")), Value::Number(0.));
+    }
+}
+
+#[cfg(test)]
+mod annotation_codec_tests {
+    use super::*;
+    #[test]
+    fn v6_annotations_protection_and_older_versions() {
+        let mut book = Workbook::default();
+        let id = book.first_sheet();
+        let a = Address::parse("C3").unwrap();
+        book.annotate(
+            id,
+            a,
+            cellweave_core::CellAnnotation::new("line 1\nline 2", "https://example.org/sheet")
+                .unwrap(),
+        )
+        .unwrap();
+        book.protect_sheet(id, true).unwrap();
+        let encoded = encode_workbook(&book).unwrap();
+        assert!(encoded.contains("\"version\":6"));
+        let decoded = decode_workbook(&encoded).unwrap();
+        assert!(decoded.sheet(id).unwrap().protected());
+        assert_eq!(
+            decoded.sheet(id).unwrap().annotation(a).unwrap().note(),
+            "line 1\nline 2"
+        );
+        assert_eq!(
+            decoded.sheet(id).unwrap().annotation(a).unwrap().link(),
+            "https://example.org/sheet"
+        );
+        for version in [3, 4, 5] {
+            assert!(
+                decode_workbook(
+                    &encoded.replace("\"version\":6", &format!("\"version\":{version}"))
+                )
+                .is_err()
+            );
+        }
+        assert!(
+            decode_workbook(&encoded.replace("https://example.org/sheet", "javascript:bad"))
+                .is_err()
+        );
+        let bad = encoded.replace(
+            "[\"C3\",\"line 1\\nline 2\",\"https://example.org/sheet\"]",
+            "[\"bad\",\"note\",\"\"]",
+        );
+        assert!(decode_workbook(&bad).is_err());
+        let duplicate = encoded.replace(
+            "[\"C3\",\"line 1\\nline 2\",\"https://example.org/sheet\"]",
+            "[\"C3\",\"one\",\"\"],[\"C3\",\"two\",\"\"]",
+        );
+        assert!(decode_workbook(&duplicate).is_err());
     }
 }

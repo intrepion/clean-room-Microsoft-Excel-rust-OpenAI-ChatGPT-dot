@@ -46,6 +46,8 @@ try{
  await pageSetup();await page.getByLabel('Print area').fill('A1:B6');await page.getByLabel('Row breaks before').fill('4');await page.getByRole('button',{name:'Apply and preview'}).click();assert.equal(await page.locator('.print-paper').count(),2);await page.getByRole('button',{name:'Close preview'}).click();
  await page.getByRole('button',{name:'Save locally'}).click();
  assert.equal(await cell(0,0).textContent(),'21');
+ const originalLegacy=oldVersion==='v0.9'?await page.evaluate(()=>localStorage.getItem('cellweave.workbook.v4')):null;
+ if(oldVersion==='v0.9')assert.ok(originalLegacy);
  await context.setOffline(true);await page.reload();await offlineReady();
  await page.getByRole('button',{name:'Data',exact:true}).click();assert.equal(await cell(0,0).textContent(),'21');
  await context.setOffline(false);root=resolve(newPath);
@@ -61,6 +63,7 @@ try{
  }else await page.getByRole('button',{name:'Close',exact:true}).click();
  await edit(0,1,'=A1+1');await page.getByRole('button',{name:'Save locally'}).click();
  await page.locator('#result').filter({hasText:'saved locally'}).waitFor();
+ if(oldVersion==='v0.9')assert.equal(await page.evaluate(()=>localStorage.getItem('cellweave.workbook.v4')),originalLegacy);
  await context.setOffline(true);await page.reload();await offlineReady();
  await page.getByRole('button',{name:'Data',exact:true}).click();assert.equal(await cell(0,0).textContent(),'21');assert.equal(await cell(0,1).textContent(),'22');
  await pageSetup();assert.equal(await page.getByLabel('Print area').inputValue(),'A1:B6');if(await page.getByLabel('Repeat title rows').count()){assert.equal(await page.getByLabel('Repeat title rows').inputValue(),'1:2');assert.equal(await page.getByLabel('Page header').inputValue(),'Upgrade report');}

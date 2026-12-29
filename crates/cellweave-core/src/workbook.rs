@@ -89,8 +89,10 @@ pub enum WorkbookEditError {
     NoHistory,
     PartialReference,
     MergedCells,
+    Protected,
 }
 struct RangeCopy {
+    annotations: Vec<(Address, super::CellAnnotation)>,
     source: super::CellRange,
     edits: Vec<(Address, String)>,
     formats: Vec<(Address, super::CellStyle)>,
@@ -1005,6 +1007,9 @@ impl Workbook {
         address: Address,
         input: &str,
     ) -> Result<(), WorkbookEditError> {
+        if self.sheet(id).is_some_and(Sheet::protected) {
+            return Err(WorkbookEditError::Protected);
+        }
         let before = self
             .sheet(id)
             .ok_or(WorkbookEditError::MissingSheet)?
@@ -1102,6 +1107,9 @@ impl Workbook {
         formats: &[(Address, super::CellStyle)],
     ) -> Result<(), WorkbookEditError> {
         let sheet = self.sheet(id).ok_or(WorkbookEditError::MissingSheet)?;
+        if sheet.protected() {
+            return Err(WorkbookEditError::Protected);
+        }
         if formats.len() > MAX_BOOK_CELLS
             || inputs.len() > MAX_BOOK_CELLS
             || inputs
@@ -1269,6 +1277,11 @@ impl Workbook {
             .cloned()
             .collect();
         Ok(RangeCopy {
+            annotations: sheet
+                .annotations()
+                .filter(|(a, _)| source.contains(*a))
+                .map(|(a, n)| (source.translate(a, target), n.clone()))
+                .collect(),
             source,
             edits,
             formats,
@@ -1290,6 +1303,7 @@ impl Workbook {
         target: Address,
     ) -> Result<(), WorkbookEditError> {
         let RangeCopy {
+            annotations,
             source,
             edits,
             formats,
@@ -1311,7 +1325,9 @@ impl Workbook {
         {
             return Err(WorkbookEditError::MergedCells);
         }
-        if merges.is_empty()
+        if annotations.is_empty()
+            && !target_sheet.annotations().any(|(a, _)| dest.contains(a))
+            && merges.is_empty()
             && rules.is_empty()
             && rich_rules.is_empty()
             && validations.is_empty()
@@ -1326,6 +1342,15 @@ impl Workbook {
         }
         let staged = after.sheet_mut(to).expect("target sheet");
         staged.presentation.merges.retain(|r| !r.intersects(dest));
+        staged
+            .presentation
+            .annotations
+            .retain(|a, _| !dest.contains(*a));
+        for (a, n) in annotations {
+            staged
+                .annotate(a, n)
+                .map_err(|_| WorkbookEditError::Limit)?;
+        }
         if !validations.is_empty() {
             staged
                 .presentation
@@ -1547,6 +1572,27 @@ impl Workbook {
             })
         {
             return Err(WorkbookEditError::MergedCells);
+        }
+        let moved_annotations: Vec<_> = source_sheet
+            .annotations()
+            .filter(|(a, _)| source.contains(*a))
+            .map(|(a, n)| (source.translate(a, target), n.clone()))
+            .collect();
+        after
+            .sheet_mut(from)
+            .expect("source sheet")
+            .presentation
+            .annotations
+            .retain(|a, _| !source.contains(*a));
+        let dest_sheet = after.sheet_mut(to).expect("target sheet");
+        dest_sheet
+            .presentation
+            .annotations
+            .retain(|a, _| !dest.contains(*a));
+        for (a, n) in moved_annotations {
+            dest_sheet
+                .annotate(a, n)
+                .map_err(|_| WorkbookEditError::Limit)?;
         }
         let moved_merges: Vec<_> = source_sheet
             .merged_ranges()
@@ -1888,6 +1934,43 @@ impl Workbook {
                 styles.push((dest, style));
             }
         }
+        if sheet.annotations().any(|(a, _)| range.contains(a)) {
+            let mut after = self.data.clone();
+            let staged = after.sheet_mut(id).expect("validated sheet");
+            let edits: Vec<_> = inputs
+                .iter()
+                .map(|(a, v)| (*a, sheet.input(*a).to_owned(), v.clone()))
+                .collect();
+            let style_edits: Vec<_> = styles
+                .iter()
+                .map(|(a, v)| (*a, sheet.style(*a), *v))
+                .collect();
+            apply_batch(staged, &edits, true).map_err(|_| WorkbookEditError::Limit)?;
+            apply_batch_styles(staged, &style_edits, true).map_err(|_| WorkbookEditError::Limit)?;
+            staged
+                .presentation
+                .annotations
+                .retain(|a, _| !range.contains(*a));
+            let positions: BTreeMap<_, _> = rows
+                .iter()
+                .enumerate()
+                .map(|(i, &from)| (from, range.first().row() + i as u32))
+                .collect();
+            for (a, n) in sheet.annotations().filter(|(a, _)| range.contains(*a)) {
+                if let Some(&to) = positions.get(&a.row()) {
+                    staged
+                        .annotate(
+                            Address {
+                                row: to,
+                                col: a.col(),
+                            },
+                            n.clone(),
+                        )
+                        .map_err(|_| WorkbookEditError::Limit)?;
+                }
+            }
+            return self.structure(after);
+        }
         self.set_many_styled(id, &inputs, &styles)
     }
 
@@ -2097,6 +2180,9 @@ impl Workbook {
         index: u32,
         insert: bool,
     ) -> Result<(), WorkbookEditError> {
+        if self.sheet(id).is_some_and(Sheet::protected) {
+            return Err(WorkbookEditError::Protected);
+        }
         let target = self
             .data
             .sheets
@@ -2246,12 +2332,44 @@ impl Workbook {
         self.presentation_edit(id, after)
     }
 
+    pub fn annotate(
+        &mut self,
+        id: SheetId,
+        address: Address,
+        value: super::CellAnnotation,
+    ) -> Result<(), WorkbookEditError> {
+        let mut after = self
+            .sheet(id)
+            .ok_or(WorkbookEditError::MissingSheet)?
+            .presentation
+            .clone();
+        after
+            .annotate(address, value)
+            .map_err(|_| WorkbookEditError::Limit)?;
+        self.presentation_edit(id, after)
+    }
+    pub fn protect_sheet(&mut self, id: SheetId, value: bool) -> Result<(), WorkbookEditError> {
+        let mut after = self
+            .sheet(id)
+            .ok_or(WorkbookEditError::MissingSheet)?
+            .presentation
+            .clone();
+        after.protected = value;
+        self.presentation_edit(id, after)
+    }
     fn presentation_edit(
         &mut self,
         id: SheetId,
         after: super::presentation::Presentation,
     ) -> Result<(), WorkbookEditError> {
         let sheet = self.sheet(id).ok_or(WorkbookEditError::MissingSheet)?;
+        if sheet.protected() {
+            let mut unlocked = sheet.presentation.clone();
+            unlocked.protected = after.protected;
+            if unlocked != after {
+                return Err(WorkbookEditError::Protected);
+            }
+        }
         if sheet.presentation == after {
             return Ok(());
         }
@@ -2742,6 +2860,27 @@ impl Workbook {
             }
         }
 
+        for old in &self.data.sheets {
+            if old.sheet.protected()
+                && after
+                    .sheets
+                    .iter()
+                    .find(|s| s.id == old.id)
+                    .is_none_or(|s| s.sheet != old.sheet || s.name != old.name)
+            {
+                return Err(WorkbookEditError::Protected);
+            }
+            if old.sheet.protected()
+                && !self
+                    .data
+                    .tables
+                    .iter()
+                    .filter(|t| t.sheet == old.id)
+                    .eq(after.tables.iter().filter(|t| t.sheet == old.id))
+            {
+                return Err(WorkbookEditError::Protected);
+            }
+        }
         if after.tables.iter().enumerate().any(|(i, t)| {
             t.extent().is_none_or(|r| {
                 r.area() > MAX_BOOK_CELLS as u64
@@ -2798,6 +2937,9 @@ impl Workbook {
         self.structure(next)
     }
     pub fn delete_sheet(&mut self, id: SheetId) -> Result<(), WorkbookEditError> {
+        if self.sheet(id).is_some_and(Sheet::protected) {
+            return Err(WorkbookEditError::Protected);
+        }
         let original = self
             .data
             .sheets
@@ -3118,6 +3260,7 @@ fn rewrite_qualifier(formula: &str, old: &str, replacement: &str) -> String {
 impl std::fmt::Display for WorkbookEditError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
+            Self::Protected => "Worksheet protected against accidental edits; unprotect it first",
             Self::MissingSheet => "Worksheet not found",
             Self::InvalidName => "Invalid worksheet name",
             Self::DuplicateName => "Worksheet name already exists",
