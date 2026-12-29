@@ -133,6 +133,7 @@ pub(super) fn calculate(data: &BookData, spec: &PivotSpec) -> Result<PivotData, 
     let spec = spec.resolved(data)?;
     let start = spec.range.first();
     let mut evaluation = Evaluation {
+        trace: None,
         source: Source::Book(data),
         spills: super::arrays::build(Source::Book(data)),
         building: None,

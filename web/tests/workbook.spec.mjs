@@ -901,3 +901,20 @@ test('workbook-wide finding follows sheet order and replace undoes across sheets
  await page.getByRole('button',{name:'Undo',exact:true}).click();await expect(cell(page,0,0)).toHaveText('Cat');
  await page.getByRole('button',{name:'Other',exact:true}).click();await expect(cell(page,1,1)).toHaveText('cathedral');
 });
+
+test('trace precedents across sheets and evaluate actual lazy formula steps',async({page})=>{
+ await ready(page);await edit(page,0,0,'2');
+ await page.getByLabel('Worksheet name').fill('Other');await page.getByRole('button',{name:'Add sheet'}).click();
+ await edit(page,1,1,'=IF(Sheet1!A1>0,Sheet1!A1+3*4,1/0)');
+ await expect(cell(page,1,1)).toHaveText('14');
+ await ribbon(page,'Data');await page.getByRole('button',{name:'Evaluate formula'}).click();
+ await expect(page.locator('#evaluate-summary')).toContainText('B2 = 14');
+ await expect(page.locator('#evaluate-steps')).toContainText('3*4 → 12');
+ await expect(page.locator('#evaluate-steps').getByText('1/0 → #DIV/0!',{exact:true})).toHaveCount(0);
+ await page.getByRole('button',{name:'Close',exact:true}).click();
+ await page.getByRole('button',{name:'Trace precedents'}).click();
+ await expect(page.locator('#formula-hint')).toContainText('direct lexical precedent');
+ await page.locator('#formula-refs button').first().click();
+ await expect(page.getByRole('button',{name:'Sheet1',exact:true})).toHaveAttribute('aria-pressed','true');
+ await expect(cell(page,0,0)).toHaveAttribute('data-active','');
+});

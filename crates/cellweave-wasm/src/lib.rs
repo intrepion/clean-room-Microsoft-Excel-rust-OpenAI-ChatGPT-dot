@@ -1984,12 +1984,53 @@ pub extern "C" fn cw_dependents(row: u32, col: u32) -> *const u8 {
         s.output.as_ptr()
     })
 }
+#[unsafe(no_mangle)]
+pub extern "C" fn cw_formula_steps(row: u32, col: u32) -> *const u8 {
+    STATE.with_borrow_mut(|s| {
+        s.output.clear();
+        let Some(origin) = Address::new(row, col) else {
+            return std::ptr::null();
+        };
+        let Ok(trace) = s.book.evaluate_formula_steps(s.active, origin) else {
+            return std::ptr::null();
+        };
+        s.output
+            .extend_from_slice(&(trace.steps.len() as u32).to_le_bytes());
+        s.output
+            .extend_from_slice(&u32::from(trace.truncated).to_le_bytes());
+        for text in std::iter::once(trace.result).chain(
+            trace
+                .steps
+                .into_iter()
+                .flat_map(|step| [step.expression, step.value]),
+        ) {
+            s.output
+                .extend_from_slice(&(text.len() as u32).to_le_bytes());
+            s.output.extend_from_slice(text.as_bytes());
+        }
+        s.output.as_ptr()
+    })
+}
 #[cfg(test)]
 mod audit_abi {
     use super::*;
     fn input(raw: &[u8]) {
         cw_input(raw.len());
         STATE.with_borrow_mut(|s| s.input.copy_from_slice(raw));
+    }
+    #[test]
+    fn committed_formula_step_wire() {
+        cw_clear();
+        assert!(cw_formula_steps(u32::MAX, 0).is_null());
+        assert!(cw_formula_steps(0, 0).is_null());
+        input(b"=2+3*4");
+        assert_eq!(cw_set(0, 0), 1);
+        assert!(!cw_formula_steps(0, 0).is_null());
+        let bytes = STATE.with_borrow(|s| s.output.clone());
+        assert_eq!(&bytes[4..8], &0u32.to_le_bytes());
+        assert_eq!(&bytes[8..12], &2u32.to_le_bytes());
+        assert_eq!(&bytes[12..14], b"14");
+        assert!(bytes.windows(3).any(|w| w == b"3*4"));
     }
     #[test]
     fn lexical_references_and_dependents_wire_records() {
