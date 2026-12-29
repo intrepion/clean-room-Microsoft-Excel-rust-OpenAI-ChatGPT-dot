@@ -103,7 +103,7 @@ class EvidenceTests(unittest.TestCase):
                        "GITHUB_OUTPUT": str(output)}
                 env.pop("GH_TOKEN", None)
                 subprocess.run([sys.executable, SCRIPT], env=env, check=True, capture_output=True)
-                self.assertIn("macos-latest", output.read_text())
+                self.assertIn("macos-26-intel", output.read_text())
 
 
 if __name__ == "__main__":

@@ -2,8 +2,10 @@
 
 Cellweave is offline-first. The native desktop and mobile clients use the
 same Rust calculation engine and portable v1 workbook as the browser.
-The native candidates workflow builds on six architecture-specific desktop
-runners and platform SDKs for the mobile clients. It exposes short-lived
+The routine native candidates workflow builds on five architecture-specific
+desktop runners and Android. Apple silicon macOS and iOS candidates are
+deferred unless the manual `apple_arm64` workflow input is enabled; the
+artifact manifest explicitly lists these deferred outputs. It exposes short-lived
 GitHub Actions artifacts for review of the exact PR revision; it does not
 publish a release on a PR.
 
