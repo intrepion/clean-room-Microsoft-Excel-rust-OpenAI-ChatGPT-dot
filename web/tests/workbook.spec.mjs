@@ -159,3 +159,51 @@ test('arrow navigation follows the selected cell beyond the viewport',async({pag
  await page.getByLabel('Go to cell').fill('M36');await page.getByRole('button',{name:'Go',exact:true}).click();
  await expect(cell(page,35,12)).toBeFocused();
 });
+
+test('ranges select with shift, copy anchored formulas, paste and undo atomically',async({page})=>{
+ await ready(page);await edit(page,0,0,'3');await edit(page,0,1,'=A1+$A$1');
+ await cell(page,0,0).click();await page.keyboard.press('Shift+ArrowRight');
+ await expect(cell(page,0,0)).toHaveAttribute('aria-selected','true');await expect(cell(page,0,1)).toHaveAttribute('aria-selected','true');
+ await expect(page.locator('#selection')).toHaveText('A1:B1');
+ const copy=await page.evaluate(()=>{
+   const clipboardData=new DataTransfer();document.activeElement.dispatchEvent(new ClipboardEvent('copy',{clipboardData,bubbles:true,cancelable:true}));
+   return Array.from(clipboardData.types).map(t=>[t,clipboardData.getData(t)]);
+ });
+ expect(copy.find(([t])=>t==='text/plain')[1]).toBe('3\t=A1+$A$1');
+ await cell(page,1,0).click();
+ await page.evaluate(data=>{const clipboardData=new DataTransfer();for(const [t,v] of data)clipboardData.setData(t,v);document.activeElement.dispatchEvent(new ClipboardEvent('paste',{clipboardData,bubbles:true,cancelable:true}));},copy);
+ await expect(cell(page,1,0)).toHaveText('3');await expect(cell(page,1,1)).toHaveText('6');await cell(page,1,1).click();
+ await expect(page.getByLabel('Cell input or formula')).toHaveValue('=A2+$A$1');
+ await page.keyboard.press('Control+z');await expect(cell(page,1,0)).toHaveText('');await expect(cell(page,1,1)).toHaveText('');
+ await page.keyboard.press('Control+y');await expect(cell(page,1,1)).toHaveText('6');
+ await cell(page,0,0).click();await page.keyboard.press('Shift+ArrowDown');await page.keyboard.press('Delete');
+ await expect(cell(page,0,0)).toHaveText('');await expect(cell(page,1,0)).toHaveText('');
+ await page.keyboard.press('Control+z');await expect(cell(page,0,0)).toHaveText('3');await expect(cell(page,1,0)).toHaveText('3');
+});
+
+test('external TSV pastes quoted multiline and Unicode as a single undo step',async({page})=>{
+ await ready(page);await cell(page,0,0).click();
+ await page.evaluate(()=>{const clipboardData=new DataTransfer();clipboardData.setData('text/plain','one\t"two\tthree"\r\n"line\n二"\t4');document.activeElement.dispatchEvent(new ClipboardEvent('paste',{clipboardData,bubbles:true,cancelable:true}));});
+ await expect(cell(page,0,0)).toHaveText('one');await expect(cell(page,0,1)).toHaveText('two three');await expect(cell(page,1,0)).toHaveText('line 二');await expect(cell(page,1,1)).toHaveText('4');
+ await page.keyboard.press('Control+z');await expect(cell(page,1,1)).toHaveText('');await expect(cell(page,0,0)).toHaveText('');
+});
+
+test('drag selection and fill handle translate relative formulas without modifying anchors',async({page})=>{
+ await ready(page);await edit(page,0,0,'3');await edit(page,0,1,'=A1+$A$1');
+ const source=await cell(page,0,0).boundingBox(),end=await cell(page,0,1).boundingBox();
+ await page.mouse.move(source.x+source.width/2,source.y+source.height/2);await page.mouse.down();await page.mouse.move(end.x+end.width/2,end.y+end.height/2,{steps:5});await page.mouse.up();
+ await expect(page.locator('#selection')).toHaveText('A1:B1');
+ const target=await cell(page,2,1).boundingBox();
+ await page.mouse.move(end.x+end.width-4,end.y+end.height-4);await page.mouse.down();await page.mouse.move(target.x+target.width/2,target.y+target.height/2,{steps:10});await page.mouse.up();
+ await expect(cell(page,1,0)).toHaveText('3');await expect(cell(page,2,1)).toHaveText('6');await cell(page,2,1).click();await expect(page.getByLabel('Cell input or formula')).toHaveValue('=A3+$A$1');
+ await page.keyboard.press('Control+z');await expect(cell(page,1,0)).toHaveText('');await expect(cell(page,2,1)).toHaveText('');
+});
+
+test('real keyboard copy and paste retains the original relative reference origin',async({page,context})=>{
+ await context.grantPermissions(['clipboard-read','clipboard-write']);
+ await ready(page);await edit(page,0,0,'3');await edit(page,0,1,'=A1+$A$1');
+ await cell(page,0,0).click();await page.keyboard.press('Shift+ArrowRight');
+ await page.keyboard.press('Control+c');await expect(page.locator('#result')).toHaveText('Copied range.');
+ await cell(page,2,0).click();await page.keyboard.press('Control+v');
+ await expect(cell(page,2,1)).toHaveText('6');await cell(page,2,1).click();await expect(page.getByLabel('Cell input or formula')).toHaveValue('=A3+$A$1');
+});

@@ -495,3 +495,31 @@ mod range_tests {
         assert_eq!(cw_copy_range(0, 0, 1, 1, 1048575, 16383), 0);
     }
 }
+
+#[unsafe(no_mangle)]
+pub extern "C" fn cw_translate(rows: i32, cols: i32) -> *const u8 {
+    STATE.with_borrow_mut(|s| {
+        let Ok(text) = std::str::from_utf8(&s.input) else {
+            s.output.clear();
+            return std::ptr::null();
+        };
+        s.output = cellweave_core::translate_formula(text, rows, cols).into_bytes();
+        s.output.as_ptr()
+    })
+}
+#[cfg(test)]
+mod translation_abi {
+    use super::*;
+    #[test]
+    fn translation_wasm_buffer() {
+        let data = b"=A1+$A$1";
+        cw_input(data.len());
+        STATE.with_borrow_mut(|s| s.input.copy_from_slice(data));
+        assert!(!cw_translate(1, 2).is_null());
+        STATE.with_borrow(|s| assert_eq!(s.output, b"=C2+$A$1"));
+        cw_input(1);
+        STATE.with_borrow_mut(|s| s.input[0] = 255);
+        assert!(cw_translate(0, 0).is_null());
+        assert_eq!(cw_output_len(), 0);
+    }
+}
