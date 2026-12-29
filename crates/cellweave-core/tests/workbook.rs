@@ -386,3 +386,79 @@ fn bounded_rectangle_copy_handles_overlap_mixed_anchors_and_sheet_transfer() {
         Err(WorkbookEditError::MissingSheet)
     );
 }
+
+#[test]
+fn axis_edits_move_cells_and_adjust_references_in_all_sheets() {
+    use cellweave_core::{Address, Axis, Value, Workbook};
+    let mut book = Workbook::default();
+    let id = book.first_sheet();
+    let other = book.add_sheet("Costs '24").unwrap();
+    let a = |s| Address::parse(s).unwrap();
+    book.set(id, a("A1"), "2").unwrap();
+    book.set(id, a("A2"), "3").unwrap();
+    book.set(id, a("A3"), "4").unwrap();
+    book.set(id, a("C1"), "=SUM($A$1:A3)").unwrap();
+    book.set(other, a("A1"), "=SUM(Sheet1!$A$1:A3)").unwrap();
+    book.set(other, a("A2"), "=Sheet1!$A$2").unwrap();
+    book.set(other, a("A3"), "=SUM(Sheet1!A3:A1)").unwrap();
+    book.edit_axis(id, Axis::Row, 1, true).unwrap();
+    assert_eq!(book.input(id, a("A2")), "");
+    assert_eq!(book.input(id, a("A3")), "3");
+    assert_eq!(book.input(id, a("C1")), "=SUM($A$1:A4)");
+    assert_eq!(book.input(other, a("A2")), "=Sheet1!$A$3");
+    assert_eq!(book.value(other, a("A1")), Value::Number(9.));
+    book.edit_axis(id, Axis::Row, 2, false).unwrap();
+    assert_eq!(book.input(other, a("A2")), "=#REF!");
+    assert_eq!(book.value(other, a("A1")), Value::Number(6.));
+    assert_eq!(book.value(other, a("A3")), Value::Number(6.));
+    book.edit_axis(id, Axis::Column, 0, true).unwrap();
+    assert_eq!(book.input(id, a("D1")), "=SUM($B$1:B3)");
+    assert_eq!(book.input(other, a("A1")), "=SUM(Sheet1!$B$1:B3)");
+    book.undo().unwrap();
+    book.undo().unwrap();
+    book.undo().unwrap();
+    assert_eq!(book.input(id, a("A2")), "3");
+    assert_eq!(book.input(other, a("A2")), "=Sheet1!$A$2");
+    book.redo().unwrap();
+    assert_eq!(book.value(other, a("A1")), Value::Number(9.));
+}
+#[test]
+fn axis_edits_shrink_ranges_at_either_endpoint_and_reject_overflow() {
+    use cellweave_core::{Address, Axis, CellError, Value, Workbook, WorkbookEditError};
+    let mut book = Workbook::default();
+    let id = book.first_sheet();
+    let other = book.add_sheet("O'Brien").unwrap();
+    let a = |s| Address::parse(s).unwrap();
+    for (i, v) in ["1", "2", "3"].iter().enumerate() {
+        book.set(other, Address::new(i as u32, 0).unwrap(), v)
+            .unwrap();
+    }
+    book.set(id, a("A1"), "=SUM('O''Brien'!A1:A3)").unwrap();
+    book.set(id, a("A2"), "=SUM('O''Brien'!A3:A1)").unwrap();
+    book.set(id, a("A3"), "=SUM('O''Brien'!A1:A1)").unwrap();
+    book.edit_axis(other, Axis::Row, 0, false).unwrap();
+    assert_eq!(book.value(id, a("A1")), Value::Number(5.));
+    assert_eq!(book.value(id, a("A2")), Value::Number(5.));
+    assert_eq!(book.value(id, a("A3")), Value::Error(CellError::Ref));
+    book.edit_axis(other, Axis::Row, 1, false).unwrap();
+    assert_eq!(book.value(id, a("A1")), Value::Number(2.));
+    assert_eq!(book.value(id, a("A2")), Value::Number(2.));
+    book.set(other, a("XFD1048576"), "last").unwrap();
+    assert_eq!(
+        book.edit_axis(other, Axis::Column, 0, true),
+        Err(WorkbookEditError::Limit)
+    );
+    assert_eq!(
+        book.edit_axis(other, Axis::Row, 0, true),
+        Err(WorkbookEditError::Limit)
+    );
+    assert_eq!(book.input(other, a("XFD1048576")), "last");
+    assert_eq!(
+        book.edit_axis(other, Axis::Column, 16384, false),
+        Err(WorkbookEditError::Limit)
+    );
+    assert_eq!(
+        book.edit_axis(999, Axis::Row, 0, false),
+        Err(WorkbookEditError::MissingSheet)
+    );
+}

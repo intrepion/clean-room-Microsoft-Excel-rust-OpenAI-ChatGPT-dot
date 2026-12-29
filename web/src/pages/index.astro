@@ -25,7 +25,7 @@ const base = import.meta.env.BASE_URL;
   <label>Worksheet name <input id="sheet-name" maxlength="128" placeholder="New worksheet name" disabled></label>
   <button id="sheet-add" disabled>Add sheet</button><button id="sheet-rename" disabled>Rename sheet</button>
   <button id="sheet-delete" disabled>Delete sheet</button><button id="sheet-left" disabled>Move left</button><button id="sheet-right" disabled>Move right</button>
-  <button id="undo" disabled>Undo</button><button id="redo" disabled>Redo</button><button id="fill-down" disabled>Fill down</button><button id="fill-right" disabled>Fill right</button>
+  <button id="undo" disabled>Undo</button><button id="redo" disabled>Redo</button><button id="fill-down" disabled>Fill down</button><button id="fill-right" disabled>Fill right</button><button id="insert-row" disabled>Insert row</button><button id="delete-row" disabled>Delete row</button><button id="insert-col" disabled>Insert column</button><button id="delete-col" disabled>Delete column</button>
 </section>
 <div class="bottom"><span id="selection">A1</span><span id="result" aria-live="polite" role="status"></span></div>
 <details><summary>Formula reference</summary><p>Start a formula with =. Arithmetic (+, −, ×, ÷), parentheses, cell references and SUM, AVERAGE, MIN, MAX and COUNT are supported. Examples: <code>=SUM(B2:B5)</code>, <code>=Sheet2!A1</code>, <code>=SUM('Sales data'!A1:A10)</code>. Double apostrophes inside quoted names. Worksheet names are matched without ASCII letter case. CSV is per worksheet; workbook files preserve all worksheets. A workbook download preserves formulas; CSV export contains calculated values.</p><p>Use the arrow keys to move, Shift+arrows or drag to select a range, Ctrl/Command+C/X/V to copy, cut or paste, Enter to edit, Escape to cancel, and Delete to clear. Use dollar signs to anchor a formula reference, for example $A$1. Scroll through all 1,048,576 rows and 16,384 columns (A–XFD), or go directly to any cell by typing its address. Workbooks stay in this browser unless downloaded.</p></details>
@@ -37,6 +37,7 @@ type Engine={
   memory:WebAssembly.Memory;cw_input:(n:number)=>number;cw_set:(r:number,c:number)=>number;cw_get:(r:number,c:number,raw:number)=>number;cw_output_len:()=>number;cw_clear:()=>void;cw_csv_import:()=>number;cw_csv_export:()=>number;cw_snapshot:()=>number;
   cw_sheet_count:()=>number;cw_sheet_id:(i:number)=>number;cw_sheet_active:()=>number;cw_sheet_name:(id:number)=>number;cw_sheet_select:(id:number)=>number;cw_sheet_add:()=>number;cw_sheet_rename:()=>number;cw_sheet_delete:()=>number;cw_sheet_move:(i:number)=>number;
   cw_set_many:()=>number;cw_translate:(rows:number,cols:number)=>number;cw_copy_range:(r1:number,c1:number,r2:number,c2:number,r:number,c:number)=>number;
+  cw_edit_axis:(axis:number,index:number,insert:number)=>number;
   cw_undo:()=>number;cw_redo:()=>number;cw_can_undo:()=>number;cw_can_redo:()=>number;cw_book_import:()=>number;cw_book_export:()=>number;
 };
 const byId=<T extends HTMLElement=HTMLElement>(id:string)=>document.getElementById(id) as T;
@@ -250,6 +251,7 @@ function wire(){
   byId('sheet-rename').addEventListener('click',()=>sheetChange(()=>{input(sheetName.value);return engine.cw_sheet_rename();},'Renamed worksheet.'));
   byId('sheet-delete').addEventListener('click',()=>{if(confirm('Delete this worksheet? Undo can restore it.'))sheetChange(engine.cw_sheet_delete,'Deleted worksheet.');});
   for(const [id,offset] of [['sheet-left',-1],['sheet-right',1]] as const)byId(id).addEventListener('click',()=>sheetChange(()=>engine.cw_sheet_move(sheetNames().findIndex(s=>s.id===engine.cw_sheet_active())+offset),'Moved worksheet.'));
+  for(const [id,axis,insert] of [['insert-row',0,1],['delete-row',0,0],['insert-col',1,1],['delete-col',1,0]] as const)byId(id).addEventListener('click',()=>{try{const index=axis===0?selectedRange().top:selectedRange().left;if(!engine.cw_edit_axis(axis,index,insert))throw Error('Worksheet edit exceeds a workbook limit.');copied=null;dirty=true;render();select(row,col,true);updateHistory();report((insert?'Inserted ':'Deleted ')+(axis===0?'row '+(index+1):'column '+column(index)));}catch(err){report(String(err));}});
   byId('fill-down').addEventListener('click',()=>fillButton('row'));byId('fill-right').addEventListener('click',()=>fillButton('col'));
   byId('undo').addEventListener('click',()=>history(false));byId('redo').addEventListener('click',()=>history(true));
   byId('csv-export').addEventListener('click',()=>{const ptr=engine.cw_csv_export();if(!ptr){report('CSV exceeds export limits.');return;}download('worksheet.csv',decoder.decode(output(ptr)),'text/csv');});

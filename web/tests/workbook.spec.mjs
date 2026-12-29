@@ -207,3 +207,14 @@ test('real keyboard copy and paste retains the original relative reference origi
  await cell(page,2,0).click();await page.keyboard.press('Control+v');
  await expect(cell(page,2,1)).toHaveText('6');await cell(page,2,1).click();await expect(page.getByLabel('Cell input or formula')).toHaveValue('=A3+$A$1');
 });
+
+test('insert and delete axes preserve cross-sheet formulas and support undo',async({page})=>{
+ await ready(page);await edit(page,0,0,'5');await edit(page,1,0,'8');await edit(page,0,2,'=SUM($A$1:A2)');
+ await page.getByLabel('Worksheet name').fill('Analysis');await page.getByRole('button',{name:'Add sheet'}).click();await edit(page,0,0,'=SUM(Sheet1!$A$1:A2)');
+ await page.getByRole('button',{name:'Sheet1',exact:true}).click();await cell(page,1,0).click();await page.getByRole('button',{name:'Insert row',exact:true}).click();
+ await expect(cell(page,1,0)).toHaveText('');await expect(cell(page,2,0)).toHaveText('8');await expect(cell(page,0,2)).toHaveText('13');
+ await cell(page,0,0).click();await page.getByRole('button',{name:'Insert column',exact:true}).click();await expect(cell(page,0,1)).toHaveText('5');
+ await page.getByRole('button',{name:'Analysis',exact:true}).click();await cell(page,0,0).click();await expect(page.getByLabel('Cell input or formula')).toHaveValue('=SUM(Sheet1!$B$1:B3)');
+ await page.getByRole('button',{name:'Sheet1',exact:true}).click();await cell(page,0,1).click();await page.getByRole('button',{name:'Delete column',exact:true}).click();
+ await page.getByRole('button',{name:'Analysis',exact:true}).click();await expect(cell(page,0,0)).toHaveText('#REF!');await page.getByRole('button',{name:'Undo',exact:true}).click();await expect(cell(page,0,0)).toHaveText('13');
+});

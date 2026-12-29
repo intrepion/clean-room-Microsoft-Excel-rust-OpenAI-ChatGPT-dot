@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 mod references;
 mod workbook;
-pub use references::translate_formula;
+pub use references::{Axis, translate_formula};
 use workbook::BookData;
 pub use workbook::{
     MAX_BOOK_CELLS, MAX_BOOK_INPUT, MAX_SHEETS, SheetId, Workbook, WorkbookEditError,
