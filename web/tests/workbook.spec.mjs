@@ -1,9 +1,10 @@
 import {test,expect} from '@playwright/test';
 const cell=(page,r,c)=>page.locator(`td[data-r="${r}"][data-c="${c}"]`);
 async function ready(page){await page.goto('./');await expect(page.getByRole('button',{name:'Example'})).toBeEnabled();}
+async function ribbon(page,name){const tab=page.getByRole('tab',{name,exact:true});if(await tab.getAttribute('aria-selected')!=='true')await tab.click();await expect(tab).toHaveAttribute('aria-selected','true');}
 async function edit(page,r,c,text){await cell(page,r,c).click();await page.getByLabel('Cell input or formula').fill(text);await page.getByRole('button',{name:'Apply'}).click();}
 test('real Rust formulas recalculate, keyboard navigation and local save survive offline',async({page,context})=>{
- await ready(page);await page.getByRole('button',{name:'Example'}).click();await expect(cell(page,5,3)).toHaveText('164.6');
+ await ready(page);await ribbon(page,'File');await page.getByRole('button',{name:'Example'}).click();await expect(cell(page,5,3)).toHaveText('164.6');
  await edit(page,1,1,'20');await expect(cell(page,5,3)).toHaveText('173.6');
  await cell(page,1,1).focus();await page.keyboard.press('ArrowRight');await expect(page.getByLabel('Cell input or formula')).toHaveValue('4.5');
  await page.getByRole('button',{name:'Save locally'}).click();await expect(page.locator('#runtime')).toHaveText('Offline ready',{timeout:20000});
@@ -14,23 +15,26 @@ test('formula error and recovery, jump to sparse cells, download and open',async
  await ready(page);await edit(page,0,0,'=B1');await edit(page,0,1,'=A1');await expect(cell(page,0,0)).toHaveText('#CYCLE!');
  await edit(page,0,1,'42');await expect(cell(page,0,0)).toHaveText('42');
  await page.getByLabel('Go to cell').fill('XFD1048576');await page.getByRole('button',{name:'Go',exact:true}).click();await page.getByLabel('Cell input or formula').fill('far');await page.getByRole('button',{name:'Apply'}).click();await expect(cell(page,1048575,16383)).toHaveText('far');
- const pending=page.waitForEvent('download');await page.getByRole('button',{name:'Download workbook'}).click();const dl=await pending;const path=await dl.path();
- page.on('dialog',d=>d.accept());await page.getByRole('button',{name:'New',exact:true}).click();await page.locator('#import').setInputFiles(path);await expect(page.locator('#result')).toContainText('Imported');
+ const pending=page.waitForEvent('download');await ribbon(page,'File');await page.getByRole('button',{name:'Download workbook'}).click();const dl=await pending;const path=await dl.path();
+ page.on('dialog',d=>d.accept());await ribbon(page,'File');await page.getByRole('button',{name:'New',exact:true}).click();await ribbon(page,'File');await page.locator('#import').setInputFiles(path);await expect(page.locator('#result')).toContainText('Imported');
  await expect(cell(page,0,0)).toHaveText('42');await page.getByLabel('Go to cell').fill('XFD1048576');await page.getByRole('button',{name:'Go',exact:true}).click();await expect(cell(page,1048575,16383)).toHaveText('far');
 });
 test('CSV imports quoted values and exports calculated values; failed import preserves data',async({page})=>{
  await ready(page);page.on('dialog',d=>d.accept());
- await page.locator('#csv-import').setInputFiles({name:'fixture.csv',mimeType:'text/csv',buffer:Buffer.from('"a,b",5\r\nTotal,=B1*2\r\n')});
+ await ribbon(page,'File');await page.locator('#csv-import').setInputFiles({name:'fixture.csv',mimeType:'text/csv',buffer:Buffer.from('"a,b",5\r\nTotal,=B1*2\r\n')});
  await expect(cell(page,0,0)).toHaveText('a,b');await expect(cell(page,1,1)).toHaveText('10');
- const pending=page.waitForEvent('download');await page.getByRole('button',{name:'Export CSV values'}).click();const dl=await pending;
+ const pending=page.waitForEvent('download');await ribbon(page,'File');await page.getByRole('button',{name:'Export CSV values'}).click();const dl=await pending;
  const {readFile}=await import('node:fs/promises');expect(await readFile(await dl.path(),'utf8')).toBe('"a,b",5\r\nTotal,10\r\n');
- await page.locator('#csv-import').setInputFiles({name:'bad.csv',mimeType:'text/csv',buffer:Buffer.from('"bad')});
+ await ribbon(page,'File');await page.locator('#csv-import').setInputFiles({name:'bad.csv',mimeType:'text/csv',buffer:Buffer.from('"bad')});
  await expect(page.locator('#result')).toContainText('Invalid or oversized CSV');await expect(cell(page,1,1)).toHaveText('10');
 });
 test('narrow viewport contains the scrollable worksheet',async({page})=>{
  await page.setViewportSize({width:390,height:844});await ready(page);
  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
- await expect(page.getByRole('grid')).toBeVisible();await edit(page,0,0,'42');await expect(cell(page,0,0)).toHaveText('42');
+ await expect(page.getByRole('grid')).toBeVisible();
+ await expect(cell(page,0,0)).toBeInViewport();
+ const bounds=await page.locator('.sheet-scroll').boundingBox();expect(bounds.y).toBeLessThan(360);expect(bounds.height).toBeGreaterThan(400);
+ await edit(page,0,0,'42');await expect(cell(page,0,0)).toHaveText('42');
 });
 test('portable v1 fixture opens in browser, keeps formulas and saves offline',async({page,context})=>{
  const {readFile}=await import('node:fs/promises');
@@ -55,11 +59,11 @@ test('portable v1 file import preserves formulas and invalid import preserves do
  const {readFile}=await import('node:fs/promises');
  const fixture=await readFile(new URL('../../fixtures/v1-workbook.json',import.meta.url));
  await ready(page);
- await page.locator('#import').setInputFiles({name:'v1.cellweave.json',mimeType:'application/json',buffer:fixture});
+ await ribbon(page,'File');await page.locator('#import').setInputFiles({name:'v1.cellweave.json',mimeType:'application/json',buffer:fixture});
  await expect(cell(page,0,2)).toHaveText('12');
  await edit(page,0,1,'8');await expect(cell(page,0,2)).toHaveText('16');
  page.on('dialog',d=>d.accept());
- await page.locator('#import').setInputFiles({name:'bad.json',mimeType:'application/json',buffer:Buffer.from('{"version":2,"cells":[]}')});
+ await ribbon(page,'File');await page.locator('#import').setInputFiles({name:'bad.json',mimeType:'application/json',buffer:Buffer.from('{"version":2,"cells":[]}')});
  await expect(page.locator('#result')).toContainText('Unsupported workbook');await expect(cell(page,0,2)).toHaveText('16');
 });
 test('installable app manifest and icons are scoped and cached offline',async({page,context})=>{
@@ -109,12 +113,12 @@ test('multi-sheet cross-formulas, rename/reorder, history and offline migration'
 test('v2 download reopens with stable sheet identities and malformed v2 is atomic',async({page})=>{
  await ready(page);await page.getByLabel('Worksheet name').fill('Data');await page.getByRole('button',{name:'Add sheet'}).click();await edit(page,0,0,'8');
  await page.getByRole('button',{name:'Sheet1',exact:true}).click();await edit(page,0,1,'=Data!A1*2');
- const dlPromise=page.waitForEvent('download');await page.getByRole('button',{name:'Download workbook'}).click();const dl=await dlPromise;
+ const dlPromise=page.waitForEvent('download');await ribbon(page,'File');await page.getByRole('button',{name:'Download workbook'}).click();const dl=await dlPromise;
  const path=await dl.path();const {readFile}=await import('node:fs/promises');const json=JSON.parse(await readFile(path,'utf8'));
  expect(json.version).toBe(2);expect(json.sheets).toEqual([{id:1,name:'Sheet1',cells:[['B1','=Data!A1*2']]},{id:2,name:'Data',cells:[['A1','8']]}]);
- page.on('dialog',d=>d.accept());await page.getByRole('button',{name:'New',exact:true}).click();
- await page.locator('#import').setInputFiles(path);await expect(cell(page,0,1)).toHaveText('16');
- await page.locator('#import').setInputFiles({name:'invalid.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify({version:2,sheets:[json.sheets[0],{...json.sheets[1],id:1}]}))});
+ page.on('dialog',d=>d.accept());await ribbon(page,'File');await page.getByRole('button',{name:'New',exact:true}).click();
+ await ribbon(page,'File');await page.locator('#import').setInputFiles(path);await expect(cell(page,0,1)).toHaveText('16');
+ await ribbon(page,'File');await page.locator('#import').setInputFiles({name:'invalid.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify({version:2,sheets:[json.sheets[0],{...json.sheets[1],id:1}]}))});
  await expect(page.locator('#result')).toContainText('Unsupported workbook');await expect(cell(page,0,1)).toHaveText('16');
  await page.getByRole('button',{name:'Data',exact:true}).click();await expect(cell(page,0,0)).toHaveText('8');
 });
@@ -211,26 +215,26 @@ test('real keyboard copy and paste retains the original relative reference origi
 test('insert and delete axes preserve cross-sheet formulas and support undo',async({page})=>{
  await ready(page);await edit(page,0,0,'5');await edit(page,1,0,'8');await edit(page,0,2,'=SUM($A$1:A2)');
  await page.getByLabel('Worksheet name').fill('Analysis');await page.getByRole('button',{name:'Add sheet'}).click();await edit(page,0,0,'=SUM(Sheet1!$A$1:A2)');
- await page.getByRole('button',{name:'Sheet1',exact:true}).click();await cell(page,1,0).click();await page.getByRole('button',{name:'Insert row',exact:true}).click();
+ await page.getByRole('button',{name:'Sheet1',exact:true}).click();await cell(page,1,0).click();await ribbon(page,'Edit');await page.getByRole('button',{name:'Insert row',exact:true}).click();
  await expect(cell(page,1,0)).toHaveText('');await expect(cell(page,2,0)).toHaveText('8');await expect(cell(page,0,2)).toHaveText('13');
- await cell(page,0,0).click();await page.getByRole('button',{name:'Insert column',exact:true}).click();await expect(cell(page,0,1)).toHaveText('5');
+ await cell(page,0,0).click();await ribbon(page,'Edit');await page.getByRole('button',{name:'Insert column',exact:true}).click();await expect(cell(page,0,1)).toHaveText('5');
  await page.getByRole('button',{name:'Analysis',exact:true}).click();await cell(page,0,0).click();await expect(page.getByLabel('Cell input or formula')).toHaveValue('=SUM(Sheet1!$B$1:B3)');
- await page.getByRole('button',{name:'Sheet1',exact:true}).click();await cell(page,0,1).click();await page.getByRole('button',{name:'Delete column',exact:true}).click();
+ await page.getByRole('button',{name:'Sheet1',exact:true}).click();await cell(page,0,1).click();await ribbon(page,'Edit');await page.getByRole('button',{name:'Delete column',exact:true}).click();
  await page.getByRole('button',{name:'Analysis',exact:true}).click();await expect(cell(page,0,0)).toHaveText('#REF!');await page.getByRole('button',{name:'Undo',exact:true}).click();await expect(cell(page,0,0)).toHaveText('13');
 });
 
 test('range formatting and resized columns survive undo, worksheet changes and offline reload',async({page,context})=>{
  await ready(page);await edit(page,0,0,'0.25');await edit(page,0,1,'=A1*2');
  await cell(page,0,0).click();await page.keyboard.press('Shift+ArrowRight');
- await page.getByRole('button',{name:'Bold',exact:false}).click();
- await page.getByLabel('Number format').selectOption('3');
+ await ribbon(page,'Format');await page.getByRole('button',{name:'Bold',exact:false}).click();
+ await ribbon(page,'Format');await page.getByLabel('Number format').selectOption('3');
  await expect(cell(page,0,0)).toHaveText('25.00%');await expect(cell(page,0,1)).toHaveText('50.00%');
  await expect(cell(page,0,1)).toHaveCSS('font-weight','700');
- await page.locator('#format-bg').fill('#fcd34d');
+ await ribbon(page,'Format');await page.locator('#format-bg').fill('#fcd34d');
  await expect(cell(page,0,0)).toHaveCSS('background-color','rgb(252, 211, 77)');
- await page.getByLabel('Align').selectOption('2');await expect(cell(page,0,0)).toHaveCSS('text-align','center');
+ await ribbon(page,'Format');await page.getByLabel('Align').selectOption('2');await expect(cell(page,0,0)).toHaveCSS('text-align','center');
  await cell(page,0,0).click();await expect(page.getByLabel('Cell input or formula')).toHaveValue('0.25');
- await page.getByLabel('Column width').fill('220');await page.getByRole('button',{name:'Resize',exact:true}).click();
+ await ribbon(page,'Format');await page.getByLabel('Column width').fill('220');await ribbon(page,'Format');await page.getByRole('button',{name:'Resize',exact:true}).click();
  await expect(cell(page,0,0)).toHaveCSS('width','220px');
  await page.getByRole('button',{name:'Undo',exact:true}).click();await expect(cell(page,0,0)).toHaveCSS('width','128px');
  await page.getByRole('button',{name:'Redo',exact:true}).click();await expect(cell(page,0,0)).toHaveCSS('width','220px');
@@ -249,16 +253,16 @@ test('header resize and formatted far-away selection preserve bounded grid',asyn
  await expect(cell(page,0,0)).toHaveCSS('width','188px');
  await page.getByLabel('Go to cell').fill('XFD1048576');await page.getByRole('button',{name:'Go',exact:true}).click();
  await expect(cell(page,1048575,16383)).toBeVisible();
- await page.getByLabel('Column width').fill('300');await page.getByRole('button',{name:'Resize',exact:true}).click();await expect(cell(page,1048575,16383)).toHaveCSS('width','300px');
+ await ribbon(page,'Format');await page.getByLabel('Column width').fill('300');await ribbon(page,'Format');await page.getByRole('button',{name:'Resize',exact:true}).click();await expect(cell(page,1048575,16383)).toHaveCSS('width','300px');
  await page.getByLabel('Go to cell').fill('A1');await page.getByRole('button',{name:'Go',exact:true}).click();await expect(cell(page,0,0)).toHaveCSS('width','188px');
 });
 
 test('styled clipboard and wrapping geometry are atomic with undo',async({page,context})=>{
  await context.grantPermissions(['clipboard-read','clipboard-write']);
  await ready(page);await edit(page,0,0,'Long text that should wrap into multiple lines');
- await cell(page,0,0).click();await page.getByRole('button',{name:'Wrap',exact:true}).click();
+ await cell(page,0,0).click();await ribbon(page,'Format');await page.getByRole('button',{name:'Wrap',exact:true}).click();
  await expect(cell(page,0,0)).toHaveCSS('height','62px');await expect(cell(page,0,0).locator('.cell-value')).toHaveCSS('white-space','pre-wrap');
- await page.locator('#format-bg').fill('#fcd34d');await cell(page,0,0).click();await page.keyboard.press('Control+c');
+ await ribbon(page,'Format');await page.locator('#format-bg').fill('#fcd34d');await cell(page,0,0).click();await page.keyboard.press('Control+c');
  await cell(page,1,0).click();await page.keyboard.press('Control+v');
  await expect(cell(page,1,0)).toHaveText('Long text that should wrap into multiple lines');await expect(cell(page,1,0)).toHaveCSS('background-color','rgb(252, 211, 77)');await expect(cell(page,1,0)).toHaveCSS('height','62px');
  await page.getByRole('button',{name:'Undo',exact:true}).click();await expect(cell(page,1,0)).toHaveText('');await expect(cell(page,1,0)).toHaveCSS('height','28px');
@@ -266,26 +270,26 @@ test('styled clipboard and wrapping geometry are atomic with undo',async({page,c
 
 test('conditional formatting reacts to a changed formula and survives save',async({page})=>{
  await ready(page);await edit(page,0,0,'5');await edit(page,0,1,'=A1*2');
- await cell(page,0,1).click();await page.getByLabel('Threshold').fill('8');
- await page.locator('#condition-color').fill('#ff8800');await page.getByRole('button',{name:'Add rule',exact:true}).click();
+ await cell(page,0,1).click();await ribbon(page,'Format');await page.getByLabel('Threshold').fill('8');
+ await ribbon(page,'Format');await page.locator('#condition-color').fill('#ff8800');await ribbon(page,'Format');await page.getByRole('button',{name:'Add rule',exact:true}).click();
  await expect(cell(page,0,1)).toHaveCSS('background-color','rgb(255, 136, 0)');
  await edit(page,0,0,'2');await expect(cell(page,0,1)).toHaveCSS('background-color','rgba(0, 0, 0, 0)');
  await page.getByRole('button',{name:'Undo',exact:true}).click();await expect(cell(page,0,1)).toHaveCSS('background-color','rgb(255, 136, 0)');
  await page.getByRole('button',{name:'Save locally'}).click();await page.reload();await expect(cell(page,0,1)).toHaveCSS('background-color','rgb(255, 136, 0)');
- await cell(page,0,1).click();await page.getByRole('button',{name:'Clear rules',exact:true}).click();await cell(page,0,0).click();await expect(cell(page,0,1)).toHaveCSS('background-color','rgba(0, 0, 0, 0)');
+ await cell(page,0,1).click();await ribbon(page,'Format');await page.getByRole('button',{name:'Clear rules',exact:true}).click();await cell(page,0,0).click();await expect(cell(page,0,1)).toHaveCSS('background-color','rgba(0, 0, 0, 0)');
 });
 
 test('merged cells preserve visible title, keyboard focus, clipboard and save',async({page,context})=>{
  await context.grantPermissions(['clipboard-read','clipboard-write']);await ready(page);
  await edit(page,0,0,'Budget');await edit(page,0,1,'Keep me');await cell(page,0,0).click();await page.keyboard.press('Shift+ArrowRight');
- await page.getByRole('button',{name:'Merge cells',exact:true}).click();await expect(page.locator('#result')).toContainText('Cannot merge');await expect(cell(page,0,1)).toHaveText('Keep me');
+ await ribbon(page,'Format');await page.getByRole('button',{name:'Merge cells',exact:true}).click();await expect(page.locator('#result')).toContainText('Cannot merge');await expect(cell(page,0,1)).toHaveText('Keep me');
  await cell(page,0,1).click();await page.keyboard.press('Delete');await cell(page,0,0).click();await page.keyboard.press('Shift+ArrowRight');await page.keyboard.press('Shift+ArrowDown');
- await page.getByRole('button',{name:'Merge cells',exact:true}).click();await expect(cell(page,0,0)).toHaveAttribute('colspan','2');await expect(cell(page,0,0)).toHaveAttribute('rowspan','2');await expect(cell(page,0,1)).toHaveCount(0);await expect(cell(page,0,0)).toHaveText('Budget');
+ await ribbon(page,'Format');await page.getByRole('button',{name:'Merge cells',exact:true}).click();await expect(cell(page,0,0)).toHaveAttribute('colspan','2');await expect(cell(page,0,0)).toHaveAttribute('rowspan','2');await expect(cell(page,0,1)).toHaveCount(0);await expect(cell(page,0,0)).toHaveText('Budget');
  await page.keyboard.press('ArrowRight');await expect(cell(page,0,2)).toBeFocused();
  await cell(page,0,0).click();await page.keyboard.press('Control+c');await cell(page,3,0).click();await page.keyboard.press('Control+v');
  await expect(cell(page,3,0)).toHaveAttribute('colspan','2');await expect(cell(page,3,0)).toHaveText('Budget');
  await page.getByRole('button',{name:'Save locally'}).click();await page.reload();await expect(cell(page,3,0)).toHaveAttribute('rowspan','2');
- await cell(page,3,0).click();await page.getByRole('button',{name:'Unmerge',exact:true}).click();await expect(cell(page,3,1)).toBeVisible();await expect(cell(page,3,0)).toHaveText('Budget');
+ await cell(page,3,0).click();await ribbon(page,'Format');await page.getByRole('button',{name:'Unmerge',exact:true}).click();await expect(cell(page,3,1)).toBeVisible();await expect(cell(page,3,0)).toHaveText('Budget');
 });
 test('cross-sheet cut moves dependent formulas and supports undo',async({page,context})=>{
  await context.grantPermissions(['clipboard-read','clipboard-write']);await ready(page);
@@ -307,46 +311,46 @@ test('typed formulas, lookup, conditions, date and autocomplete use the shared e
  await cell(page,3,2).click();const formula=page.getByLabel('Cell input or formula');await formula.fill('=COU');
  await expect(page.getByRole('option',{name:'COUNT(',exact:true})).toBeVisible();await formula.press('ArrowDown');await formula.press('Tab');await expect(formula).toHaveValue('=COUNTIF(');
  await formula.press('End');await formula.pressSequentially('B1:B2,">5")');await formula.press('Enter');await expect(cell(page,3,2)).toHaveText('1');
- await edit(page,4,2,'=DATE(2024,2,29)');await page.getByLabel('Number format').selectOption('4');await expect(cell(page,4,2)).toHaveText('2024-02-29');
+ await edit(page,4,2,'=DATE(2024,2,29)');await ribbon(page,'Format');await page.getByLabel('Number format').selectOption('4');await expect(cell(page,4,2)).toHaveText('2024-02-29');
 });
 
 test('sorting, filtering, and literal find/replace operate on the shared workbook',async({page})=>{
  await ready(page);for(const [r,c,v] of [[0,0,'Name'],[0,1,'Group'],[1,0,'Zed'],[1,1,'No'],[2,0,'Ana'],[2,1,'Yes'],[3,0,'Ben'],[3,1,'No']])await edit(page,r,c,v);
  await cell(page,0,0).click();await page.keyboard.press('Shift+ArrowRight');for(let i=0;i<3;i++)await page.keyboard.press('Shift+ArrowDown');
- await page.getByRole('button',{name:'Sort ↑',exact:true}).click();await expect(cell(page,1,0)).toHaveText('Ana');await expect(cell(page,2,0)).toHaveText('Ben');await expect(cell(page,3,0)).toHaveText('Zed');
+ await ribbon(page,'Data');await page.getByRole('button',{name:'Sort ↑',exact:true}).click();await expect(cell(page,1,0)).toHaveText('Ana');await expect(cell(page,2,0)).toHaveText('Ben');await expect(cell(page,3,0)).toHaveText('Zed');
  await cell(page,0,0).click();await page.keyboard.press('Shift+ArrowRight');for(let i=0;i<3;i++)await page.keyboard.press('Shift+ArrowDown');
- await page.getByLabel('Key column').fill('B');await page.getByLabel('Filter equals').fill('No');await page.getByRole('button',{name:'Filter selection',exact:true}).click();
+ await ribbon(page,'Data');await page.getByLabel('Key column').fill('B');await ribbon(page,'Data');await page.getByLabel('Filter equals').fill('No');await ribbon(page,'Data');await page.getByRole('button',{name:'Filter selection',exact:true}).click();
  await expect(cell(page,1,0)).toHaveCount(0);await expect(cell(page,2,0)).toHaveText('Ben');await expect(cell(page,3,0)).toHaveText('Zed');
  await cell(page,0,0).click();await page.keyboard.press('ArrowDown');await expect(cell(page,2,0)).toBeFocused();
- await page.getByRole('button',{name:'Clear filter',exact:true}).click();await expect(cell(page,1,0)).toHaveText('Ana');
- await page.getByLabel('Find',{exact:true}).fill('zed');await page.getByRole('button',{name:'Find next',exact:true}).click();await expect(cell(page,3,0)).toBeFocused();
- await page.getByLabel('Replace',{exact:true}).fill('Zoe');await page.getByRole('button',{name:'Replace all',exact:true}).click();await expect(cell(page,3,0)).toHaveText('Zoe');
+ await ribbon(page,'Data');await page.getByRole('button',{name:'Clear filter',exact:true}).click();await expect(cell(page,1,0)).toHaveText('Ana');
+ await ribbon(page,'Data');await page.getByLabel('Find',{exact:true}).fill('zed');await ribbon(page,'Data');await page.getByRole('button',{name:'Find next',exact:true}).click();await expect(cell(page,3,0)).toBeFocused();
+ await ribbon(page,'Data');await page.getByLabel('Replace',{exact:true}).fill('Zoe');await ribbon(page,'Data');await page.getByRole('button',{name:'Replace all',exact:true}).click();await expect(cell(page,3,0)).toHaveText('Zoe');
  await page.getByRole('button',{name:'Undo',exact:true}).click();await expect(cell(page,3,0)).toHaveText('Zed');
 });
 test('freeze panes keep headers in view even at the far edge and survive offline save',async({page})=>{
  await ready(page);await edit(page,0,0,'Pinned');await edit(page,0,1,'Heading');await edit(page,1,0,'Key');
- await cell(page,1,1).click();await page.getByRole('button',{name:'Freeze panes',exact:true}).click();
+ await cell(page,1,1).click();await ribbon(page,'Data');await page.getByRole('button',{name:'Freeze panes',exact:true}).click();
  await page.getByLabel('Go to cell').fill('XFD1048576');await page.getByRole('button',{name:'Go',exact:true}).click();
  await expect(cell(page,0,0)).toBeVisible();await expect(cell(page,0,0)).toHaveText('Pinned');await expect(cell(page,1048575,16383)).toBeVisible();
  await expect(cell(page,0,16383)).toBeVisible();await expect(cell(page,1048575,0)).toBeVisible();
  await page.getByRole('button',{name:'Save locally'}).click();
  await page.reload();await ready(page);await page.getByLabel('Go to cell').fill('L300');await page.getByRole('button',{name:'Go',exact:true}).click();await expect(cell(page,0,0)).toBeVisible();await expect(cell(page,299,11)).toBeVisible();
- await page.getByRole('button',{name:'Unfreeze',exact:true}).click();await expect(cell(page,0,0)).toHaveCount(0);
+ await ribbon(page,'Data');await page.getByRole('button',{name:'Unfreeze',exact:true}).click();await expect(cell(page,0,0)).toHaveCount(0);
 });
 test('validation dropdown rejects invalid direct entry and roundtrips',async({page})=>{
  await ready(page);await cell(page,0,0).click();await page.keyboard.press('Shift+ArrowDown');
- await page.getByLabel('Validation list').fill('Yes, No');await page.getByRole('button',{name:'Add dropdown',exact:true}).click();
+ await ribbon(page,'Data');await page.getByLabel('Validation list').fill('Yes, No');await ribbon(page,'Data');await page.getByRole('button',{name:'Add dropdown',exact:true}).click();
  await cell(page,0,0).click();await page.getByLabel('Allowed value').selectOption('Yes');await expect(cell(page,0,0)).toHaveText('Yes');
  await cell(page,1,0).click();await page.getByLabel('Cell input or formula').fill('invalid');await page.getByRole('button',{name:'Apply',exact:true}).click();await expect(cell(page,1,0)).toHaveText('');
  await page.getByLabel('Allowed value').selectOption('No');await expect(cell(page,1,0)).toHaveText('No');
  await page.getByRole('button',{name:'Save locally'}).click();await page.reload();await ready(page);await cell(page,1,0).click();await expect(page.getByLabel('Allowed value')).toHaveValue('No');
- await page.getByRole('button',{name:'Clear validation',exact:true}).click();await expect(page.getByLabel('Allowed value')).not.toBeVisible();
+ await ribbon(page,'Data');await page.getByRole('button',{name:'Clear validation',exact:true}).click();await expect(page.getByLabel('Allowed value')).not.toBeVisible();
 });
 
 test('filter hides rows dynamically after edit and stops safely at the formula budget',async({page})=>{
  await ready(page);await edit(page,0,0,'group');await edit(page,1,0,'Yes');await edit(page,2,0,'No');
  await cell(page,0,0).click();await page.keyboard.press('Shift+ArrowDown');await page.keyboard.press('Shift+ArrowDown');
- await page.getByLabel('Filter equals').fill('Yes');await page.getByRole('button',{name:'Filter selection',exact:true}).click();await expect(cell(page,2,0)).toHaveCount(0);await expect(page.locator('#filter-count')).toHaveText('1 hidden');
+ await ribbon(page,'Data');await page.getByLabel('Filter equals').fill('Yes');await ribbon(page,'Data');await page.getByRole('button',{name:'Filter selection',exact:true}).click();await expect(cell(page,2,0)).toHaveCount(0);await expect(page.locator('#filter-count')).toHaveText('1 hidden');
  await edit(page,1,0,'=SUM(A1:XFD1048576)');await expect(page.locator('#filter-count')).toHaveText('Filter paused');await expect(page.locator('#result')).toContainText('Filter paused');await expect(cell(page,2,0)).toHaveText('No');
  await page.getByRole('button',{name:'Undo',exact:true}).click();await expect(page.locator('#filter-count')).toHaveText('1 hidden');await expect(cell(page,2,0)).toHaveCount(0);
 });
@@ -364,29 +368,61 @@ test('all five chart types stay live, editable and stored with the workbook',asy
  await page.getByRole('button',{name:'Undo',exact:true}).click();await expect(chart).toHaveCount(1);
 });
 test('household budget and sales dashboard examples are complete interactive workbooks',async({page})=>{
- await ready(page);await page.getByRole('button',{name:'Household budget',exact:true}).click();await expect(cell(page,0,0)).toHaveText('January household budget');await expect(page.locator('.chart-card')).toHaveCount(2);
+ await ready(page);await ribbon(page,'File');await page.getByRole('button',{name:'Household budget',exact:true}).click();await expect(cell(page,0,0)).toHaveText('January household budget');await expect(page.locator('.chart-card')).toHaveCount(2);
  await expect(cell(page,8,4)).toHaveText('Over budget');await page.getByRole('button',{name:'Transactions',exact:true}).click();
  await cell(page,1,1).click();await expect(page.getByLabel('Allowed value')).toHaveValue('Rent');
  await edit(page,1,2,'1500');await page.getByRole('button',{name:'Budget',exact:true}).click();await expect(cell(page,3,2)).toHaveText('$1500.00');await expect(cell(page,3,3)).toHaveText('$-100.00');
- page.once('dialog',d=>d.accept());await page.getByRole('button',{name:'Sales dashboard',exact:true}).click();await expect(cell(page,0,0)).toHaveText('Quarterly sales dashboard');await expect(page.locator('.chart-card')).toHaveCount(2);
+ page.once('dialog',d=>d.accept());await ribbon(page,'File');await page.getByRole('button',{name:'Sales dashboard',exact:true}).click();await expect(cell(page,0,0)).toHaveText('Quarterly sales dashboard');await expect(page.locator('.chart-card')).toHaveCount(2);
  await expect(cell(page,3,1)).toHaveText('$1350.00');await page.getByRole('button',{name:'Orders',exact:true}).click();await edit(page,1,2,'20');await page.getByRole('button',{name:'Dashboard',exact:true}).click();await expect(cell(page,3,1)).toHaveText('$1386.00');
 });
 
 test('plain XLSX export and reimport preserve cross-sheet formulas and reject bad files',async({page})=>{
  await ready(page);await edit(page,0,0,'7');await page.getByLabel('Worksheet name').fill('Data');await page.getByRole('button',{name:'Add sheet'}).click();await edit(page,0,0,'=Sheet1!A1*3');await edit(page,1,0,"'=literal");
- const pending=page.waitForEvent('download');await page.getByRole('button',{name:'Download XLSX'}).click();const dl=await pending;const path=await dl.path();
+ const pending=page.waitForEvent('download');await ribbon(page,'File');await page.getByRole('button',{name:'Download XLSX'}).click();const dl=await pending;const path=await dl.path();
  const {readFile}=await import('node:fs/promises');expect((await readFile(path)).subarray(0,2).toString()).toBe('PK');
- page.on('dialog',d=>d.accept());await page.getByRole('button',{name:'New',exact:true}).click();await page.locator('#xlsx-import').setInputFiles(path);
+ page.on('dialog',d=>d.accept());await ribbon(page,'File');await page.getByRole('button',{name:'New',exact:true}).click();await ribbon(page,'File');await page.locator('#xlsx-import').setInputFiles(path);
  await expect(page.locator('#result')).toContainText('Imported');await page.getByRole('button',{name:'Data',exact:true}).click();await expect(cell(page,0,0)).toHaveText('21');await expect(cell(page,1,0)).toHaveText('=literal');
- await page.locator('#xlsx-import').setInputFiles({name:'bad.xlsx',mimeType:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',buffer:Buffer.from('bad')});await expect(page.locator('#result')).toContainText('Invalid XLSX package');await expect(cell(page,0,0)).toHaveText('21');
+ await ribbon(page,'File');await page.locator('#xlsx-import').setInputFiles({name:'bad.xlsx',mimeType:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',buffer:Buffer.from('bad')});await expect(page.locator('#result')).toContainText('Invalid XLSX package');await expect(cell(page,0,0)).toHaveText('21');
 });
 
 test('XLSX household budget retains formatting, live charts and validated multi-sheet formulas',async({page})=>{
- await ready(page);await page.getByRole('button',{name:'Household budget',exact:true}).click();
- const pending=page.waitForEvent('download');await page.getByRole('button',{name:'Download XLSX'}).click();const dl=await pending;const path=await dl.path();
- page.on('dialog',d=>d.accept());await page.getByRole('button',{name:'New',exact:true}).click();await page.locator('#xlsx-import').setInputFiles(path);
+ await ready(page);await ribbon(page,'File');await page.getByRole('button',{name:'Household budget',exact:true}).click();
+ const pending=page.waitForEvent('download');await ribbon(page,'File');await page.getByRole('button',{name:'Download XLSX'}).click();const dl=await pending;const path=await dl.path();
+ page.on('dialog',d=>d.accept());await ribbon(page,'File');await page.getByRole('button',{name:'New',exact:true}).click();await ribbon(page,'File');await page.locator('#xlsx-import').setInputFiles(path);
  await expect(page.locator('#result')).toContainText('Imported');await expect(cell(page,0,0)).toHaveText('January household budget');
  await expect(page.locator('.chart-card')).toHaveCount(2);await expect(cell(page,8,4)).toHaveText('Over budget');
  await page.getByRole('button',{name:'Transactions',exact:true}).click();await cell(page,1,1).click();await expect(page.getByLabel('Allowed value')).toHaveValue('Rent');
  await edit(page,1,2,'1500');await page.getByRole('button',{name:'Budget',exact:true}).click();await expect(cell(page,3,2)).toHaveText('$1500.00');await expect(cell(page,3,3)).toHaveText('$-100.00');
+});
+
+test('ribbon tabs keep a useful sheet above the fold and preserve range selection',async({page})=>{
+ await page.setViewportSize({width:390,height:844});await ready(page);
+ await expect(page.getByRole('tabpanel',{name:'File'})).toBeVisible();
+ await expect(page.getByRole('tabpanel',{name:'Format'})).toBeHidden();
+ await edit(page,0,0,'7');await cell(page,0,0).click();await page.keyboard.press('Shift+ArrowRight');
+ await ribbon(page,'Format');await expect(cell(page,0,0)).toHaveAttribute('aria-selected','true');await expect(cell(page,0,1)).toHaveAttribute('aria-selected','true');
+ await page.getByRole('button',{name:'Bold',exact:true}).click();await expect(cell(page,0,0)).toHaveCSS('font-weight','700');
+ await page.getByRole('tab',{name:'Format'}).focus();await page.keyboard.press('ArrowRight');await expect(page.getByRole('tab',{name:'Data'})).toBeFocused();await expect(page.getByRole('tabpanel',{name:'Data'})).toBeVisible();
+ await expect(page.getByRole('tabpanel',{name:'Format'})).toBeHidden();await page.keyboard.press('Home');await expect(page.getByRole('tab',{name:'File'})).toBeFocused();await expect(page.getByRole('tabpanel',{name:'File'})).toBeVisible();
+ await page.getByRole('button',{name:'Undo',exact:true}).click();await expect(cell(page,0,0)).toHaveCSS('font-weight','400');
+ await expect(cell(page,0,0)).toBeInViewport();expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+});
+
+test('touch-friendly address range and edit ribbon copy, cut, paste and clear without keyboard shortcuts',async({browser,baseURL})=>{
+ const page=await browser.newPage({viewport:{width:390,height:844},isMobile:true,hasTouch:true,baseURL});
+ try{
+   await ready(page);
+   await cell(page,0,0).tap();await page.getByLabel('Cell input or formula').fill('4');await page.getByRole('button',{name:'Apply'}).tap();
+   await edit(page,0,1,'=A1*2');
+   await page.getByLabel('Go to cell').fill('B1:A1');await page.getByRole('button',{name:'Go',exact:true}).tap();
+   await expect(cell(page,0,0)).toHaveAttribute('aria-selected','true');await expect(cell(page,0,1)).toHaveAttribute('aria-selected','true');
+   await ribbon(page,'Edit');await page.getByRole('button',{name:'Copy range',exact:true}).tap();
+   await page.getByLabel('Go to cell').fill('A3');await page.getByRole('button',{name:'Go',exact:true}).tap();await page.getByRole('button',{name:'Paste copied range'}).tap();
+   await expect(cell(page,2,0)).toHaveText('4');await expect(cell(page,2,1)).toHaveText('8');
+   await page.getByRole('button',{name:'Cut range',exact:true}).tap();await page.getByLabel('Go to cell').fill('A5');await page.getByRole('button',{name:'Go',exact:true}).tap();
+   await page.getByRole('button',{name:'Paste copied range'}).tap();await expect(cell(page,2,0)).toHaveText('');await expect(cell(page,4,0)).toHaveText('4');
+   await page.getByRole('button',{name:'Clear contents'}).tap();await expect(cell(page,4,0)).toHaveText('');await expect(cell(page,4,1)).toHaveText('');
+   await page.getByRole('button',{name:'Undo',exact:true}).tap();await expect(cell(page,4,0)).toHaveText('4');
+   await page.getByLabel('Go to cell').fill('A1:XFD1048576');await page.getByRole('button',{name:'Go',exact:true}).tap();await expect(page.locator('#result')).toContainText('Range exceeds');
+ }finally{await page.close();}
 });

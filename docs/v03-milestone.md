@@ -200,3 +200,20 @@ with their cells, deterministic identical redraw, and cross-sheet formula
 pixel changes; headless digest unchanged. Final native filter-paused status
 unit tested. Re-run browser regressions after shared copy refactor and
 verify all exact-tree gates before opening/merging the one PR. No release.
+
+## Final visual review (Dec 28, 7:31 PM PST)
+
+The initial stacked toolbars left the worksheet below the fold on a
+390×844 touch viewport (grid y=1007 px). Consolidated into keyboard-accessible
+File/Edit/Format/Data ribbon, quick Save/Undo/Redo/Charts, one scrollable
+panel on narrow screens, and status feedback directly above the grid.
+The same styled household budget now starts at y=334 px on that phone
+viewport, with 489 px of worksheet visible; desktop y=270 versus 402 px.
+Added range-address selection and explicit in-app Copy/Cut/Paste/Clear actions
+for touch users, without requiring keyboard shortcuts or clipboard permission.
+Both full browser roots passed **36/36** including real touchscreen-emulated
+range editing and the viewport-position assertion. Native exact-build
+formula and chart GPU smoke passed. Seven paired uninstrumented v0.2/v0.3
+benchmark samples preserve identical calculation digests and 64/131072
+root counts; see benchmarks.md for timing/size tradeoffs. All changes
+remain in PR #12; final exact-head hosted checks must pass before merge.

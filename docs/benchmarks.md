@@ -35,3 +35,26 @@ independent workload). Formula dependency-chain shape and cache capacity affect
 results; these numbers are not general Excel or UI performance claims. CI logs
 the same deterministic workload and checks its counts and equality, not a
 hosted-runner wall-clock threshold.
+
+## Everyday spreadsheet milestone (v0.3 development)
+
+Seven alternating v0.2/v0.3 samples on the same Omarchy ARM64 machine,
+built with the pinned uninstrumented release toolchain from main
+`4a3f8f3` and the v0.3 Rust tree at `f236f4d`. Identical workloads and
+digests; medians, not a cross-platform timing promise:
+
+| Workload | v0.2 | v0.3 |
+|---|---:|---:|
+| 10,000 simple arithmetic evaluations | 3.067 ms | 3.406 ms |
+| 64 independent edits, incremental | 6.144 ms | 6.025 ms |
+| Same workload, cold | 84.188 ms | 88.606 ms |
+
+The richer typed formula engine costs about 11% in this small arithmetic
+fixture and 5% in the cold workload. Incremental calculation remains
+approximately 14.7× faster than the cold path on this particular workload
+and the deterministic 64-versus-131,072 recalculation gate is unchanged.
+The v0.3 Linux ARM64 release executable is 7,608,936 bytes and standalone
+WASM engine 972,116 bytes before transport compression; the increased
+feature set includes standard ZIP/XML workbook interchange. No new public
+release archive is created for this development milestone. Native window
+performance is not inferred from these calculation-only measurements.
