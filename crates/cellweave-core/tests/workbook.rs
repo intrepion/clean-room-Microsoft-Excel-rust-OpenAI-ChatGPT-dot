@@ -1027,3 +1027,184 @@ fn conditional_expression_dependencies_are_lazy_and_rename_keeps_string_literals
         .unwrap();
     assert_eq!(book.value(one, a("A4")), Value::Number(4.));
 }
+
+#[test]
+fn sorting_rows_stably_copies_relative_formulas_styles_and_undo() {
+    use cellweave_core::{Address, CellRange, Workbook, WorkbookEditError};
+    let a = |s| Address::parse(s).unwrap();
+    let mut book = Workbook::default();
+    let id = book.first_sheet();
+    for (cell, v) in [
+        ("A1", "Name"),
+        ("B1", "Qty"),
+        ("A2", "Zed"),
+        ("B2", "3"),
+        ("C2", "=B2*2"),
+        ("A3", "Ana"),
+        ("B3", "1"),
+        ("C3", "=B3*2"),
+        ("A4", "Ben"),
+        ("B4", "1"),
+        ("C4", "=B4*2"),
+        ("A5", "Empty"),
+    ] {
+        book.set(id, a(cell), v).unwrap();
+    }
+    book.format_range(id, a("A2"), a("A2"), 4, 0x112233)
+        .unwrap();
+    let range = CellRange::new(a("A2"), a("C5"));
+    book.sort_rows(id, range, 1, false).unwrap();
+    assert_eq!(book.input(id, a("A2")), "Ana");
+    assert_eq!(book.input(id, a("A3")), "Ben");
+    assert_eq!(book.input(id, a("A4")), "Zed");
+    assert_eq!(book.input(id, a("A5")), "Empty");
+    assert_eq!(book.input(id, a("C4")), "=B4*2");
+    assert_eq!(book.value(id, a("C4")).to_string(), "6");
+    assert_eq!(book.sheet(id).unwrap().style(a("A4")).words()[4], 0x112233);
+    book.undo().unwrap();
+    assert_eq!(book.input(id, a("A2")), "Zed");
+    book.sort_rows(id, range, 1, true).unwrap();
+    assert_eq!(book.input(id, a("A2")), "Zed");
+    assert_eq!(book.input(id, a("A5")), "Empty");
+    book.merge(id, CellRange::new(a("D2"), a("E2"))).unwrap();
+    assert_eq!(
+        book.sort_rows(id, CellRange::new(a("A2"), a("E5")), 1, false),
+        Err(WorkbookEditError::MergedCells)
+    );
+    assert!(book.sort_rows(id, range, 4, false).is_err());
+    assert!(
+        book.sort_rows(id, CellRange::new(a("A1"), a("XFD1048576")), 0, false)
+            .is_err()
+    );
+}
+
+#[test]
+fn sparse_find_and_replace_uses_raw_text_and_one_undo() {
+    use cellweave_core::{Address, Workbook};
+    let a = |s| Address::parse(s).unwrap();
+    let mut book = Workbook::default();
+    let id = book.first_sheet();
+    book.set(id, a("A1"), "é CAT cat").unwrap();
+    book.set(id, a("C7"), "cat").unwrap();
+    book.set(id, a("XFD1048576"), "CAT").unwrap();
+    assert_eq!(
+        book.find_next(id, "cat", a("A1"), false).unwrap(),
+        Some(a("C7"))
+    );
+    assert_eq!(
+        book.find_next(id, "cat", a("XFD1048576"), false).unwrap(),
+        Some(a("A1"))
+    );
+    assert_eq!(
+        book.find_next(id, "CAT", a("A1"), true).unwrap(),
+        Some(a("XFD1048576"))
+    );
+    assert_eq!(book.find_next(id, "nothing", a("A1"), true).unwrap(), None);
+    assert_eq!(book.replace_all(id, "cat", "dog", false).unwrap(), 3);
+    assert_eq!(book.input(id, a("A1")), "é dog dog");
+    assert_eq!(book.input(id, a("XFD1048576")), "dog");
+    book.undo().unwrap();
+    assert_eq!(book.input(id, a("A1")), "é CAT cat");
+    assert_eq!(book.replace_all(id, "CAT", "bird", true).unwrap(), 2);
+    assert_eq!(book.input(id, a("A1")), "é bird cat");
+    assert!(book.replace_all(id, "", "x", true).is_err());
+    assert!(
+        book.replace_all(id, "bird", &"x".repeat(16385), true)
+            .is_err()
+    );
+    assert_eq!(book.input(id, a("A1")), "é bird cat");
+}
+
+#[test]
+fn list_validation_enforces_atomic_edits_and_moves_with_complete_ranges() {
+    use cellweave_core::{Address, Axis, CellRange, ValidationRule, Workbook};
+    let a = |s| Address::parse(s).unwrap();
+    let r = |x, y| CellRange::new(a(x), a(y));
+    let mut book = Workbook::default();
+    let id = book.first_sheet();
+    let other = book.add_sheet("Other").unwrap();
+    let rule = ValidationRule::new(r("A1", "A2"), vec!["Yes".into(), "No".into()]).unwrap();
+    book.set(id, a("A1"), "maybe").unwrap();
+    assert!(book.add_validation(id, rule.clone()).is_err());
+    book.set(id, a("A1"), "Yes").unwrap();
+    book.add_validation(id, rule.clone()).unwrap();
+    assert!(book.add_validation(id, rule.clone()).is_err());
+    assert!(book.set(id, a("A2"), "maybe").is_err());
+    assert!(
+        book.set_many(id, &[(a("B1"), "first".into()), (a("A2"), "bad".into())])
+            .is_err()
+    );
+    assert_eq!(book.input(id, a("B1")), "");
+    book.set(id, a("A2"), "No").unwrap();
+    book.copy_range(id, a("A1"), a("A2"), other, a("B1"))
+        .unwrap();
+    assert!(book.set(other, a("B2"), "bad").is_err());
+    assert_eq!(
+        book.sheet(other)
+            .unwrap()
+            .validation(a("B1"))
+            .unwrap()
+            .choices(),
+        ["Yes", "No"]
+    );
+    book.move_range(id, r("A1", "A2"), other, a("C1")).unwrap();
+    assert!(book.sheet(id).unwrap().validation(a("A1")).is_none());
+    assert!(book.set(other, a("C2"), "bad").is_err());
+    book.edit_axis(other, Axis::Row, 0, true).unwrap();
+    assert!(book.set(other, a("C3"), "bad").is_err());
+    book.clear_validation(other, r("C3", "C3")).unwrap();
+    book.set(other, a("C3"), "bad").unwrap();
+    book.undo().unwrap();
+    book.undo().unwrap();
+    assert!(book.set(other, a("C3"), "bad").is_err());
+    for choices in [
+        vec![],
+        vec!["".into()],
+        vec!["=A1".into()],
+        vec!["line\nbreak".into()],
+        vec!["yes".into(), "yes".into()],
+        vec!["x".repeat(129)],
+        vec!["x".into(); 33],
+    ] {
+        assert!(ValidationRule::new(r("A1", "A2"), choices).is_none());
+    }
+}
+#[test]
+fn filter_and_frozen_panes_are_persistent_undoable_and_follow_structure() {
+    use cellweave_core::{Address, Axis, CellRange, FilterRule, Workbook};
+    let a = |s| Address::parse(s).unwrap();
+    let r = |x, y| CellRange::new(a(x), a(y));
+    let mut book = Workbook::default();
+    let id = book.first_sheet();
+    book.set(id, a("A1"), "group").unwrap();
+    book.set(id, a("A2"), "Fruit").unwrap();
+    book.set(id, a("A3"), "veg").unwrap();
+    book.set(id, a("A4"), "=A2").unwrap();
+    let rule = FilterRule::new(r("A1", "B4"), 0, "FRUIT".into()).unwrap();
+    book.filter(id, Some(rule)).unwrap();
+    assert_eq!(book.hidden_rows(id).unwrap(), vec![2]);
+    book.set(id, a("A2"), "veg").unwrap();
+    assert_eq!(book.hidden_rows(id).unwrap(), vec![1, 2, 3]);
+    book.undo().unwrap();
+    assert_eq!(book.hidden_rows(id).unwrap(), vec![2]);
+    book.freeze(id, 1, 1).unwrap();
+    assert_eq!(book.sheet(id).unwrap().frozen(), (1, 1));
+    book.edit_axis(id, Axis::Row, 0, true).unwrap();
+    assert_eq!(book.sheet(id).unwrap().frozen(), (2, 1));
+    assert_eq!(book.hidden_rows(id).unwrap(), vec![3]);
+    book.edit_axis(id, Axis::Column, 0, true).unwrap();
+    assert_eq!(book.sheet(id).unwrap().frozen(), (2, 2));
+    assert_eq!(book.hidden_rows(id).unwrap(), vec![3]);
+    assert!(book.merge(id, r("A3", "A4")).is_err());
+    assert!(book.freeze(id, 17, 0).is_err());
+    assert!(book.freeze(id, 0, 9).is_err());
+    book.filter(id, None).unwrap();
+    assert!(book.hidden_rows(id).unwrap().is_empty());
+    book.undo().unwrap();
+    assert_eq!(book.hidden_rows(id).unwrap(), vec![3]);
+    book.edit_axis(id, Axis::Column, 1, false).unwrap();
+    assert!(book.hidden_rows(id).unwrap().is_empty());
+    assert!(FilterRule::new(r("A1", "A1"), 0, "x".into()).is_none());
+    assert!(FilterRule::new(r("A1", "A10002"), 0, "x".into()).is_none());
+    assert!(FilterRule::new(r("A1", "A2"), 1, "x".into()).is_none());
+}

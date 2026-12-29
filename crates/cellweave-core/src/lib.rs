@@ -5,8 +5,8 @@ mod presentation;
 mod references;
 mod workbook;
 pub use presentation::{
-    CellStyle, ConditionalRule, DEFAULT_BACKGROUND, DEFAULT_COLUMN_WIDTH, MAX_COLUMN_WIDTH,
-    MAX_PRESENTATION_ITEMS, MIN_COLUMN_WIDTH,
+    CellStyle, ConditionalRule, DEFAULT_BACKGROUND, DEFAULT_COLUMN_WIDTH, FilterRule,
+    MAX_COLUMN_WIDTH, MAX_PRESENTATION_ITEMS, MIN_COLUMN_WIDTH, ValidationRule,
 };
 pub use references::{Axis, CellRange, translate_formula};
 use workbook::BookData;
@@ -170,6 +170,34 @@ impl Sheet {
     pub fn set_column_width(&mut self, column: u32, width: u16) -> Result<(), CellError> {
         self.presentation.set_width(column, width)
     }
+    pub fn validations(&self) -> impl Iterator<Item = &ValidationRule> {
+        self.presentation.validations.iter()
+    }
+    pub fn validation(&self, address: Address) -> Option<&ValidationRule> {
+        self.validations()
+            .find(|rule| rule.range().contains(address))
+    }
+    pub fn add_validation(&mut self, rule: ValidationRule) -> Result<(), CellError> {
+        if self
+            .cells()
+            .any(|(address, input)| rule.range().contains(address) && !rule.allows(input))
+        {
+            return Err(CellError::Value);
+        }
+        self.presentation.add_validation(rule)
+    }
+    pub fn filter(&self) -> Option<&FilterRule> {
+        self.presentation.filter.as_ref()
+    }
+    pub fn set_filter(&mut self, filter: Option<FilterRule>) -> Result<(), CellError> {
+        self.presentation.set_filter(filter)
+    }
+    pub fn frozen(&self) -> (u32, u32) {
+        self.presentation.frozen
+    }
+    pub fn set_frozen(&mut self, rows: u32, cols: u32) -> Result<(), CellError> {
+        self.presentation.set_frozen(rows, cols)
+    }
     pub fn merged_ranges(&self) -> impl Iterator<Item = CellRange> + '_ {
         self.presentation.merges.iter().copied()
     }
@@ -208,6 +236,13 @@ impl Sheet {
         self.cells.get(&address).map_or("", String::as_str)
     }
     pub fn set(&mut self, address: Address, input: &str) -> Result<(), CellError> {
+        if self
+            .validation(address)
+            .is_some_and(|rule| !rule.allows(input))
+        {
+            return Err(CellError::Value);
+        }
+
         if !input.is_empty()
             && self
                 .merged_range(address)

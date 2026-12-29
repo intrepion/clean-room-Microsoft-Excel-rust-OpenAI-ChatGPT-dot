@@ -952,3 +952,251 @@ mod merge_transfer_abi {
         assert_eq!(cw_transfer(cw_sheet_active(), 0, 0, 0, 0, 3, 0, 1), 2);
     }
 }
+
+#[unsafe(no_mangle)]
+pub extern "C" fn cw_sort(r1: u32, c1: u32, r2: u32, c2: u32, key: u32, descending: u32) -> u32 {
+    let (Some(first), Some(last)) = (Address::new(r1, c1), Address::new(r2, c2)) else {
+        return 0;
+    };
+    if descending > 1 {
+        return 0;
+    }
+    STATE.with_borrow_mut(|s| {
+        u32::from(
+            s.book
+                .sort_rows(
+                    s.active,
+                    cellweave_core::CellRange::new(first, last),
+                    key,
+                    descending == 1,
+                )
+                .is_ok(),
+        )
+    })
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn cw_find(row: u32, col: u32, case_sensitive: u32) -> *const u8 {
+    STATE.with_borrow_mut(|s| {
+        s.output.clear();
+        let (Some(a), Ok(query)) = (Address::new(row, col), std::str::from_utf8(&s.input)) else {
+            return std::ptr::null();
+        };
+        let Ok(found) = s.book.find_next(s.active, query, a, case_sensitive != 0) else {
+            return std::ptr::null();
+        };
+        if let Some(a) = found {
+            s.output = a.to_string().into_bytes();
+        }
+        s.output.as_ptr()
+    })
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn cw_replace(case_sensitive: u32) -> u32 {
+    STATE.with_borrow_mut(|s| {
+        let Some((query, replacement)) = std::str::from_utf8(&s.input)
+            .ok()
+            .and_then(|text| text.split_once('\0'))
+        else {
+            return u32::MAX;
+        };
+        s.book
+            .replace_all(s.active, query, replacement, case_sensitive != 0)
+            .map_or(u32::MAX, |n| n as u32)
+    })
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn cw_validation(r1: u32, c1: u32, r2: u32, c2: u32, add: u32) -> u32 {
+    let (Some(first), Some(last)) = (Address::new(r1, c1), Address::new(r2, c2)) else {
+        return 0;
+    };
+    let range = cellweave_core::CellRange::new(first, last);
+    STATE.with_borrow_mut(|s| {
+        if add == 0 {
+            return u32::from(s.book.clear_validation(s.active, range).is_ok());
+        }
+        let Ok(text) = std::str::from_utf8(&s.input) else {
+            return 0;
+        };
+        let Some(rule) = cellweave_core::ValidationRule::new(
+            range,
+            text.split('\n').map(str::to_owned).collect(),
+        ) else {
+            return 0;
+        };
+        u32::from(s.book.add_validation(s.active, rule).is_ok())
+    })
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn cw_validation_choices(row: u32, col: u32) -> *const u8 {
+    STATE.with_borrow_mut(|s| {
+        s.output.clear();
+        let Some(address) = Address::new(row, col) else {
+            return std::ptr::null();
+        };
+        if let Some(rule) = s
+            .book
+            .sheet(s.active)
+            .expect("active sheet")
+            .validation(address)
+        {
+            s.output = rule.choices().join("\n").into_bytes();
+        }
+        s.output.as_ptr()
+    })
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn cw_filter(r1: u32, c1: u32, r2: u32, c2: u32, key: u32, add: u32) -> u32 {
+    STATE.with_borrow_mut(|s| {
+        if add == 0 {
+            return u32::from(s.book.filter(s.active, None).is_ok());
+        }
+        let (Some(first), Some(last), Ok(query)) = (
+            Address::new(r1, c1),
+            Address::new(r2, c2),
+            std::str::from_utf8(&s.input),
+        ) else {
+            return 0;
+        };
+        let Some(rule) = cellweave_core::FilterRule::new(
+            cellweave_core::CellRange::new(first, last),
+            key,
+            query.to_owned(),
+        ) else {
+            return 0;
+        };
+        u32::from(s.book.filter(s.active, Some(rule)).is_ok())
+    })
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn cw_hidden_rows() -> *const u8 {
+    STATE.with_borrow_mut(|s| {
+        s.output.clear();
+        let Ok(rows) = s.book.hidden_rows(s.active) else {
+            return std::ptr::null();
+        };
+        for row in rows {
+            s.output.extend_from_slice(&row.to_le_bytes());
+        }
+        s.output.as_ptr()
+    })
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn cw_freeze(rows: u32, cols: u32) -> u32 {
+    STATE.with_borrow_mut(|s| u32::from(s.book.freeze(s.active, rows, cols).is_ok()))
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn cw_frozen() -> u32 {
+    STATE.with_borrow(|s| {
+        let (r, c) = s.book.sheet(s.active).expect("active sheet").frozen();
+        r << 16 | c
+    })
+}
+#[cfg(test)]
+mod data_tools_abi {
+    use super::*;
+    fn input(text: &[u8]) {
+        cw_input(text.len());
+        STATE.with_borrow_mut(|s| s.input.copy_from_slice(text));
+    }
+    fn out() -> Vec<u8> {
+        STATE.with_borrow(|s| s.output.clone())
+    }
+    #[test]
+    fn table_tools_and_bad_inputs() {
+        cw_clear();
+        input(b"Name,Group\nZed,No\nAna,Yes\n");
+        assert_eq!(cw_csv_import(), 1);
+        assert_eq!(cw_sort(1, 0, 2, 1, 0, 0), 1);
+        cw_get(1, 0, 0);
+        assert_eq!(out(), b"Ana");
+        assert_eq!(cw_sort(1, 0, 2, 1, 0, 2), 0);
+        assert_eq!(cw_sort(1, 0, u32::MAX, 1, 0, 0), 0);
+        input(b"ana");
+        assert!(!cw_find(0, 0, 0).is_null());
+        assert_eq!(out(), b"A2");
+        assert!(!cw_find(0, 0, 1).is_null());
+        assert!(out().is_empty());
+        assert!(cw_find(u32::MAX, 0, 0).is_null());
+        input(b"");
+        assert!(cw_find(0, 0, 0).is_null());
+        input(b"\xff");
+        assert!(cw_find(0, 0, 0).is_null());
+        assert_eq!(cw_replace(0), u32::MAX);
+        input(b"Ana\0Ann");
+        assert_eq!(cw_replace(1), 1);
+        input(b"Yes\nNo");
+        assert_eq!(cw_validation(1, 1, 2, 1, 1), 1);
+        cw_validation_choices(1, 1);
+        assert_eq!(out(), b"Yes\nNo");
+        cw_validation_choices(0, 0);
+        assert!(out().is_empty());
+        assert!(cw_validation_choices(u32::MAX, 0).is_null());
+        assert_eq!(cw_validation(1, 1, u32::MAX, 1, 1), 0);
+        input(b"\xff");
+        assert_eq!(cw_validation(1, 1, 2, 1, 1), 0);
+        input(b"");
+        assert_eq!(cw_validation(1, 1, 2, 1, 1), 0);
+        assert_eq!(cw_validation(1, 1, 2, 1, 0), 1);
+        input(b"Yes");
+        assert_eq!(cw_filter(0, 0, 2, 1, 1, 1), 1);
+        cw_hidden_rows();
+        assert_eq!(out(), [2, 0, 0, 0]);
+        assert_eq!(cw_filter(0, 0, 2, 1, 9, 1), 0);
+        assert_eq!(cw_filter(0, 0, u32::MAX, 1, 1, 1), 0);
+        input(b"\xff");
+        assert_eq!(cw_filter(0, 0, 2, 1, 1, 1), 0);
+        assert_eq!(cw_filter(0, 0, 0, 0, 0, 0), 1);
+        cw_hidden_rows();
+        assert!(out().is_empty());
+        assert_eq!(cw_freeze(2, 1), 1);
+        assert_eq!(cw_frozen(), (2 << 16) | 1);
+        assert_eq!(cw_freeze(17, 1), 0);
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn cw_filter_active() -> u32 {
+    STATE.with_borrow(|s| {
+        u32::from(
+            s.book
+                .sheet(s.active)
+                .expect("active sheet")
+                .filter()
+                .is_some(),
+        )
+    })
+}
+#[cfg(test)]
+mod filter_active_abi {
+    use super::*;
+    #[test]
+    fn filter_active_independent_of_matches() {
+        cw_clear();
+        assert_eq!(cw_filter_active(), 0);
+        cw_input(0);
+        assert_eq!(cw_filter(0, 0, 1, 0, 0, 1), 1);
+        assert_eq!(cw_filter_active(), 1);
+        cw_hidden_rows();
+        assert_eq!(cw_output_len(), 0);
+        assert_eq!(cw_filter(0, 0, 0, 0, 0, 0), 1);
+        assert_eq!(cw_filter_active(), 0);
+    }
+}
+
+#[cfg(test)]
+mod filter_budget_abi {
+    use super::*;
+    #[test]
+    fn later_expensive_formula_pauses_filter_instead_of_returning_wrong_rows() {
+        cw_clear();
+        cw_input(0);
+        assert_eq!(cw_filter(0, 0, 1, 0, 0, 1), 1);
+        let f = b"=SUM(A1:XFD1048576)";
+        cw_input(f.len());
+        STATE.with_borrow_mut(|s| s.input.copy_from_slice(f));
+        assert_eq!(cw_set(1, 0), 1);
+        assert!(cw_hidden_rows().is_null());
+        assert_eq!(cw_output_len(), 0);
+        assert_eq!(cw_filter(0, 0, 1, 0, 0, 1), 0);
+    }
+}

@@ -136,6 +136,12 @@ struct V3SheetInput {
     conditions: Vec<(String, String, u8, f64, u32)>,
     #[serde(default)]
     merges: Vec<(String, String)>,
+    #[serde(default)]
+    validations: Vec<(String, String, Vec<String>)>,
+    #[serde(default)]
+    filter: Option<(String, String, u32, String)>,
+    #[serde(default)]
+    frozen: (u32, u32),
 }
 #[derive(Serialize)]
 struct V3Output<'a> {
@@ -152,9 +158,18 @@ struct V3SheetOutput<'a> {
     widths: Vec<(u32, u16)>,
     conditions: Vec<(String, String, u8, f64, u32)>,
     merges: Vec<(String, String)>,
+    validations: Vec<(String, String, Vec<String>)>,
+    filter: Option<(String, String, u32, String)>,
+    frozen: (u32, u32),
 }
 fn decode_presentation(source: V3SheetInput) -> Result<(SheetId, String, Sheet), WorkbookError> {
-    if source.styles.len() + source.widths.len() + source.conditions.len() + source.merges.len()
+    if source.styles.len()
+        + source.widths.len()
+        + source.conditions.len()
+        + source.merges.len()
+        + source.validations.len()
+        + usize::from(source.filter.is_some())
+        + usize::from(source.frozen != (0, 0))
         > MAX_PRESENTATION_ITEMS
     {
         return Err(WorkbookError::Limit);
@@ -196,6 +211,29 @@ fn decode_presentation(source: V3SheetInput) -> Result<(SheetId, String, Sheet),
             .add_merged_range(cellweave_core::CellRange::new(a, b))
             .map_err(|_| WorkbookError::Format)?;
     }
+    for (a, b, choices) in source.validations {
+        let a = Address::parse(&a).ok_or(WorkbookError::Address)?;
+        let b = Address::parse(&b).ok_or(WorkbookError::Address)?;
+        let rule =
+            cellweave_core::ValidationRule::new(cellweave_core::CellRange::new(a, b), choices)
+                .ok_or(WorkbookError::Format)?;
+        sheet
+            .add_validation(rule)
+            .map_err(|_| WorkbookError::Format)?;
+    }
+    if let Some((a, b, column, query)) = source.filter {
+        let a = Address::parse(&a).ok_or(WorkbookError::Address)?;
+        let b = Address::parse(&b).ok_or(WorkbookError::Address)?;
+        let rule =
+            cellweave_core::FilterRule::new(cellweave_core::CellRange::new(a, b), column, query)
+                .ok_or(WorkbookError::Format)?;
+        sheet
+            .set_filter(Some(rule))
+            .map_err(|_| WorkbookError::Format)?;
+    }
+    sheet
+        .set_frozen(source.frozen.0, source.frozen.1)
+        .map_err(|_| WorkbookError::Format)?;
     Ok((source.id, source.name, sheet))
 }
 fn decode_v3(json: &str) -> Result<Workbook, WorkbookError> {
@@ -241,6 +279,27 @@ fn encode_v3(book: &Workbook) -> Result<String, WorkbookError> {
                     .merged_ranges()
                     .map(|range| (range.first().to_string(), range.last().to_string()))
                     .collect(),
+                validations: sheet
+                    .validations()
+                    .map(|rule| {
+                        let r = rule.range();
+                        (
+                            r.first().to_string(),
+                            r.last().to_string(),
+                            rule.choices().to_vec(),
+                        )
+                    })
+                    .collect(),
+                filter: sheet.filter().map(|rule| {
+                    let r = rule.range();
+                    (
+                        r.first().to_string(),
+                        r.last().to_string(),
+                        rule.column(),
+                        rule.query().to_owned(),
+                    )
+                }),
+                frozen: sheet.frozen(),
             })
             .collect(),
     })
@@ -604,5 +663,81 @@ mod merge_codec {
             "[\"A1\",\"Header\"],[\"B2\",\"Hidden\"]",
         );
         assert_eq!(decode_workbook(&hidden).err(), Some(WorkbookError::Format));
+    }
+}
+
+#[cfg(test)]
+mod data_tool_codec {
+    use super::*;
+    #[test]
+    fn v3_data_rules_roundtrip_and_validate() {
+        use cellweave_core::{CellRange, FilterRule, ValidationRule};
+        let mut book = Workbook::default();
+        let id = book.first_sheet();
+        let a = Address::parse("A1").unwrap();
+        let b = Address::parse("B3").unwrap();
+        book.freeze(id, 1, 1).unwrap();
+        book.add_validation(
+            id,
+            ValidationRule::new(CellRange::new(a, b), vec!["yes".into(), "no".into()]).unwrap(),
+        )
+        .unwrap();
+        book.filter(
+            id,
+            Some(FilterRule::new(CellRange::new(a, b), 0, "yes".into()).unwrap()),
+        )
+        .unwrap();
+        book.set(id, a, "yes").unwrap();
+        let raw = encode_workbook(&book).unwrap();
+        let copy = decode_workbook(&raw).unwrap();
+        assert_eq!(copy.sheet(id).unwrap().frozen(), (1, 1));
+        assert_eq!(
+            copy.sheet(id).unwrap().validation(b).unwrap().choices(),
+            ["yes", "no"]
+        );
+        assert_eq!(copy.hidden_rows(id).unwrap(), vec![1, 2]);
+        assert_eq!(encode_workbook(&copy).unwrap(), raw);
+        for (old, new, e) in [
+            (
+                r#"["A1","B3",["yes","no"]]"#,
+                r#"["A0","B3",["yes","no"]]"#,
+                WorkbookError::Address,
+            ),
+            (
+                r#"["A1","B3",["yes","no"]]"#,
+                r#"["A1","Z0",["yes","no"]]"#,
+                WorkbookError::Address,
+            ),
+            (
+                r#"["A1","B3",["yes","no"]]"#,
+                r#"["A1","B3",["yes","yes"]]"#,
+                WorkbookError::Format,
+            ),
+            (r#"["A1","yes"]"#, r#"["A1","bad"]"#, WorkbookError::Format),
+            (
+                r#"["A1","B3",0,"yes"]"#,
+                r#"["A0","B3",0,"yes"]"#,
+                WorkbookError::Address,
+            ),
+            (
+                r#"["A1","B3",0,"yes"]"#,
+                r#"["A1","Z0",0,"yes"]"#,
+                WorkbookError::Address,
+            ),
+            (
+                r#"["A1","B3",0,"yes"]"#,
+                r#"["A1","B3",5,"yes"]"#,
+                WorkbookError::Format,
+            ),
+            (
+                r#""frozen":[1,1]"#,
+                r#""frozen":[100,1]"#,
+                WorkbookError::Format,
+            ),
+        ] {
+            let changed = raw.replace(old, new);
+            assert_ne!(changed, raw);
+            assert_eq!(decode_workbook(&changed).err(), Some(e), "{changed}");
+        }
     }
 }
