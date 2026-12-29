@@ -5,7 +5,7 @@ const base = import.meta.env.BASE_URL;
 <html lang="en">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="description" content="An original offline-first spreadsheet workspace."><meta name="theme-color" content="#163842"><link rel="manifest" href={`${base.replace(/\/$/,'')}/manifest.webmanifest`}><link rel="apple-touch-icon" href={`${base.replace(/\/$/,'')}/icons/cellweave-192.png`}><title>Cellweave | Spreadsheet</title></head>
 <body data-base={base}>
-<header class="top"><div class="mark" aria-hidden="true">▦</div><div><strong>Cellweave</strong><span class="sub">Workbook workspace · v0.7</span></div><span id="runtime" role="status">Loading calculation engine…</span></header>
+<header class="top"><div class="mark" aria-hidden="true">▦</div><div><strong>Cellweave</strong><span class="sub">Workbook workspace · v0.8</span></div><span id="runtime" role="status">Loading calculation engine…</span></header>
 <main>
 <div class="ribbon-header">
   <div id="ribbon-tabs" class="ribbon-tabs" role="tablist" aria-label="Worksheet ribbon">
@@ -63,7 +63,7 @@ const base = import.meta.env.BASE_URL;
 </section>
 <dialog id="templates-dialog" aria-labelledby="templates-title"><h2 id="templates-title">Start from a template</h2>
 <p>Choose a reusable blank workbook with formulas and formatting already in place. Each creates a fresh copy; your current workbook is not changed until you confirm.</p>
-<div class="template-grid"><article><h3>Annual cash flow</h3><p>Enter your opening balance, monthly income and expenses. The forecast tracks running cash and shows an area chart.</p><button id="cash-template" type="button">Use cash flow template</button></article><article><h3>Project tracker</h3><p>Track twenty tasks, owners, status, planned and actual hours. A separate progress sheet summarizes the work.</p><button id="project-template" type="button">Use project tracker template</button></article></div>
+<div class="template-grid"><article><h3>Annual cash flow</h3><p>Enter your opening balance, monthly income and expenses. The forecast tracks running cash and shows an area chart.</p><button id="cash-template" type="button">Use cash flow template</button></article><article><h3>Project tracker</h3><p>Track twenty tasks, owners, status, planned and actual hours. A separate progress sheet summarizes the work.</p><button id="project-template" type="button">Use project tracker template</button></article><article><h3>Service performance report</h3><p>Explore fictional service tickets, regional analysis, working days and stacked charts.</p><button id="service-template" type="button">Use service analysis example</button></article></div>
 <form method="dialog"><button>Close</button></form></dialog>
 <dialog id="delimited-dialog" aria-labelledby="delimited-title"><h2 id="delimited-title">Import delimited text</h2>
   <p id="delimited-filename"></p>
@@ -245,6 +245,7 @@ import budgetExample from "../examples/household-budget.json";
 import salesExample from "../examples/sales-dashboard.json";
 import cashTemplate from "../examples/cash-flow-template.json";
 import projectTemplate from "../examples/project-tracker-template.json";
+import serviceTemplate from "../examples/service-analysis.json";
 type Engine={
   memory:WebAssembly.Memory;cw_input:(n:number)=>number;cw_set:(r:number,c:number)=>number;cw_get:(r:number,c:number,raw:number)=>number;cw_output_len:()=>number;cw_clear:()=>void;cw_csv_import:()=>number;cw_delimited_preview:(code:number)=>number;cw_delimited_import:(code:number,textOnly:number)=>number;cw_csv_export:()=>number;cw_snapshot:()=>number;
   cw_sheet_count:()=>number;cw_sheet_id:(i:number)=>number;cw_sheet_active:()=>number;cw_sheet_name:(id:number)=>number;cw_sheet_select:(id:number)=>number;cw_sheet_add:()=>number;cw_sheet_rename:()=>number;cw_sheet_delete:()=>number;cw_sheet_move:(i:number)=>number;
@@ -1117,7 +1118,7 @@ function wire(){
   byId('sample').addEventListener('click',sample);
   const templatesDialog=byId<HTMLDialogElement>('templates-dialog');
   byId('templates').addEventListener('click',()=>templatesDialog.showModal());
-  for(const [id,template] of [['cash-template',cashTemplate],['project-template',projectTemplate]] as const)byId(id).addEventListener('click',()=>{
+  for(const [id,template] of [['cash-template',cashTemplate],['project-template',projectTemplate],['service-template',serviceTemplate]] as const)byId(id).addEventListener('click',()=>{
     if(!replaceAllowed())return;try{restore(JSON.stringify(template));templatesDialog.close();dirty=true;render();select(0,0);updateSheetTools();report(template.title+' template loaded.');}catch(err){report(String(err));}
   });
   for(const [id,example] of [['budget-example',budgetExample],['sales-example',salesExample]] as const)byId(id).addEventListener('click',()=>{if(!replaceAllowed())return;try{restore(JSON.stringify(example));dirty=true;render();select(0,0);updateSheetTools();report(example.title+' loaded.');}catch(err){report(String(err));}});

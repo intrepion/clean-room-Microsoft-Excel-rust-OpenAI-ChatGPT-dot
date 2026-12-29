@@ -1413,6 +1413,7 @@ mod tests {
         for json in [
             include_str!("../../../web/src/examples/household-budget.json"),
             include_str!("../../../web/src/examples/sales-dashboard.json"),
+            include_str!("../../../web/src/examples/service-analysis.json"),
         ] {
             let book = cellweave_workbook::decode_workbook(json).unwrap();
             let loaded = decode_xlsx(&encode_xlsx(&book).unwrap()).unwrap();
