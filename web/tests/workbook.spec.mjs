@@ -663,6 +663,21 @@ test('professional functions, dotted autocomplete, error fallback and XLSX round
  await cell(page,0,1).click();await expect(formula).toHaveValue('=STDEV.S(A1:A3)');
 });
 
+test('extended analytics, decision and working-day formulas recalculate and round-trip',async({page})=>{
+ await ready(page);await edit(page,0,0,'East');await edit(page,1,0,'West');await edit(page,2,0,'East');
+ await edit(page,0,1,'2');await edit(page,1,1,'100');await edit(page,2,1,'6');
+ await edit(page,0,2,'=AVERAGEIFS(B1:B3,A1:A3,"East")');await expect(cell(page,0,2)).toHaveText('4');
+ await edit(page,1,2,'=MINIFS(B1:B3,A1:A3,"East")');await expect(cell(page,1,2)).toHaveText('2');
+ await edit(page,2,2,'=IFS(FALSE,1/0,TRUE,MAXIFS(B1:B3,A1:A3,"East"))');await expect(cell(page,2,2)).toHaveText('6');
+ await cell(page,3,2).click();const formula=page.getByLabel('Cell input or formula');await formula.fill('=PERCENTILE.');await expect(page.getByRole('option',{name:'PERCENTILE.INC('})).toBeVisible();await page.getByRole('option',{name:'PERCENTILE.INC('}).click();
+ await formula.fill('=PERCENTILE.INC(B1:B3,0.5)');await page.getByRole('button',{name:'Apply'}).click();await expect(cell(page,3,2)).toHaveText('6');
+ await edit(page,4,2,'=DAY(WORKDAY(DATE(2026,1,9),1))');await expect(cell(page,4,2)).toHaveText('12');
+ await edit(page,5,2,'=NETWORKDAYS(DATE(2026,1,5),DATE(2026,1,9))');await expect(cell(page,5,2)).toHaveText('5');
+ await edit(page,0,1,'10');await expect(cell(page,0,2)).toHaveText('8');await expect(cell(page,1,2)).toHaveText('6');await expect(cell(page,2,2)).toHaveText('10');await expect(cell(page,3,2)).toHaveText('10');
+ await ribbon(page,'File');const [download]=await Promise.all([page.waitForEvent('download'),page.getByRole('button',{name:'Download XLSX',exact:true}).click()]);await page.locator('#xlsx-import').setInputFiles(await download.path());
+ await expect(cell(page,0,2)).toHaveText('8');await expect(cell(page,3,2)).toHaveText('10');await cell(page,3,2).click();await expect(formula).toHaveValue('=PERCENTILE.INC(B1:B3,0.5)');
+});
+
 test('worksheet layout hides, groups, resizes, navigates and saves original logical cells',async({page,context})=>{
  await ready(page);await edit(page,1,1,'40');await edit(page,0,2,'=SUM(B1:B4)');
  await ribbon(page,'Format');await page.getByRole('button',{name:'Worksheet layout'}).click();

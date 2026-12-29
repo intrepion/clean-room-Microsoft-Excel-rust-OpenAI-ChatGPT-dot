@@ -845,19 +845,17 @@ impl<'a> Parser<'a, '_, '_> {
             let original = self.remainder;
             if !self.remainder.starts_with('\'') {
                 let mut name = self.ident().to_owned();
-                // The standardized variance/standard-deviation names have a
-                // dotted suffix. Recognize it only for function tokens.
-                if let Some(tail) = self.remainder.strip_prefix('.')
-                    && (name.eq_ignore_ascii_case("VAR") || name.eq_ignore_ascii_case("STDEV"))
-                    && tail
-                        .as_bytes()
-                        .first()
-                        .is_some_and(|ch| matches!(ch, b'S' | b's' | b'P' | b'p'))
-                    && tail[1..].trim_start().starts_with('(')
-                {
-                    name.push('.');
-                    name.push(tail.as_bytes()[0] as char);
-                    self.remainder = &tail[1..];
+                // Recognize a supported dotted function name only before
+                // its opening parenthesis; do not broaden worksheet addresses.
+                if let Some(tail) = self.remainder.strip_prefix('.') {
+                    let count = tail.bytes().take_while(u8::is_ascii_alphabetic).count();
+                    let candidate = format!("{name}.{}", &tail[..count]);
+                    if tail[count..].trim_start().starts_with('(')
+                        && professional_formulas::supports(&candidate.to_ascii_uppercase())
+                    {
+                        name = candidate;
+                        self.remainder = &tail[count..];
+                    }
                 }
                 if self.take('(') {
                     return self.function(&name);
@@ -1120,9 +1118,13 @@ impl<'a> Parser<'a, '_, '_> {
             name.as_str(),
             "SUMIF"
                 | "COUNTIF"
+                | "AVERAGEIF"
                 | "XLOOKUP"
                 | "SUMIFS"
                 | "COUNTIFS"
+                | "AVERAGEIFS"
+                | "MINIFS"
+                | "MAXIFS"
                 | "INDEX"
                 | "MATCH"
                 | "LET"
@@ -1137,9 +1139,11 @@ impl<'a> Parser<'a, '_, '_> {
         ) {
             let args = self.arguments()?;
             return match name.as_str() {
-                "SUMIF" | "COUNTIF" => self.criteria_function(&name, &args),
+                "SUMIF" | "COUNTIF" | "AVERAGEIF" => self.criteria_function(&name, &args),
                 "XLOOKUP" => self.xlookup(&args),
-                "SUMIFS" | "COUNTIFS" => self.multi_criteria(&name, &args),
+                "SUMIFS" | "COUNTIFS" | "AVERAGEIFS" | "MINIFS" | "MAXIFS" => {
+                    self.multi_criteria(&name, &args)
+                }
                 "INDEX" => self.index(&args),
                 "MATCH" => self.match_position(&args),
                 "LET" => self.let_formula(&args),
@@ -1289,13 +1293,13 @@ impl<'a> Parser<'a, '_, '_> {
         Ok((first.sheet, range))
     }
     fn criteria_function(&mut self, name: &str, args: &[&str]) -> Result<Value, CellError> {
-        let sum = name == "SUMIF";
-        if args.len() < 2 || args.len() > if sum { 3 } else { 2 } {
+        let mut aggregate = advanced_formulas::ConditionalAggregate::new(name);
+        if args.len() < 2 || args.len() > if aggregate.needs_value() { 3 } else { 2 } {
             return Err(CellError::Parse);
         }
         let (source, range) = self.reference_range(args[0])?;
         let criteria = Criteria::from(self.evaluate_arg(args[1])?);
-        let (target, values) = if sum && args.len() == 3 {
+        let (target, values) = if aggregate.needs_value() && args.len() == 3 {
             self.reference_range(args[2])?
         } else {
             (source, range)
@@ -1309,7 +1313,6 @@ impl<'a> Parser<'a, '_, '_> {
         {
             return Err(CellError::Value);
         }
-        let mut total = 0.;
         for r in 0..rows {
             for c in 0..cols {
                 let address = Address {
@@ -1323,23 +1326,22 @@ impl<'a> Parser<'a, '_, '_> {
                 if !criteria.matches(&value) {
                     continue;
                 }
-                if sum {
+                let value = if aggregate.needs_value() {
                     let address = Address {
                         row: values.first().row + r,
                         col: values.first().col + c,
                     };
-                    if let Value::Number(n) = self.ctx.cell(CellRef {
+                    self.ctx.cell(CellRef {
                         sheet: target,
                         address,
-                    })? {
-                        total = finite(total + n)?;
-                    }
+                    })?
                 } else {
-                    total += 1.;
-                }
+                    Value::Blank
+                };
+                aggregate.matched(value)?;
             }
         }
-        Ok(Value::Number(total))
+        aggregate.finish()
     }
     fn xlookup(&mut self, args: &[&str]) -> Result<Value, CellError> {
         if !(3..=4).contains(&args.len()) {

@@ -29,10 +29,91 @@ fn positive_index(value: Value) -> Result<u32, CellError> {
     Ok(n as u32 - 1)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AggregateKind {
+    Sum,
+    Count,
+    Average,
+    Min,
+    Max,
+}
+
+/// Shared accumulation for single- and multi-criterion functions. Count
+/// does not read a separate value cell; numeric aggregates ignore text and blanks.
+pub(super) struct ConditionalAggregate {
+    kind: AggregateKind,
+    count: u32,
+    total: f64,
+}
+impl ConditionalAggregate {
+    pub(super) fn new(name: &str) -> Self {
+        let kind = match name {
+            "SUMIF" | "SUMIFS" => AggregateKind::Sum,
+            "AVERAGEIF" | "AVERAGEIFS" => AggregateKind::Average,
+            "MINIFS" => AggregateKind::Min,
+            "MAXIFS" => AggregateKind::Max,
+            _ => AggregateKind::Count,
+        };
+        Self {
+            kind,
+            count: 0,
+            total: 0.,
+        }
+    }
+    pub(super) fn needs_value(&self) -> bool {
+        self.kind != AggregateKind::Count
+    }
+    pub(super) fn matched(&mut self, value: Value) -> Result<(), CellError> {
+        if self.kind == AggregateKind::Count {
+            self.count += 1;
+            return Ok(());
+        }
+        let Value::Number(number) = value else {
+            return Ok(());
+        };
+        self.count += 1;
+        self.total = match self.kind {
+            AggregateKind::Sum => finite(self.total + number)?,
+            // Weighted update avoids overflowing merely because the sum would
+            // exceed the finite number range.
+            AggregateKind::Average => {
+                let fraction = 1. / f64::from(self.count);
+                finite(self.total * (1. - fraction) + number * fraction)?
+            }
+            AggregateKind::Min => {
+                if self.count == 1 {
+                    number
+                } else {
+                    self.total.min(number)
+                }
+            }
+            AggregateKind::Max => {
+                if self.count == 1 {
+                    number
+                } else {
+                    self.total.max(number)
+                }
+            }
+            AggregateKind::Count => unreachable!("count handled first"),
+        };
+        Ok(())
+    }
+    pub(super) fn finish(self) -> Result<Value, CellError> {
+        if self.kind == AggregateKind::Average && self.count == 0 {
+            return Err(CellError::DivZero);
+        }
+        Ok(Value::Number(if self.kind == AggregateKind::Count {
+            f64::from(self.count)
+        } else {
+            self.total
+        }))
+    }
+}
+
 impl Parser<'_, '_, '_> {
     pub(super) fn multi_criteria(&mut self, name: &str, args: &[&str]) -> Result<Value, CellError> {
-        let sum = name == "SUMIFS";
-        let start = usize::from(sum);
+        let mut aggregate = ConditionalAggregate::new(name);
+        let start = usize::from(aggregate.needs_value());
         let pairs = args
             .get(start..)
             .filter(|p| p.len() >= 2 && p.len().is_multiple_of(2))
@@ -51,7 +132,6 @@ impl Parser<'_, '_, '_> {
                 Criteria::from(self.evaluate_arg(pair[1])?),
             ));
         }
-        let mut total = 0.;
         for row in 0..rows {
             'cell: for col in 0..cols {
                 for (sheet, criterion_range, criterion) in &conditions {
@@ -60,16 +140,15 @@ impl Parser<'_, '_, '_> {
                         continue 'cell;
                     }
                 }
-                if sum {
-                    if let Value::Number(n) = self.ctx.cell(offset(target, range, row, col))? {
-                        total = finite(total + n)?;
-                    }
+                let value = if aggregate.needs_value() {
+                    self.ctx.cell(offset(target, range, row, col))?
                 } else {
-                    total += 1.;
-                }
+                    Value::Blank
+                };
+                aggregate.matched(value)?;
             }
         }
-        Ok(Value::Number(total))
+        aggregate.finish()
     }
 
     pub(super) fn index(&mut self, args: &[&str]) -> Result<Value, CellError> {

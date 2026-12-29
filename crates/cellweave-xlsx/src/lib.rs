@@ -337,6 +337,12 @@ fn translate_functions(formula: &str, export: bool) -> String {
                         "IFNA",
                         "TEXTJOIN",
                         "DAYS",
+                        "MINIFS",
+                        "MAXIFS",
+                        "IFS",
+                        "SWITCH",
+                        "PERCENTILE.INC",
+                        "QUARTILE.INC",
                     ]
                     .iter()
                     .any(|n| plain.eq_ignore_ascii_case(n)))
@@ -1234,6 +1240,55 @@ mod tests {
                 loaded.sheet(id).unwrap().input(address),
                 b.sheet(id).unwrap().input(address)
             );
+        }
+    }
+    #[test]
+    fn analytical_future_functions_preserve_input_and_results() {
+        let mut b = Workbook::default();
+        let id = b.first_sheet();
+        for (address, value) in [
+            ("A1", "2"),
+            ("A2", "4"),
+            ("A3", "6"),
+            ("B1", "East"),
+            ("B2", "West"),
+            ("B3", "East"),
+        ] {
+            b.set(id, a(address), value).unwrap();
+        }
+        let formulas = [
+            (r#"=AVERAGEIFS(A1:A3,B1:B3,"East")"#, 4.),
+            (r#"=MINIFS(A1:A3,B1:B3,"East")"#, 2.),
+            (r#"=MAXIFS(A1:A3,B1:B3,"East")"#, 6.),
+            ("=IFS(FALSE,1/0,TRUE,7)", 7.),
+            (r#"=SWITCH("West","East",1/0,"West",8)"#, 8.),
+            ("=PERCENTILE.INC(A1:A3,0.25)", 3.),
+            ("=QUARTILE.INC(A1:A3,2)", 4.),
+            ("=CORREL(A1:A3,A1:A3)", 1.),
+            ("=NETWORKDAYS(DATE(2026,1,5),DATE(2026,1,9))", 5.),
+        ];
+        for (i, (formula, value)) in formulas.iter().enumerate() {
+            let address = Address::new(i as u32, 2).unwrap();
+            b.set(id, address, formula).unwrap();
+            assert_eq!(b.value(id, address), Value::Number(*value));
+        }
+        let bytes = encode_xlsx(&b).unwrap();
+        let package = Package::read(&bytes).unwrap();
+        for name in [
+            "MINIFS",
+            "MAXIFS",
+            "IFS",
+            "SWITCH",
+            "PERCENTILE.INC",
+            "QUARTILE.INC",
+        ] {
+            assert!(package.parts["xl/worksheets/sheet1.xml"].contains(&format!("_xlfn.{name}(")));
+        }
+        let loaded = decode_xlsx(&bytes).unwrap();
+        for (i, (formula, value)) in formulas.iter().enumerate() {
+            let address = Address::new(i as u32, 2).unwrap();
+            assert_eq!(loaded.input(id, address), *formula);
+            assert_eq!(loaded.value(id, address), Value::Number(*value));
         }
     }
     #[test]

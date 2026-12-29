@@ -53,6 +53,63 @@ impl Parser<'_, '_, '_> {
             .ok_or(CellError::Num)
     }
 
+    /// Weekdays follow the existing 1900-system serial convention. Holiday
+    /// dates are a bounded set; walks charge the formula's work budget.
+    pub(super) fn working_days(&mut self, name: &str, args: &[&str]) -> Result<Value, CellError> {
+        if !(2..=3).contains(&args.len()) {
+            return Err(CellError::Parse);
+        }
+        fn serial(value: f64) -> Result<i64, CellError> {
+            presentation::date_parts(value).ok_or(CellError::Num)?;
+            Ok(value.floor() as i64)
+        }
+        let first = serial(self.evaluate_arg(args[0])?.number()?)?;
+        let second = self.evaluate_arg(args[1])?.number()?;
+        let mut holidays = std::collections::BTreeSet::new();
+        if let Some(arg) = args.get(2) {
+            let dates = ArrayValue::from_value(self.evaluate_array_arg(arg)?);
+            self.ctx.charge(dates.values().len())?;
+            for value in dates.values() {
+                match value {
+                    Value::Number(n) => {
+                        holidays.insert(serial(*n)?);
+                    }
+                    Value::Blank => {}
+                    Value::Text(text) if text.is_empty() => {}
+                    Value::Error(e) => return Err(*e),
+                    _ => return Err(CellError::Value),
+                }
+            }
+        }
+        let working =
+            |day: i64| (1..=5).contains(&(day - 1).rem_euclid(7)) && !holidays.contains(&day);
+        if name == "NETWORKDAYS" {
+            let last = serial(second)?;
+            let (from, to) = (first.min(last), first.max(last));
+            self.ctx.charge((to - from + 1) as usize)?;
+            let days = (from..=to).filter(|&day| working(day)).count() as f64;
+            return Ok(Value::Number(if first <= last { days } else { -days }));
+        }
+        let days = second.trunc();
+        if !(-2_958_465. ..=2_958_465.).contains(&days) {
+            return Err(CellError::Num);
+        }
+        let mut day = first;
+        let mut remaining = days.abs() as usize;
+        let direction = if days < 0. { -1 } else { 1 };
+        while remaining > 0 {
+            self.ctx.charge(1)?;
+            day += direction;
+            if !(1..=2_958_465).contains(&day) {
+                return Err(CellError::Num);
+            }
+            if working(day) {
+                remaining -= 1;
+            }
+        }
+        Ok(Value::Number(day as f64))
+    }
+
     pub(super) fn financial(&mut self, name: &str, args: &[&str]) -> Result<Value, CellError> {
         if name == "NPV" {
             if args.len() < 2 {
