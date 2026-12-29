@@ -1,0 +1,61 @@
+# XLSX interoperability (development milestone v0.3)
+
+Cellweave reads/writes standard Office Open XML ZIP workbooks from public
+format descriptions using the same Rust codec on native desktop and WASM.
+It is not a complete implementation of Microsoft Excel. Native JSON v3
+remains the lossless format for Cellweave documents.
+
+Supported: multiple visible worksheets, text (inline/shared/rich runs flattened),
+finite numbers, booleans, supported formula expressions and their cross-sheet
+references, sparse RGB font/fill styles, generic sans/serif/monospace fonts,
+font size/weight/italic/underline, thin four-sided borders, horizontal alignment,
+wrap, general/two-decimal/currency/percent/1900-system date display, column
+widths, merges, frozen rows/columns, numeric conditional fills, one exact-value
+filter per table range, explicit inline validation lists and five chart types
+based on contiguous same-sheet tables. Exported chart series contain standard
+cell formulas and calculated caches, with original palette and automatic placement.
+Known newer formula function identifiers (XLOOKUP, CONCAT) are normalized at
+function boundaries without modifying quoted text/sheet names.
+
+Limitations: exact visual layout, font brand, digit-based column widths, default
+row heights, print settings, chart anchors/layout and arbitrary external chart
+styling are not guaranteed to match another application. Arbitrary theme colors,
+complex number formats, nonuniform borders, array/shared formulas, non-contiguous
+chart sources, pivot tables, macros, external workbooks, structured tables,
+and complex validation/filter/conditional rules are outside this subset.
+Unsupported cell types/styles and recognized unsupported worksheet features
+are rejected; other presentation-only attributes may be ignored. Validation
+lists must fit the XLSX inline-list limit and cannot contain commas or quotes.
+New formula types are deliberately not evaluated outside the supported
+deterministic engine. Import uses original formulas, never trusts stale caches.
+Neither imports nor exports fetch external resources or execute macros.
+
+ZIP input/output is capped at 8 MiB compressed, 16 MiB per expanded XML part,
+32 MiB total expanded bytes, 256 parts and 4096 distinct styles. Parsing
+bounds XML depth and node count, rejects DTDs/unknown entities, unsafe paths,
+external reachable relationships and known macro/embedded object package
+parts. It never extracts files to disk. A failed import cannot replace the
+current workbook. Browser and desktop export a separate file.
+
+## Independent interoperability
+
+The original examples are checked by the Rust codec tests. On Omarchy,
+LibreOffice Calc independently opened and resaved the exported household
+budget and sales dashboard. Cellweave reopened both resaved files, including
+their two worksheet charts each, merged headers, supported styles and frozen
+panes. Calculated examples included Budget D11=319.5, Dashboard B4=1350 and
+Dashboard D11=6492. The resaved chart files contained the original series
+colors and standard source references. This is evidence from Calc, not a
+claim that Excel or every possible XLSX document is verified.
+
+Reproduce with an isolated directory (LibreOffice optional):
+
+```sh
+qa=$(mktemp -d)
+mkdir "$qa/resaved"
+cargo run --locked -p cellweave-xlsx --example interop -- rich "$qa/budget.xlsx"
+cargo run --locked -p cellweave-xlsx --example interop -- sales "$qa/sales.xlsx"
+libreoffice -env:UserInstallation="file://$qa/profile" --headless --convert-to xlsx --outdir "$qa/resaved" "$qa/budget.xlsx" "$qa/sales.xlsx"
+cargo run --locked -p cellweave-xlsx --example interop -- inspect "$qa/resaved/budget.xlsx"
+cargo run --locked -p cellweave-xlsx --example interop -- inspect "$qa/resaved/sales.xlsx"
+```

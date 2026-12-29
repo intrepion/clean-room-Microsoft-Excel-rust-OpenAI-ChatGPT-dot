@@ -10,7 +10,7 @@ python3 scripts/coverage.py
 python3 scripts/mutation-smoke.py
 ```
 
-Mutation smoke checks three known semantic faults. Visual screenshot baselines, broader property/mutation suites and performance regression comparisons will grow with features; no gate is weakened silently. CI runs formatting, lint, workspace tests across Linux, Windows and macOS, security audits, browser/offline tests, coverage and mutation smoke. Main deployments require successful jobs.
+Mutation smoke checks arithmetic, cycles, sum, stale cache, wrong-sheet references, conditional evaluation, criteria, lookup, cut offsets, sort direction, filter inversion and validation bypass. Visual screenshot baselines, broader property/mutation suites and performance regression comparisons will grow with features; no gate is weakened silently. CI runs formatting, lint, workspace tests across Linux, Windows and macOS, security audits, browser/offline tests, coverage and mutation smoke. Main deployments require successful jobs.
 
 ### Native interchange checks
 
@@ -61,3 +61,16 @@ test warms an old-worker stable-path cache, opens the new shell on the same
 origin, verifies migration and a v2 save/reload offline without clearing
 site data. We also reproduced and verified the fix using the actual v0.1
 deployed Pages artifact in a local origin mirror.
+
+
+### Everyday editing and XLSX
+
+The v3 codec tests sparse presentation, width/freeze/filter/validation,
+merged ranges, conditional formatting, chart specifications, structural
+reference repair and atomic undo/redo. XLSX unit tests cover all five live
+chart types, style words, merge/freeze/filter/validation metadata, nested
+new-function prefixes, malformed inputs and both example documents.
+The browser tests download and reopen actual binary workbooks. See
+[xlsx.md](xlsx.md) for supported features and interoperability checks.
+The native desktop uses the same XLSX codec; file actions test confirmation,
+invalid-file rollback, formatted value preservation and non-overwrite saves.

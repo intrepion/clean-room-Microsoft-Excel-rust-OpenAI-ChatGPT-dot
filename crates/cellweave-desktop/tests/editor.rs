@@ -471,3 +471,36 @@ fn worksheet_ui_rejects_invalid_actions() {
     assert!(e.modal.is_some());
     assert!(e.status.contains("already exists"));
 }
+
+#[test]
+fn xlsx_file_actions_keep_formulas_styles_and_unsaved_data_safe() {
+    let scratch = Scratch::new();
+    let path = scratch.0.join("book.xlsx");
+    let mut e = Editor::default();
+    e.set_cell(cell("A1"), "7").unwrap();
+    e.book
+        .format_range(e.active, cell("A1").address(), cell("A1").address(), 6, 2)
+        .unwrap();
+    assert_eq!(FileAction::ImportXlsx.title(), "Import XLSX");
+    assert_eq!(FileAction::ExportXlsx.title(), "Export XLSX");
+    assert_eq!(FileAction::ImportXlsx.default_name(), "workbook.xlsx");
+    assert_eq!(FileAction::ExportXlsx.default_name(), "workbook.xlsx");
+    e.save_path(&path, FileAction::ExportXlsx, false).unwrap();
+    assert!(e.save_path(&path, FileAction::ExportXlsx, false).is_err());
+    assert!(e.dirty);
+    let mut next = Editor::default();
+    next.set_cell(cell("A1"), "old").unwrap();
+    next.request_file(FileAction::ImportXlsx);
+    next.field().unwrap().insert(path.to_str().unwrap());
+    assert!(!next.submit_modal(Grid::new(800., 600.)));
+    assert_eq!(next.raw(), "old");
+    assert!(!next.submit_modal(Grid::new(800., 600.)));
+    assert_eq!(next.raw(), "7");
+    assert_eq!(next.sheet().style(cell("A1").address()).words()[6], 2);
+    assert!(next.dirty);
+    assert!(next.path.is_none());
+    let broken = scratch.0.join("broken.xlsx");
+    fs::write(&broken, b"bad").unwrap();
+    assert!(next.load_path(&broken, FileAction::ImportXlsx).is_err());
+    assert_eq!(next.raw(), "7");
+}

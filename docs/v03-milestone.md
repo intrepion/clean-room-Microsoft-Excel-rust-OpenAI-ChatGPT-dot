@@ -165,3 +165,31 @@ Raise XLSX branch coverage substantially with presentation and malicious/
 corrupted fixture tests before opening PR; target >=85% branches, >=95% lines.
 Next: XLSX presentation interoperability and fuller independent fixtures,
 then desktop parity/review, complete all exact-head CI. No new release.
+
+## Checkpoint (Dec 28, 7:13 PM PST)
+
+Rich standard XLSX writes/reads sparse style words, column widths, merges,
+freeze panes, exact-value filter, conditional numeric fills, inline validation
+lists and all five chart types with standard DrawingML references/caches.
+Both original example documents roundtrip through the Rust codec, then were
+independently opened/resaved by LibreOffice and reopened by Cellweave.
+Budget D11=319.5; Dashboard B4=1350, D11=6492; chart colors and sources
+retained. Nested XLOOKUP/CONCAT future-function prefixes are translated only
+at function boundaries and tested against stale caches and quoted literals.
+Targeted browser plain/rich XLSX tests 2/2. XLSX coverage now 1783/1832
+lines (97.33%) and 352/390 branches (90.26%); increased its floors to 97/90.
+All workspace coverage gates pass without changing existing floors;
+native desktop 559/569 lines, 96/96 branches; WASM 1212/1212 and 118/118.
+Cargo audit passed (only existing ttf-parser maintenance warning).
+
+Native desktop now has explicit XLSX import/export menu buttons, shortcuts,
+--open support and safe bounded binary import/atomic save, plus rendering
+of supported numeric display, foreground/fill/borders/underline/alignment
+and conditional fill. Ten model tests passed; native release clippy passed.
+Web remains the feature-complete leading UI; native width geometry, range
+editing, chart gallery and other presentation controls are not yet on par.
+Native release build and smoke/offscreen GPU checks are running, then full
+34-case root and Pages browser suites. Exact real-world compatibility limits
+documented in docs/xlsx.md. Next: verify those runs, finish practical native
+editing/rendering parity and final code/test review, then open the cohesive
+PR and deploy only after exact passing checks. No release/new tag.

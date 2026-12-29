@@ -408,23 +408,47 @@ impl Draw<'_> {
                     continue;
                 };
                 let selected = p == e.selected;
-                if selected {
+                let style = e.book.display_style(e.active, p.address());
+                let [flags, _, size, fg, bg, align, _] = style.words();
+                if bg != cellweave_core::DEFAULT_BACKGROUND {
+                    self.rect(x + 1., y + 1., CELL_W - 1., CELL_H - 1., bg);
+                } else if selected {
                     self.rect(x + 1., y + 1., CELL_W - 1., CELL_H - 1., 0xf1f9f5);
                 }
                 let value = e.cached_value(p);
-                let v = value.to_string();
-                let right = matches!(value, Value::Number(_) | Value::Bool(_));
+                let v = style.display(value);
+                let size = (size as f32).min(CELL_H - 6.);
+                let width = self.atlas.width(&v, size, self.scale);
                 let ink = if matches!(value, Value::Error(_)) {
                     0xa23243
                 } else {
-                    0x172c27
+                    fg
                 };
-                let tx = if right {
-                    x + (CELL_W - 8. - self.atlas.width(&v, 15., self.scale)).max(7.)
-                } else {
-                    x + 7.
+                let tx = match align {
+                    2 => x + ((CELL_W - width) / 2.).max(7.),
+                    3 => x + (CELL_W - 8. - width).max(7.),
+                    0 if matches!(value, Value::Number(_) | Value::Bool(_)) => {
+                        x + (CELL_W - 8. - width).max(7.)
+                    }
+                    _ => x + 7.,
                 };
-                self.text(&v, tx, y + 7., 15., (x + CELL_W - 6. - tx).max(0.), ink);
+                let ty = y + (CELL_H - size) / 2.;
+                self.text(&v, tx, ty, size, (x + CELL_W - 6. - tx).max(0.), ink);
+                if flags & 1 != 0 {
+                    self.text(&v, tx + 0.5, ty, size, (x + CELL_W - 6.5 - tx).max(0.), ink);
+                }
+                if flags & 4 != 0 {
+                    self.rect(
+                        tx,
+                        (ty + size).min(y + CELL_H - 2.),
+                        width.min((x + CELL_W - 6. - tx).max(0.)),
+                        1.,
+                        ink,
+                    );
+                }
+                if flags & 16 != 0 {
+                    self.border(Rect::new(x, y, CELL_W, CELL_H), 1., fg);
+                }
                 if selected {
                     self.border(Rect::new(x, y, CELL_W, CELL_H), 2., 0x118675);
                     self.rect(x + CELL_W - 5., y + CELL_H - 5., 5., 5., 0x118675);
@@ -464,7 +488,7 @@ impl Draw<'_> {
             Modal::Address(t) => ("Go to cell", "Type an address such as XFD1048576.", Some(t)),
             Modal::File { action, field, .. } => (
                 action.title(),
-                "Type a local path. JSON preserves formulas; CSV exports values.",
+                "Type a local path. JSON/XLSX preserve formulas; CSV exports values.",
                 Some(field),
             ),
             Modal::SheetName { rename, field } => (
@@ -510,15 +534,17 @@ impl Draw<'_> {
         );
     }
 }
-pub fn toolbar() -> [(&'static str, f32, f32); 7] {
+pub fn toolbar() -> [(&'static str, f32, f32); 9] {
     [
-        ("New", 14., 62.),
-        ("Open", 82., 67.),
-        ("Save", 155., 70.),
-        ("Import CSV", 231., 103.),
-        ("Export CSV", 340., 105.),
-        ("Undo", 451., 73.),
-        ("Redo", 530., 73.),
+        ("New", 10., 48.),
+        ("Open", 62., 54.),
+        ("Save", 120., 54.),
+        ("CSV in", 178., 68.),
+        ("CSV out", 250., 72.),
+        ("Undo", 326., 55.),
+        ("Redo", 385., 55.),
+        ("XLSX in", 444., 84.),
+        ("XLSX out", 532., 94.),
     ]
 }
 pub fn sheet_toolbar() -> [(&'static str, f32, f32); 7] {

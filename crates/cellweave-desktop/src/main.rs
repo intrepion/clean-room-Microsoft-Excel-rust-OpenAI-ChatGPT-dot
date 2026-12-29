@@ -228,6 +228,8 @@ impl App {
                         4 => self.file(FileAction::ExportCsv),
                         5 => self.editor.undo(g),
                         6 => self.editor.redo(g),
+                        7 => self.file(FileAction::ImportXlsx),
+                        8 => self.file(FileAction::ExportXlsx),
                         _ => {}
                     }
                     return;
@@ -338,6 +340,8 @@ impl App {
                         })
                     }
                     "s" => self.file(FileAction::Save),
+                    "i" if shift => self.file(FileAction::ImportXlsx),
+                    "e" if shift => self.file(FileAction::ExportXlsx),
                     "i" => self.file(FileAction::ImportCsv),
                     "e" => self.file(FileAction::ExportCsv),
                     "z" if shift => self.editor.redo(g),
@@ -801,6 +805,11 @@ fn run() -> Result<(), String> {
                 .is_some_and(|s| s.eq_ignore_ascii_case("csv"))
             {
                 FileAction::ImportCsv
+            } else if path
+                .extension()
+                .is_some_and(|s| s.eq_ignore_ascii_case("xlsx"))
+            {
+                FileAction::ImportXlsx
             } else {
                 FileAction::Open
             };

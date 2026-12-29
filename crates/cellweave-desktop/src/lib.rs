@@ -174,6 +174,8 @@ pub enum FileAction {
     Save,
     ImportCsv,
     ExportCsv,
+    ImportXlsx,
+    ExportXlsx,
 }
 impl FileAction {
     pub fn title(self) -> &'static str {
@@ -182,12 +184,15 @@ impl FileAction {
             Self::Save => "Save workbook",
             Self::ImportCsv => "Import CSV",
             Self::ExportCsv => "Export CSV",
+            Self::ImportXlsx => "Import XLSX",
+            Self::ExportXlsx => "Export XLSX",
         }
     }
     pub fn default_name(self) -> &'static str {
         match self {
             Self::Open | Self::Save => "workbook.cellweave.json",
             Self::ImportCsv | Self::ExportCsv => "sheet.csv",
+            Self::ImportXlsx | Self::ExportXlsx => "workbook.xlsx",
         }
     }
 }
@@ -583,7 +588,10 @@ impl Editor {
                     });
                     return false;
                 }
-                let reading = matches!(action, FileAction::Open | FileAction::ImportCsv);
+                let reading = matches!(
+                    action,
+                    FileAction::Open | FileAction::ImportCsv | FileAction::ImportXlsx
+                );
                 let confirm = if reading { self.dirty } else { path.exists() };
                 if confirm && !confirmed {
                     self.status = if reading {
@@ -620,20 +628,28 @@ impl Editor {
         false
     }
     pub fn load_path(&mut self, path: &Path, action: FileAction) -> Result<(), String> {
-        let text = read_bounded(path)?;
+        let bytes = read_bounded(path)?;
         match action {
             FileAction::Open => {
-                let next = decode_workbook(&text).map_err(|e| e.to_string())?;
+                let next = decode_workbook(as_text(&bytes)?).map_err(|e| e.to_string())?;
                 self.active = next.first_sheet();
                 self.book = next;
                 self.path = Some(path.to_owned());
                 self.dirty = false;
             }
             FileAction::ImportCsv => {
-                let next = Sheet::from_csv(&text).map_err(|e| format!("CSV import: {e:?}"))?;
+                let next =
+                    Sheet::from_csv(as_text(&bytes)?).map_err(|e| format!("CSV import: {e:?}"))?;
                 self.book
                     .replace_sheet(self.active, next)
                     .map_err(|e| e.to_string())?;
+                self.dirty = true;
+            }
+            FileAction::ImportXlsx => {
+                let next = cellweave_xlsx::decode_xlsx(&bytes).map_err(|e| e.to_string())?;
+                self.active = next.first_sheet();
+                self.book = next;
+                self.path = None;
                 self.dirty = true;
             }
             _ => return Err("Not an import action".into()),
@@ -650,15 +666,21 @@ impl Editor {
         action: FileAction,
         replace: bool,
     ) -> Result<(), String> {
-        let text = match action {
-            FileAction::Save => encode_workbook(&self.book).map_err(|e| e.to_string())?,
+        let data = match action {
+            FileAction::Save => encode_workbook(&self.book)
+                .map_err(|e| e.to_string())?
+                .into_bytes(),
             FileAction::ExportCsv => self
                 .book
                 .to_csv(self.active)
-                .map_err(|e| format!("CSV export: {e:?}"))?,
+                .map_err(|e| format!("CSV export: {e:?}"))?
+                .into_bytes(),
+            FileAction::ExportXlsx => {
+                cellweave_xlsx::encode_xlsx(&self.book).map_err(|e| e.to_string())?
+            }
             _ => return Err("Not an export action".into()),
         };
-        atomic_write(path, text.as_bytes(), replace)?;
+        atomic_write(path, &data, replace)?;
         if action == FileAction::Save {
             self.path = Some(path.to_owned());
             self.dirty = false;
@@ -667,7 +689,7 @@ impl Editor {
     }
 }
 
-fn read_bounded(path: &Path) -> Result<String, String> {
+fn read_bounded(path: &Path) -> Result<Vec<u8>, String> {
     let mut bytes = Vec::new();
     File::open(path)
         .map_err(|e| format!("Could not open: {e}"))?
@@ -677,7 +699,10 @@ fn read_bounded(path: &Path) -> Result<String, String> {
     if bytes.len() > MAX_WORKBOOK_BYTES {
         return Err("File exceeds 8 MiB limit".into());
     }
-    String::from_utf8(bytes).map_err(|_| "File is not UTF-8".into())
+    Ok(bytes)
+}
+fn as_text(bytes: &[u8]) -> Result<&str, String> {
+    std::str::from_utf8(bytes).map_err(|_| "File is not UTF-8".into())
 }
 fn atomic_write(path: &Path, data: &[u8], replace: bool) -> Result<(), String> {
     let parent = path.parent().unwrap_or(Path::new("."));
