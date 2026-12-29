@@ -1374,3 +1374,32 @@ mod print_codec_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod analytics_example_tests {
+    use super::*;
+    #[test]
+    fn northstar_example_is_live_and_deterministic() {
+        let mut book = decode_workbook(include_str!(
+            "../../../web/public/examples/northstar-analytics.json"
+        ))
+        .unwrap();
+        let id = book.first_sheet();
+        let a = |s| Address::parse(s).unwrap();
+        assert_eq!(book.sheet(2).unwrap().len(), 24010);
+        let west = book.value(id, a("G2")).to_string();
+        assert_eq!(book.value(id, a("B19")).to_string(), west);
+        assert_eq!(west, "138970");
+        assert_eq!(book.value(id, a("B6")).to_string(), "14240");
+        assert_eq!(book.spill_shape(id, a("F6")), Some((6, 1)));
+        assert!(book.spill_shape(3, a("A2")).is_some());
+        let pivot = book.pivot_data("Revenue by region and product").unwrap();
+        assert_eq!(pivot.rows.len(), 4);
+        assert_eq!(pivot.columns.len(), 6);
+        book.set(id, a("B2"), "East").unwrap();
+        let east = book.value(id, a("G2")).to_string();
+        assert_eq!(east, "132678");
+        assert_eq!(book.value(id, a("B6")).to_string(), "11454");
+        assert_eq!(book.value(id, a("B19")).to_string(), east);
+    }
+}

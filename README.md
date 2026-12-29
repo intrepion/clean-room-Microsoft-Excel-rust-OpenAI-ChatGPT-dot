@@ -72,3 +72,14 @@ inputs/formulas, formatting, or transposed inputs/values. Text values retain
 their type and formula references adjust to the destination; pasted error
 values are literal error labels. Merged ranges require regular paste.
 Ctrl/Command+G focuses the address box.
+
+### Northstar field supply (business analytics example)
+
+The original, entirely synthetic **Business analytics (2,400 orders)** example
+ships as a separately fetched, offline-cached fixture (generated reproducibly by
+`python scripts/generate-analytics-example.py`). It includes a structured
+transaction table, a live region dropdown and month/product charts, a named
+selection, SUMIFS/COUNTIFS/LET formula metrics, dynamic unique product and
+filtered revenue arrays, and a live region-by-product revenue pivot. Change
+West to East in Dashboard B2 to see all dependent metrics recalculate. No
+customer data, external services, macros or copied dataset are used.
