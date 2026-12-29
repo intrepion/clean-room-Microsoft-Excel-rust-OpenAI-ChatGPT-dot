@@ -111,6 +111,7 @@ pub(super) struct Presentation {
     pub validations: Vec<ValidationRule>,
     pub filter: Option<FilterRule>,
     pub frozen: (u32, u32),
+    pub charts: Vec<ChartSpec>,
 }
 impl Presentation {
     pub fn len(&self) -> usize {
@@ -121,6 +122,7 @@ impl Presentation {
             + self.validations.len()
             + usize::from(self.filter.is_some())
             + usize::from(self.frozen != (0, 0))
+            + self.charts.len()
     }
     pub fn weight(&self) -> usize {
         self.styles.len() * 96
@@ -134,6 +136,11 @@ impl Presentation {
                 .sum::<usize>()
             + self.filter.as_ref().map_or(0, |f| 64 + f.query.len())
             + 32
+            + self
+                .charts
+                .iter()
+                .map(|c| 64 + c.title.len())
+                .sum::<usize>()
     }
     pub fn set_style(&mut self, address: Address, style: CellStyle) -> Result<(), CellError> {
         if style == CellStyle::default() {
@@ -242,6 +249,17 @@ impl Presentation {
                 *count += 1;
             } else {
                 *count -= 1;
+            }
+        }
+        for chart in &self.charts {
+            if let Some(range) = chart.range.shifted(edit) {
+                if let Some(chart) = ChartSpec::new(range, chart.kind, chart.title.clone()) {
+                    next.charts.push(chart);
+                } else if edit.insert {
+                    return Err(CellError::Limit);
+                }
+            } else if edit.insert {
+                return Err(CellError::Limit);
             }
         }
         next.set_frozen(frozen.0, frozen.1)?;
@@ -479,4 +497,48 @@ impl FilterRule {
     pub fn query(&self) -> &str {
         &self.query
     }
+}
+
+/// Chart type codes: column, bar, line, pie, scatter. The selected table has
+/// a header row, category/x column, and one or more numeric series.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChartSpec {
+    range: CellRange,
+    kind: u8,
+    title: String,
+}
+impl ChartSpec {
+    pub fn new(range: CellRange, kind: u8, title: String) -> Option<Self> {
+        if kind > 4
+            || title.len() > 128
+            || title.contains('\0')
+            || range.first().row() == range.last().row()
+            || range.first().col() == range.last().col()
+            || range.area() > 2048
+            || range.last().col() - range.first().col() > 16
+        {
+            return None;
+        }
+        Some(Self { range, kind, title })
+    }
+    pub fn range(&self) -> CellRange {
+        self.range
+    }
+    pub fn kind(&self) -> u8 {
+        self.kind
+    }
+    pub fn title(&self) -> &str {
+        &self.title
+    }
+}
+#[derive(Clone, Debug, PartialEq)]
+pub struct ChartSeries {
+    pub name: String,
+    pub values: Vec<Option<f64>>,
+}
+#[derive(Clone, Debug, PartialEq)]
+pub struct ChartData {
+    pub labels: Vec<String>,
+    pub x: Vec<Option<f64>>,
+    pub series: Vec<ChartSeries>,
 }

@@ -1208,3 +1208,153 @@ fn filter_and_frozen_panes_are_persistent_undoable_and_follow_structure() {
     assert!(FilterRule::new(r("A1", "A10002"), 0, "x".into()).is_none());
     assert!(FilterRule::new(r("A1", "A2"), 1, "x".into()).is_none());
 }
+
+#[test]
+fn chart_data_tracks_formula_changes_and_structural_range_edits() {
+    use cellweave_core::{Address, Axis, CellRange, ChartSpec, Workbook, WorkbookEditError};
+    let a = |s| Address::parse(s).unwrap();
+    let r = |x, y| CellRange::new(a(x), a(y));
+    let mut book = Workbook::default();
+    let id = book.first_sheet();
+    for (c, v) in [
+        ("A1", "Month"),
+        ("B1", "Sales"),
+        ("A2", "Jan"),
+        ("B2", "5"),
+        ("A3", "Feb"),
+        ("B3", "=B2*2"),
+    ] {
+        book.set(id, a(c), v).unwrap();
+    }
+    let chart = ChartSpec::new(r("A1", "B3"), 0, "Sales".into()).unwrap();
+    book.edit_chart(id, 0, Some(chart.clone())).unwrap();
+    let data = book.chart_data(id, 0).unwrap();
+    assert_eq!(data.labels, ["Jan", "Feb"]);
+    assert_eq!(data.series[0].values, [Some(5.), Some(10.)]);
+    assert_eq!(data.x, [None, None]);
+    book.set(id, a("B2"), "6").unwrap();
+    assert_eq!(
+        book.chart_data(id, 0).unwrap().series[0].values,
+        [Some(6.), Some(12.)]
+    );
+    book.edit_axis(id, Axis::Row, 1, true).unwrap();
+    assert_eq!(
+        book.chart_data(id, 0).unwrap().series[0].values,
+        [None, Some(6.), Some(12.)]
+    );
+    book.undo().unwrap();
+    assert_eq!(
+        book.chart_data(id, 0).unwrap().series[0].values,
+        [Some(6.), Some(12.)]
+    );
+    let other = book.add_sheet("Other").unwrap();
+    assert_eq!(
+        book.move_range(id, r("A2", "B3"), other, a("A1")),
+        Err(WorkbookEditError::PartialReference)
+    );
+    book.move_range(id, r("A1", "B3"), other, a("C1")).unwrap();
+    assert_eq!(book.sheet(id).unwrap().charts().count(), 0);
+    assert_eq!(
+        book.chart_data(other, 0).unwrap().series[0].values,
+        [Some(6.), Some(12.)]
+    );
+    book.edit_chart(other, 0, None).unwrap();
+    assert!(book.chart_data(other, 0).is_err());
+    book.undo().unwrap();
+    book.edit_chart(
+        other,
+        0,
+        Some(ChartSpec::new(r("C1", "D3"), 4, "Scatter".into()).unwrap()),
+    )
+    .unwrap();
+    assert_eq!(
+        book.sheet(other).unwrap().charts().next().unwrap().kind(),
+        4
+    );
+    assert!(book.edit_chart(other, 2, None).is_err());
+    assert!(book.edit_chart(999, 0, Some(chart)).is_err());
+}
+
+#[test]
+fn chart_limits_and_data_metadata_edge_cases() {
+    use cellweave_core::{
+        Address, Axis, CellRange, ChartSpec, FilterRule, Sheet, ValidationRule, Workbook,
+        WorkbookEditError,
+    };
+    let a = |s| Address::parse(s).unwrap();
+    let r = |x, y| CellRange::new(a(x), a(y));
+    for (range, kind, title) in [
+        (r("A1", "B2"), 5, "bad".into()),
+        (r("A1", "B2"), 0, "x".repeat(129)),
+        (r("A1", "B2"), 0, "\0".into()),
+        (r("A1", "B1"), 0, "row".into()),
+        (r("A1", "A2"), 0, "col".into()),
+        (r("A1", "B1200"), 0, "huge".into()),
+        (r("A1", "R2"), 0, "wide".into()),
+    ] {
+        assert!(ChartSpec::new(range, kind, title).is_none());
+    }
+    let chart = ChartSpec::new(r("A1", "B2"), 0, "chart".into()).unwrap();
+    let mut sheet = Sheet::default();
+    for _ in 0..32 {
+        sheet.add_chart(chart.clone()).unwrap();
+    }
+    assert!(sheet.add_chart(chart.clone()).is_err());
+    let mut book = Workbook::default();
+    let id = book.first_sheet();
+    book.edit_chart(id, 0, Some(chart)).unwrap();
+    book.edit_axis(id, Axis::Row, 1, false).unwrap();
+    assert_eq!(book.sheet(id).unwrap().charts().count(), 0);
+    book.edit_chart(
+        id,
+        0,
+        Some(ChartSpec::new(r("A1", "B1024"), 0, "full".into()).unwrap()),
+    )
+    .unwrap();
+    assert_eq!(
+        book.edit_axis(id, Axis::Row, 1, true),
+        Err(WorkbookEditError::Limit)
+    );
+    book.edit_chart(
+        id,
+        0,
+        Some(ChartSpec::new(r("XFC1", "XFD2"), 0, "last".into()).unwrap()),
+    )
+    .unwrap();
+    assert_eq!(
+        book.edit_axis(id, Axis::Column, 0, true),
+        Err(WorkbookEditError::Limit)
+    );
+    book.edit_chart(id, 0, None).unwrap();
+    book.merge(id, r("A1", "B2")).unwrap();
+    assert!(book.freeze(id, 1, 1).is_err());
+    assert!(
+        book.filter(
+            id,
+            Some(FilterRule::new(r("C1", "D2"), 2, "x".into()).unwrap())
+        )
+        .is_err()
+    );
+    book.unmerge(id, r("A1", "B2")).unwrap();
+    book.freeze(id, 1, 1).unwrap();
+    assert!(book.merge(id, r("A1", "B2")).is_err());
+    assert!(FilterRule::new(r("B1", "C2"), 0, "x".into()).is_none());
+    assert!(FilterRule::new(r("B1", "C2"), 1, "x".repeat(16385)).is_none());
+    assert!(
+        book.replace_all(id, &"x".repeat(16385), "x", false)
+            .is_err()
+    );
+    assert!(
+        book.find_next(id, &"x".repeat(16385), a("A1"), false)
+            .is_err()
+    );
+    book.set(id, a("A1"), "hello").unwrap();
+    assert_eq!(book.replace_all(id, "hello", "hello", true).unwrap(), 0);
+    book.add_validation(
+        id,
+        ValidationRule::new(r("B20", "B20"), vec!["yes".into()]).unwrap(),
+    )
+    .unwrap();
+    book.edit_axis(id, Axis::Row, 19, false).unwrap();
+    assert_eq!(book.sheet(id).unwrap().validations().count(), 0);
+}
