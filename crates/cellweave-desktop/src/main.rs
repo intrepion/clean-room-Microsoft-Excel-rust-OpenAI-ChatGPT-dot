@@ -20,6 +20,56 @@ use winit::{
 
 const MAX_FIELD_PASTE: usize = 16_384;
 
+/// System text carries no trustworthy provenance. Even byte-identical text
+/// must not consume a pending rich cut. Only explicit Paste rich moves cells.
+fn paste_system_text(editor: &mut Editor, text: Option<&str>, grid: Grid) {
+    if let Some(text) = text {
+        editor.paste_text(text, grid);
+    } else {
+        editor.status =
+            "System clipboard has no text; use Paste rich for the internal snapshot".into();
+    }
+}
+
+#[cfg(test)]
+mod clipboard_provenance_tests {
+    use super::*;
+    #[test]
+    fn equal_external_text_is_not_a_pending_cut() {
+        let g = Grid::new(1000., 700.);
+        let mut e = Editor::default();
+        let source = Position::default();
+        let target = Position { row: 0, col: 1 };
+        e.set_cell(source, "10").unwrap();
+        e.copy_selection(true);
+        e.select(target, g);
+        paste_system_text(&mut e, Some("10"), g);
+        assert_eq!(e.sheet().input(source.address()), "10");
+        assert_eq!(e.sheet().input(target.address()), "10");
+        e.undo(g);
+        assert_eq!(e.sheet().input(source.address()), "10");
+        assert_eq!(e.sheet().input(target.address()), "");
+    }
+    #[test]
+    fn unavailable_system_text_never_moves_and_explicit_rich_paste_does() {
+        let g = Grid::new(1000., 700.);
+        let mut e = Editor::default();
+        let source = Position::default();
+        let target = Position { row: 0, col: 1 };
+        e.set_cell(source, "10").unwrap();
+        e.copy_selection(true);
+        e.select(target, g);
+        paste_system_text(&mut e, None, g);
+        assert_eq!(e.sheet().input(source.address()), "10");
+        assert_eq!(e.sheet().input(target.address()), "");
+        e.paste_selection(g);
+        assert_eq!(e.sheet().input(source.address()), "");
+        assert_eq!(e.sheet().input(target.address()), "10");
+        e.undo(g);
+        assert_eq!(e.sheet().input(source.address()), "10");
+        assert_eq!(e.sheet().input(target.address()), "");
+    }
+}
 struct WindowGpu {
     window: Arc<Window>,
     instance: Instance,
@@ -159,7 +209,6 @@ struct App {
     window_smoke: bool,
     proxy: EventLoopProxy<accesskit_winit::Event>,
     clipboard: Option<arboard::Clipboard>,
-    owned_clipboard: Option<String>,
 }
 impl App {
     fn new(
@@ -178,7 +227,6 @@ impl App {
             window_smoke,
             proxy,
             clipboard: None,
-            owned_clipboard: None,
         }
     }
     fn system_clipboard(&mut self) -> Option<&mut arboard::Clipboard> {
@@ -192,45 +240,30 @@ impl App {
             return;
         }
         self.editor.copy_selection(cut);
-        self.owned_clipboard = None;
         match self.editor.selection_text() {
             Ok(text) => {
                 if self
                     .system_clipboard()
-                    .is_some_and(|clip| clip.set_text(text.clone()).is_ok())
+                    .is_some_and(|clip| clip.set_text(text).is_ok())
                 {
-                    self.owned_clipboard = Some(text);
                     self.editor.status = if cut {
-                        "Cut; paste in Cellweave to move"
+                        "Cut staged; Paste rich moves cells"
                     } else {
                         "Copied to system clipboard"
                     }
                     .into();
                 } else {
-                    self.editor.status =
-                        "System clipboard unavailable; internal copy retained".into();
+                    self.editor.status = "System clipboard unavailable; use Paste rich".into();
                 }
             }
             Err(error) => self.editor.status = error,
         }
     }
     fn paste(&mut self, grid: Grid) {
-        let external = self.system_clipboard().map(|clip| clip.get_text());
-        match external {
-            Some(Ok(text)) => {
-                if self.owned_clipboard.as_deref() == Some(text.as_str()) {
-                    self.editor.paste_selection(grid);
-                } else {
-                    self.editor.paste_text(&text, grid);
-                    self.owned_clipboard = None;
-                }
-            }
-            Some(Err(_)) if self.owned_clipboard.is_some() => {
-                // A changed/unavailable system clipboard must not move stale cut data.
-                self.editor.status = "System clipboard no longer contains text".into();
-            }
-            _ => self.editor.paste_selection(grid),
-        }
+        let external = self
+            .system_clipboard()
+            .and_then(|clip| clip.get_text().ok());
+        paste_system_text(&mut self.editor, external.as_deref(), grid);
     }
     fn ribbon(&mut self, index: usize, grid: Grid) {
         if !self.accept_edit() {
@@ -240,12 +273,13 @@ impl App {
             0 => self.copy(false),
             1 => self.copy(true),
             2 => self.paste(grid),
-            3 => self.editor.format_selection(8, 1),
-            4 => self.editor.format_selection(9, 1),
-            5 => self.editor.format_selection(6, 2),
-            6 => self.editor.format_selection(6, 3),
-            7 => self.editor.format_selection(6, 0),
-            8 => self.editor.format_selection(4, 0xd6e9e3),
+            3 => self.editor.paste_selection(grid),
+            4 => self.editor.format_selection(8, 1),
+            5 => self.editor.format_selection(9, 1),
+            6 => self.editor.format_selection(6, 2),
+            7 => self.editor.format_selection(6, 3),
+            8 => self.editor.format_selection(6, 0),
+            9 => self.editor.format_selection(4, 0xd6e9e3),
             _ => {}
         }
     }
@@ -592,6 +626,7 @@ impl App {
                     "q" if self.editor.request_quit() => events.exit(),
                     "c" => self.copy(false),
                     "x" => self.copy(true),
+                    "v" if self.modifiers.alt_key() => self.editor.paste_selection(g),
                     "v" => self.paste(g),
                     "d" => self.editor.fill_direction(Axis::Row, g),
                     "r" => self.editor.fill_direction(Axis::Column, g),

@@ -13,7 +13,7 @@ analysis metadata even when the UI does not expose its creation controls.
   XLSX follows the known interchange limitations.
 - Desktop: raw-wgpu formatting ribbon and clickable worksheet-tool dialog
   presets, text-only platform clipboard plus rich in-app range snapshots,
-  atomic external TSV paste, and AccessKit semantics. Accessible cells use
+  atomic external TSV paste, explicit rich paste for internal cut/move (text equality is never treated as ownership), and AccessKit semantics. Accessible cells use
   stable logical addresses and update only when an accessibility client is
   active. Selection, values, formula edits, toolbar and dialog actions are
   exposed. No claim of physical screen-reader certification.

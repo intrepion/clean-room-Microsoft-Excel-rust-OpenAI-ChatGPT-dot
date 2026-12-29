@@ -1124,17 +1124,18 @@ pub fn sheet_toolbar() -> [(&'static str, f32, f32); 9] {
         ("Charts", 490., 84.),
     ]
 }
-pub fn format_toolbar() -> [(&'static str, f32, f32); 9] {
+pub fn format_toolbar() -> [(&'static str, f32, f32); 10] {
     [
-        ("Copy", 10., 54.),
-        ("Cut", 68., 48.),
-        ("Paste", 120., 58.),
-        ("Bold", 182., 52.),
-        ("Unbold", 238., 68.),
-        ("Currency", 310., 80.),
-        ("Percent", 394., 76.),
-        ("General", 474., 78.),
-        ("Fill", 556., 48.),
+        ("Copy", 10., 48.),
+        ("Cut", 62., 42.),
+        ("Paste", 108., 52.),
+        ("Paste rich", 164., 82.),
+        ("Bold", 250., 46.),
+        ("Unbold", 300., 62.),
+        ("Currency", 366., 72.),
+        ("Percent", 442., 68.),
+        ("General", 514., 66.),
+        ("Fill", 584., 44.),
     ]
 }
 /// Discoverable command presets; clicking fills the existing editable dialog
