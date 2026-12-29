@@ -13,8 +13,8 @@ pub use presentation::{
 pub use references::{Axis, CellRange, translate_formula};
 use workbook::BookData;
 pub use workbook::{
-    MAX_BOOK_CELLS, MAX_BOOK_INPUT, MAX_NAMES, MAX_SHEETS, NamedRange, SheetId, Workbook,
-    WorkbookEditError,
+    MAX_BOOK_CELLS, MAX_BOOK_INPUT, MAX_NAMES, MAX_SHEETS, MAX_TABLES, NamedRange, SheetId,
+    TableSpec, Workbook, WorkbookEditError,
 };
 
 pub const ROWS: u32 = 1_048_576;
@@ -317,6 +317,12 @@ impl<'s> Source<'s> {
                 .map_or("", |sheet| sheet.input(cell.address)),
         }
     }
+    fn table(self, name: &str) -> Option<(SheetId, CellRange)> {
+        match self {
+            Self::Sheet(_) => None,
+            Self::Book(book) => book.table(name),
+        }
+    }
     fn named_range(self, scope: SheetId, name: &str) -> Option<(SheetId, CellRange)> {
         match self {
             Self::Sheet(_) => None,
@@ -362,6 +368,7 @@ impl Evaluation<'_> {
             let mut p = Parser {
                 remainder: formula,
                 sheet: a.sheet,
+                origin: a.address,
                 locals: None,
                 ctx: self,
             };
@@ -474,6 +481,7 @@ fn compare_values(a: &Value, b: &Value) -> std::cmp::Ordering {
 struct Parser<'a, 's, 'e> {
     remainder: &'a str,
     sheet: SheetId,
+    origin: Address,
     locals: Option<Rc<BTreeMap<String, Value>>>,
     ctx: &'e mut Evaluation<'s>,
 }
@@ -609,6 +617,15 @@ impl<'a> Parser<'a, '_, '_> {
                 .first()
                 .is_some_and(|b| b.is_ascii_alphabetic() || *b == b'_' || *b == b'$')
         {
+            if let Some((sheet, range)) = self.structured_prefix()? {
+                if range.area() != 1 {
+                    return Err(CellError::Value);
+                }
+                return self.ctx.cell(CellRef {
+                    sheet,
+                    address: range.first(),
+                });
+            }
             let original = self.remainder;
             if !self.remainder.starts_with('\'') {
                 let name = self.ident().to_owned();
@@ -784,6 +801,7 @@ impl<'a> Parser<'a, '_, '_> {
         let mut parser = Parser {
             remainder: arg,
             sheet: self.sheet,
+            origin: self.origin,
             locals: self.locals.clone(),
             ctx: self.ctx,
         };
@@ -851,9 +869,57 @@ impl<'a> Parser<'a, '_, '_> {
         }
         Err(CellError::Name)
     }
-    fn named_prefix(&mut self) -> Option<(SheetId, CellRange)> {
+    fn structured_prefix(&mut self) -> Result<Option<(SheetId, CellRange)>, CellError> {
         if !matches!(self.ctx.source, Source::Book(book) if book.has_names()) {
-            return None;
+            return Ok(None);
+        }
+        let original = self.remainder;
+        let name = self.ident();
+        let Some(rest) = self.remainder.strip_prefix('[') else {
+            self.remainder = original;
+            return Ok(None);
+        };
+        let (sheet, table) = self.ctx.source.table(name).ok_or(CellError::Ref)?;
+        let (field, after) = rest.split_once(']').ok_or(CellError::Parse)?;
+        self.remainder = after;
+        let (header, this_row) = field
+            .strip_prefix('@')
+            .map_or((field, false), |h| (h, true));
+        let mut found = None;
+        for col in table.first().col..=table.last().col {
+            let address = Address {
+                row: table.first().row,
+                col,
+            };
+            let value = self.ctx.cell(CellRef { sheet, address })?;
+            if value.to_string().eq_ignore_ascii_case(header) && found.replace(col).is_some() {
+                return Err(CellError::Ref);
+            }
+        }
+        let col = found.ok_or(CellError::Ref)?;
+        let (first, last) = if this_row {
+            if sheet != self.sheet
+                || !table.contains(self.origin)
+                || self.origin.row == table.first().row
+            {
+                return Err(CellError::Value);
+            }
+            (self.origin.row, self.origin.row)
+        } else {
+            (table.first().row + 1, table.last().row)
+        };
+        Ok(Some((
+            sheet,
+            CellRange::new(Address { row: first, col }, Address { row: last, col }),
+        )))
+    }
+    fn named_prefix(&mut self) -> Result<Option<(SheetId, CellRange)>, CellError> {
+        if let Some(table) = self.structured_prefix()? {
+            return Ok(Some(table));
+        }
+
+        if !matches!(self.ctx.source, Source::Book(book) if book.has_names()) {
+            return Ok(None);
         }
         let original = self.remainder;
         let name = self.ident();
@@ -863,19 +929,20 @@ impl<'a> Parser<'a, '_, '_> {
             .is_some_and(|locals| locals.contains_key(&name.to_ascii_uppercase()))
             && let Some(named) = self.ctx.source.named_range(self.sheet, name)
         {
-            return Some(named);
+            return Ok(Some(named));
         }
         self.remainder = original;
-        None
+        Ok(None)
     }
     fn reference_range(&mut self, arg: &str) -> Result<(SheetId, CellRange), CellError> {
         let mut parser = Parser {
             remainder: arg,
             sheet: self.sheet,
+            origin: self.origin,
             locals: self.locals.clone(),
             ctx: self.ctx,
         };
-        if let Some((sheet, range)) = parser.named_prefix() {
+        if let Some((sheet, range)) = parser.named_prefix()? {
             if !parser.remainder.trim().is_empty() {
                 return Err(CellError::Ref);
             }
@@ -1089,7 +1156,7 @@ impl<'a> Parser<'a, '_, '_> {
         if !self.take(')') {
             loop {
                 let original = self.remainder;
-                let named_range = self.named_prefix().filter(|_| {
+                let named_range = self.named_prefix()?.filter(|_| {
                     matches!(
                         self.remainder.trim_start().as_bytes().first(),
                         Some(b',' | b')')

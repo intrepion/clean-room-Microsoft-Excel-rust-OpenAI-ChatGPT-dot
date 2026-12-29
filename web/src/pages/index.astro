@@ -503,7 +503,7 @@ function updateNameManager(){
     actions.append(go,remove);tr.append(actions);return tr;
   }));
 }
-function wire(){ 
+function wire(){
   byId('name-manager').addEventListener('click',()=>{updateNameManager();byId('name-status').textContent='';byId<HTMLDialogElement>('names-dialog').showModal();});
   byId('name-add').addEventListener('click',()=>{try{
     const r=selectedRange(),scope=byId<HTMLSelectElement>('name-scope').value==='local'?engine.cw_sheet_active():0;

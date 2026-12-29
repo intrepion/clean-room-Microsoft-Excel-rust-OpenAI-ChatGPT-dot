@@ -1460,3 +1460,75 @@ fn named_ranges_scope_dependency_history_and_structural_edits() {
     );
     assert!(book.remove_name("missing", None).is_err());
 }
+
+#[test]
+fn structured_table_references_are_dynamic_and_preserve_coordinates() {
+    let mut book = Workbook::default();
+    let data = book.first_sheet();
+    let report = book.add_sheet("Report").unwrap();
+    let a = |s| Address::parse(s).unwrap();
+    let region = |x, y| cellweave_core::CellRange::new(a(x), a(y));
+    for (address, input) in [
+        ("A1", "Region"),
+        ("B1", "A1"),
+        ("C1", "Revenue"),
+        ("A2", "West"),
+        ("A3", "East"),
+        ("B2", "10"),
+        ("B3", "20"),
+    ] {
+        book.set(data, a(address), input).unwrap();
+    }
+    book.define_table("Sales", data, region("A1", "C3"))
+        .unwrap();
+    book.set(data, a("C2"), "=Sales[@A1]*2").unwrap();
+    book.set(data, a("C3"), "=Sales[@A1]*2").unwrap();
+    book.set(report, a("A1"), "=SUM(Sales[Revenue])").unwrap();
+    book.set(
+        report,
+        a("A2"),
+        "=SUMIFS(Sales[Revenue],Sales[Region],\"East\")",
+    )
+    .unwrap();
+    assert_eq!(book.value(report, a("A1")), Value::Number(60.));
+    assert_eq!(book.value(report, a("A2")), Value::Number(40.));
+    book.set(data, a("B3"), "25").unwrap();
+    assert_eq!(book.value(report, a("A1")), Value::Number(70.));
+    assert_eq!(
+        cellweave_core::translate_formula("=Sales[@A1]+B2", 1, 0),
+        "=Sales[@A1]+B3"
+    );
+    book.edit_axis(data, cellweave_core::Axis::Row, 0, true)
+        .unwrap();
+    assert_eq!(book.input(data, a("C3")), "=Sales[@A1]*2");
+    assert_eq!(book.value(report, a("A1")), Value::Number(70.));
+    book.undo().unwrap();
+    book.set(data, a("B4"), "30").unwrap();
+    book.set(data, a("C4"), "=Sales[@A1]*2").unwrap();
+    assert_eq!(book.value(report, a("A1")), Value::Number(130.));
+    assert_eq!(book.tables().next().unwrap().range, region("A1", "C4"));
+    book.undo().unwrap();
+    book.undo().unwrap();
+    assert_eq!(book.tables().next().unwrap().range, region("A1", "C3"));
+    assert_eq!(book.value(report, a("A1")), Value::Number(70.));
+    assert!(book.define_table("Bad", data, region("A1", "D3")).is_err());
+    assert!(
+        book.define_table("Sales", report, region("A1", "A2"))
+            .is_err()
+    );
+    assert!(
+        book.define_table("Overlap", data, region("A1", "B2"))
+            .is_err()
+    );
+    assert!(
+        book.move_range(data, region("B1", "B2"), report, a("D1"))
+            .is_err()
+    );
+    book.move_range(data, region("A1", "C3"), report, a("D1"))
+        .unwrap();
+    assert_eq!(book.value(report, a("A1")), Value::Number(70.));
+    book.remove_table("sales").unwrap();
+    assert_eq!(book.value(report, a("A1")), Value::Error(CellError::Ref));
+    book.undo().unwrap();
+    assert_eq!(book.value(report, a("A1")), Value::Number(70.));
+}

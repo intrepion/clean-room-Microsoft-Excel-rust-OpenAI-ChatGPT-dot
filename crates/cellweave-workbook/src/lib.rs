@@ -1,6 +1,7 @@
 //! Portable workbook interchange (v1 single sheet, v2 named worksheets, v3 presentation).
 use cellweave_core::{
-    Address, CellRange, CellStyle, MAX_PRESENTATION_ITEMS, NamedRange, Sheet, SheetId, Workbook,
+    Address, CellRange, CellStyle, MAX_PRESENTATION_ITEMS, NamedRange, Sheet, SheetId, TableSpec,
+    Workbook,
 };
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeSet, fmt};
@@ -154,6 +155,8 @@ struct V3Output<'a> {
     sheets: Vec<V3SheetOutput<'a>>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     names: Vec<NameRecord>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    tables: Vec<TableRecord>,
 }
 
 #[derive(Deserialize)]
@@ -163,7 +166,30 @@ struct V4Input {
     #[serde(default)]
     title: Option<String>,
     sheets: Vec<V3SheetInput>,
+    #[serde(default)]
     names: Vec<NameRecord>,
+    #[serde(default)]
+    tables: Vec<TableRecord>,
+}
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct TableRecord {
+    name: String,
+    sheet: SheetId,
+    first: String,
+    last: String,
+}
+impl TableRecord {
+    fn decode(self) -> Result<TableSpec, WorkbookError> {
+        Ok(TableSpec {
+            name: self.name,
+            sheet: self.sheet,
+            range: CellRange::new(
+                Address::parse(&self.first).ok_or(WorkbookError::Address)?,
+                Address::parse(&self.last).ok_or(WorkbookError::Address)?,
+            ),
+        })
+    }
 }
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -194,6 +220,7 @@ fn decode_v4(json: &str) -> Result<Workbook, WorkbookError> {
     if doc.sheets.is_empty()
         || doc.sheets.len() > cellweave_core::MAX_SHEETS
         || doc.names.len() > cellweave_core::MAX_NAMES
+        || doc.tables.len() > cellweave_core::MAX_TABLES
     {
         return Err(WorkbookError::Limit);
     }
@@ -207,7 +234,12 @@ fn decode_v4(json: &str) -> Result<Workbook, WorkbookError> {
         .into_iter()
         .map(NameRecord::decode)
         .collect::<Result<Vec<_>, _>>()?;
-    Workbook::from_sheets_and_names(sheets, names).map_err(|e| match e {
+    let tables = doc
+        .tables
+        .into_iter()
+        .map(TableRecord::decode)
+        .collect::<Result<Vec<_>, _>>()?;
+    Workbook::from_sheets_with_metadata(sheets, names, tables).map_err(|e| match e {
         cellweave_core::WorkbookEditError::Limit => WorkbookError::Limit,
         _ => WorkbookError::Sheet,
     })
@@ -328,12 +360,21 @@ fn decode_v3(json: &str) -> Result<Workbook, WorkbookError> {
 }
 fn encode_v3(book: &Workbook) -> Result<String, WorkbookError> {
     serde_json::to_string(&V3Output {
-        version: if book.named_ranges().next().is_some() {
+        version: if book.named_ranges().next().is_some() || book.tables().next().is_some() {
             4
         } else {
             3
         },
         title: "Workbook",
+        tables: book
+            .tables()
+            .map(|t| TableRecord {
+                name: t.name.clone(),
+                sheet: t.sheet,
+                first: t.range.first().to_string(),
+                last: t.range.last().to_string(),
+            })
+            .collect(),
         names: book
             .named_ranges()
             .map(|n| NameRecord {
@@ -442,6 +483,7 @@ pub fn decode_workbook(json: &str) -> Result<Workbook, WorkbookError> {
 }
 pub fn encode_workbook(book: &Workbook) -> Result<String, WorkbookError> {
     let out = if book.named_ranges().next().is_some()
+        || book.tables().next().is_some()
         || book.sheets().any(|(_, _, s)| s.has_presentation())
     {
         encode_v3(book)?
@@ -982,6 +1024,40 @@ mod named_range_tests {
         assert_eq!(
             decode_workbook("{\"version\":4}").err(),
             Some(WorkbookError::Format)
+        );
+    }
+}
+
+#[cfg(test)]
+mod table_codec_tests {
+    use super::*;
+    #[test]
+    fn table_only_v4_roundtrip_and_validation() {
+        let mut book = Workbook::default();
+        let sheet = book.first_sheet();
+        let a = |s| Address::parse(s).unwrap();
+        book.set(sheet, a("A1"), "Sales").unwrap();
+        book.set(sheet, a("A2"), "18").unwrap();
+        book.define_table("Orders", sheet, CellRange::new(a("A1"), a("A2")))
+            .unwrap();
+        book.set(sheet, a("C1"), "=SUM(Orders[Sales])").unwrap();
+        let text = encode_workbook(&book).unwrap();
+        assert!(text.contains("\"version\":4"));
+        let reopened = decode_workbook(&text).unwrap();
+        assert_eq!(reopened.tables().count(), 1);
+        assert_eq!(reopened.value(sheet, a("C1")).to_string(), "18");
+        assert_eq!(encode_workbook(&reopened).unwrap(), text);
+        assert!(!reopened.can_undo());
+        let mut bad: serde_json::Value = serde_json::from_str(&text).unwrap();
+        bad["tables"][0]["sheet"] = 999.into();
+        assert_eq!(
+            decode_workbook(&bad.to_string()).err(),
+            Some(WorkbookError::Sheet)
+        );
+        bad["tables"][0]["first"] = "XFE1".into();
+        assert_eq!(
+            decode_workbook(&bad.to_string()).err(),
+            Some(WorkbookError::Address)
         );
     }
 }
