@@ -692,3 +692,115 @@ mod move_tests {
         assert!(!CellRange::new(a("D1"), a("E2")).intersects(CellRange::new(a("A1"), a("B2"))));
     }
 }
+
+/// A lexical reference in an editor formula (UTF-8 byte span and target).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FormulaReference {
+    pub start: usize,
+    pub end: usize,
+    pub sheet: super::SheetId,
+    pub range: CellRange,
+}
+
+/// Collect bounded lexical references without expanding rectangles into cells.
+pub(super) fn formula_references(
+    eval: &mut super::Evaluation<'_>,
+    scope: super::SheetId,
+    origin: Address,
+    input: &str,
+) -> Result<Vec<FormulaReference>, super::CellError> {
+    let mut result = Vec::new();
+    let Some(mut rest) = input.strip_prefix('=') else {
+        return Ok(result);
+    };
+    eval.charge(rest.len())?;
+    while !rest.is_empty() {
+        let stripped = rest.trim_start();
+        if stripped.is_empty() {
+            break;
+        }
+        rest = stripped;
+        let start = input.len() - rest.len();
+        let ch = rest.chars().next().expect("nonempty");
+        if ch == '"' || ch == '[' || rest.starts_with("#REF!") {
+            let n = if ch == '"' {
+                quoted_end(rest, '"').unwrap_or(rest.len())
+            } else if ch == '[' {
+                bracket_end(rest)
+            } else {
+                5
+            };
+            rest = &rest[n..];
+            continue;
+        }
+        let mut target = None;
+        let mut n = 0;
+        if let Some(a) = span(rest) {
+            let sheet = a
+                .name
+                .as_deref()
+                .map_or(Some(scope), |name| eval.source.resolve(name));
+            n = a.end;
+            let mut last = a.reference.address;
+            let remainder = &rest[n..];
+            let mut valid = true;
+            if let Some(after) = remainder.trim_start().strip_prefix(':')
+                && let Some(b) = span(after)
+            {
+                valid = b
+                    .name
+                    .as_deref()
+                    .is_none_or(|name| eval.source.resolve(name) == sheet);
+                n = rest.len() - after.len() + b.end;
+                last = b.reference.address;
+            }
+            if valid {
+                target = sheet.map(|s| (s, CellRange::new(a.reference.address, last)));
+            }
+            if rest[n..].starts_with('#') {
+                n += 1;
+            }
+        } else if ch.is_ascii_alphabetic() || ch == '_' {
+            let word = word_len(rest);
+            // A function or unresolved sheet identifier is not a defined name.
+            if !rest[word..].trim_start().starts_with(['(', '!']) {
+                let mut parser = super::Parser {
+                    remainder: rest,
+                    sheet: scope,
+                    origin,
+                    locals: None,
+                    array_mode: false,
+                    ctx: eval,
+                };
+                match parser.named_prefix() {
+                    Ok(Some(found)) => {
+                        target = Some(found);
+                        n = rest.len() - parser.remainder.len();
+                    }
+                    Err(super::CellError::Limit) => return Err(super::CellError::Limit),
+                    _ => {}
+                }
+            }
+        }
+        if let Some((sheet, range)) = target {
+            if result.len() >= 256 {
+                return Err(super::CellError::Limit);
+            }
+            result.push(FormulaReference {
+                start,
+                end: start + n,
+                sheet,
+                range,
+            });
+        }
+        if n == 0 {
+            n = if ch == '\'' {
+                quoted_end(rest, '\'').unwrap_or(rest.len())
+            } else {
+                word_len(rest).max(ch.len_utf8())
+            };
+        }
+        rest = &rest[n..];
+    }
+    Ok(result)
+}

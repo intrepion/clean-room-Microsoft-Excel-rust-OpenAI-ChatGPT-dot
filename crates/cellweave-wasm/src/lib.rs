@@ -1830,3 +1830,81 @@ mod data_tool_abi {
         assert_eq!(cw_data_tool(0, 0, 3, 1, 3), u32::MAX);
     }
 }
+
+#[unsafe(no_mangle)]
+pub extern "C" fn cw_formula_refs(row: u32, col: u32) -> *const u8 {
+    STATE.with_borrow_mut(|s| {
+        s.output.clear();
+        let (Some(origin), Ok(formula)) = (Address::new(row, col), std::str::from_utf8(&s.input))
+        else {
+            return std::ptr::null();
+        };
+        let Ok(refs) = s.book.formula_references(s.active, origin, formula) else {
+            return std::ptr::null();
+        };
+        for r in refs {
+            for n in [
+                r.start as u32,
+                r.end as u32,
+                r.sheet,
+                r.range.first().row(),
+                r.range.first().col(),
+                r.range.last().row(),
+                r.range.last().col(),
+            ] {
+                s.output.extend_from_slice(&n.to_le_bytes());
+            }
+        }
+        s.output.as_ptr()
+    })
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn cw_dependents(row: u32, col: u32) -> *const u8 {
+    STATE.with_borrow_mut(|s| {
+        s.output.clear();
+        let Some(origin) = Address::new(row, col) else {
+            return std::ptr::null();
+        };
+        let Ok(refs) = s.book.formula_dependents(s.active, origin) else {
+            return std::ptr::null();
+        };
+        for (sheet, a) in refs {
+            for n in [sheet, a.row(), a.col()] {
+                s.output.extend_from_slice(&n.to_le_bytes());
+            }
+        }
+        s.output.as_ptr()
+    })
+}
+#[cfg(test)]
+mod audit_abi {
+    use super::*;
+    fn input(raw: &[u8]) {
+        cw_input(raw.len());
+        STATE.with_borrow_mut(|s| s.input.copy_from_slice(raw));
+    }
+    #[test]
+    fn lexical_references_and_dependents_wire_records() {
+        cw_clear();
+        input(b"=A1:B2");
+        assert!(!cw_formula_refs(0, 2).is_null());
+        assert_eq!(cw_output_len(), 28);
+        assert_eq!(cw_set(0, 2), 1);
+        assert!(!cw_dependents(0, 0).is_null());
+        assert_eq!(cw_output_len(), 12);
+        assert!(!cw_dependents(9, 9).is_null());
+        assert_eq!(cw_output_len(), 0);
+        assert!(cw_dependents(u32::MAX, 0).is_null());
+        assert!(cw_formula_refs(0, u32::MAX).is_null());
+        input(b"\xff");
+        assert!(cw_formula_refs(0, 0).is_null());
+        input(&vec![b'a'; 16385]);
+        assert!(cw_formula_refs(0, 0).is_null());
+        cw_clear();
+        for r in 0..257 {
+            input(b"=A1");
+            assert_eq!(cw_set(r, 1), 1);
+        }
+        assert!(cw_dependents(0, 0).is_null());
+    }
+}

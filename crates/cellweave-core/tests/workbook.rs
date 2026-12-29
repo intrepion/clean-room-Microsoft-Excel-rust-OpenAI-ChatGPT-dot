@@ -2223,3 +2223,55 @@ fn split_columns_handles_quotes_literals_and_overwrite_protection() {
     w.text_to_columns(id, r("A4", "A4"), '|').unwrap();
     assert_eq!(w.input(id, a("B4")), "b");
 }
+
+#[test]
+fn lexical_formula_audit_ranges_and_cross_sheet_dependents() {
+    use cellweave_core::CellRange;
+    let mut w = Workbook::default();
+    let id = w.first_sheet();
+    let data = w.add_sheet("Quarter 1").unwrap();
+    let r = |first, last| CellRange::new(a(first), a(last));
+    w.set(data, a("A1"), "Amount").unwrap();
+    w.set(data, a("A2"), "10").unwrap();
+    w.define_name("Revenue", None, data, r("A2", "A2")).unwrap();
+    w.define_table("Sales", data, r("A1", "A2")).unwrap();
+    let f = "=SUM('Quarter 1'!$A$1:A2)+Revenue+SUM(Sales[Amount])+A1# + LEN(\"C2\")";
+    let refs = w.formula_references(id, a("B1"), f).unwrap();
+    assert_eq!(
+        refs.iter().map(|x| &f[x.start..x.end]).collect::<Vec<_>>(),
+        vec!["'Quarter 1'!$A$1:A2", "Revenue", "Sales[Amount]", "A1#"]
+    );
+    assert_eq!(refs[0].sheet, data);
+    assert_eq!(refs[0].range, r("A1", "A2"));
+    assert_eq!(refs[2].range, r("A2", "A2"));
+    w.set(id, a("B1"), f).unwrap();
+    w.set(id, a("B2"), "=B1+1").unwrap();
+    assert_eq!(
+        w.formula_dependents(data, a("A2")).unwrap(),
+        vec![(id, a("B1"))]
+    );
+    assert_eq!(
+        w.formula_dependents(id, a("B1")).unwrap(),
+        vec![(id, a("B2"))]
+    );
+    assert!(
+        w.formula_references(
+            id,
+            a("A1"),
+            "=Missing!A1 + 'Quarter 1'!A1:Other!B2 + \"unclosed"
+        )
+        .unwrap()
+        .is_empty()
+    );
+    assert!(w.formula_references(id, a("A1"), "42").unwrap().is_empty());
+    assert!(w.formula_references(999, a("A1"), "=B1").is_err());
+    assert!(w.formula_dependents(999, a("A1")).is_err());
+    assert!(
+        w.formula_references(id, a("A1"), &format!("={}", "A1+".repeat(257)))
+            .is_err()
+    );
+    assert!(
+        w.formula_references(id, a("A1"), &"x".repeat(16385))
+            .is_err()
+    );
+}

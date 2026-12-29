@@ -805,6 +805,67 @@ impl Workbook {
         }
         value
     }
+    /// Editor references, including an unsaved formula. This is a lexical
+    /// audit, not the incremental evaluator's transitive dependency cache.
+    pub fn formula_references(
+        &self,
+        id: SheetId,
+        origin: Address,
+        formula: &str,
+    ) -> Result<Vec<super::FormulaReference>, CellError> {
+        if self.sheet(id).is_none() {
+            return Err(CellError::Ref);
+        }
+        if formula.len() > super::MAX_INPUT {
+            return Err(CellError::Limit);
+        }
+        let mut eval = self.audit_evaluation(MAX_WORK);
+        super::references::formula_references(&mut eval, id, origin, formula)
+    }
+    fn audit_evaluation(&self, work: usize) -> Evaluation<'_> {
+        Evaluation {
+            source: Source::Book(&self.data),
+            spills: self.spill_state(),
+            building: None,
+            visited: None,
+            active: BTreeSet::new(),
+            cache: BTreeMap::new(),
+            work,
+            depth: 0,
+        }
+    }
+    /// Direct formula users anywhere in the workbook. Matches ranges without
+    /// enumerating cells, with a single work budget and a 256-result cap.
+    pub fn formula_dependents(
+        &self,
+        id: SheetId,
+        origin: Address,
+    ) -> Result<Vec<(SheetId, Address)>, CellError> {
+        if self.sheet(id).is_none() {
+            return Err(CellError::Ref);
+        }
+        let mut eval = self.audit_evaluation(MAX_BOOK_INPUT + MAX_WORK);
+        let mut result = Vec::new();
+        for (sheet, _, data) in self.sheets() {
+            for (address, raw) in data.cells() {
+                if !raw.starts_with('=') {
+                    continue;
+                }
+                let refs = super::references::formula_references(&mut eval, sheet, address, raw)?;
+                if refs
+                    .iter()
+                    .any(|r| r.sheet == id && r.range.contains(origin))
+                {
+                    if result.len() >= 256 {
+                        return Err(CellError::Limit);
+                    }
+                    result.push((sheet, address));
+                }
+                eval.cache.clear();
+            }
+        }
+        Ok(result)
+    }
     fn check_name(
         data: &BookData,
         name: &str,
