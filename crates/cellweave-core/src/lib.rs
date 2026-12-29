@@ -3,6 +3,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::{fmt, rc::Rc};
 mod advanced_formulas;
 mod arrays;
+mod axis_layout;
+pub use axis_layout::{AxisGroup, MAX_ROW_HEIGHT, MIN_ROW_HEIGHT};
 mod finance;
 pub use arrays::{ArrayValue, MAX_ARRAY_CELLS};
 mod pivot;
@@ -191,6 +193,49 @@ impl Sheet {
     }
     pub fn set_column_width(&mut self, column: u32, width: u16) -> Result<(), CellError> {
         self.presentation.set_width(column, width)
+    }
+    pub fn explicit_row_heights(&self) -> impl Iterator<Item = (u32, u16)> + '_ {
+        self.presentation
+            .axis_layout
+            .heights
+            .iter()
+            .map(|(&r, &h)| (r, h))
+    }
+    pub fn set_row_heights(
+        &mut self,
+        first: u32,
+        last: u32,
+        height: Option<u16>,
+    ) -> Result<(), CellError> {
+        self.presentation.resize_rows(first, last, height)
+    }
+    pub fn manual_hidden_axes(&self, axis: Axis) -> impl Iterator<Item = u32> + '_ {
+        self.presentation.axis_layout.manual_hidden(axis)
+    }
+    pub fn hidden_axes(&self, axis: Axis) -> Vec<u32> {
+        self.presentation.axis_layout.hidden(axis)
+    }
+    pub fn set_hidden_axes(
+        &mut self,
+        axis: Axis,
+        first: u32,
+        last: u32,
+        hide: bool,
+    ) -> Result<(), CellError> {
+        self.presentation.hide_axis(axis, first, last, hide)
+    }
+    pub fn axis_groups(&self, axis: Axis) -> impl Iterator<Item = AxisGroup> + '_ {
+        self.presentation.axis_layout.groups(axis)
+    }
+    pub fn set_axis_group(
+        &mut self,
+        axis: Axis,
+        first: u32,
+        last: u32,
+        collapsed: Option<bool>,
+    ) -> Result<(), CellError> {
+        self.presentation
+            .set_axis_group(axis, first, last, collapsed)
     }
     pub fn print_settings(&self) -> Option<&PrintSettings> {
         self.presentation.print.as_ref()

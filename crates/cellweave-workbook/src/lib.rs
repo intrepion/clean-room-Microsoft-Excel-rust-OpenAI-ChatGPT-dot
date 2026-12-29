@@ -1,7 +1,7 @@
 //! Portable workbook interchange (v1 single sheet, v2 named worksheets, v3 presentation).
 use cellweave_core::{
-    Address, CellRange, CellStyle, MAX_PRESENTATION_ITEMS, NamedRange, Sheet, SheetId, TableSpec,
-    Workbook,
+    Address, Axis, CellRange, CellStyle, MAX_PRESENTATION_ITEMS, NamedRange, Sheet, SheetId,
+    TableSpec, Workbook,
 };
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeSet, fmt};
@@ -178,6 +178,70 @@ impl PrintRecord {
         Ok(p)
     }
 }
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AxisRecord {
+    row_heights: Vec<(u32, u16)>,
+    hidden_rows: Vec<u32>,
+    hidden_columns: Vec<u32>,
+    row_groups: Vec<(u32, u32, bool)>,
+    column_groups: Vec<(u32, u32, bool)>,
+}
+impl AxisRecord {
+    fn for_sheet(s: &Sheet) -> Option<Self> {
+        let record = Self {
+            row_heights: s.explicit_row_heights().collect(),
+            hidden_rows: s.manual_hidden_axes(Axis::Row).collect(),
+            hidden_columns: s.manual_hidden_axes(Axis::Column).collect(),
+            row_groups: s
+                .axis_groups(Axis::Row)
+                .map(|g| (g.first, g.last, g.collapsed))
+                .collect(),
+            column_groups: s
+                .axis_groups(Axis::Column)
+                .map(|g| (g.first, g.last, g.collapsed))
+                .collect(),
+        };
+        (!(record.row_heights.is_empty()
+            && record.hidden_rows.is_empty()
+            && record.hidden_columns.is_empty()
+            && record.row_groups.is_empty()
+            && record.column_groups.is_empty()))
+        .then_some(record)
+    }
+    fn apply(self, s: &mut Sheet) -> Result<(), WorkbookError> {
+        let mut seen = BTreeSet::new();
+        for (row, height) in self.row_heights {
+            if !seen.insert(row) {
+                return Err(WorkbookError::Duplicate);
+            }
+            s.set_row_heights(row, row, Some(height))
+                .map_err(|_| WorkbookError::Format)?;
+        }
+        for (axis, hidden, groups) in [
+            (Axis::Row, self.hidden_rows, self.row_groups),
+            (Axis::Column, self.hidden_columns, self.column_groups),
+        ] {
+            seen.clear();
+            for i in hidden {
+                if !seen.insert(i) {
+                    return Err(WorkbookError::Duplicate);
+                }
+                s.set_hidden_axes(axis, i, i, true)
+                    .map_err(|_| WorkbookError::Format)?;
+            }
+            let mut ranges = BTreeSet::new();
+            for (first, last, collapsed) in groups {
+                if !ranges.insert((first, last)) {
+                    return Err(WorkbookError::Duplicate);
+                }
+                s.set_axis_group(axis, first, last, Some(collapsed))
+                    .map_err(|_| WorkbookError::Format)?;
+            }
+        }
+        Ok(())
+    }
+}
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct V3SheetInput {
@@ -186,6 +250,8 @@ struct V3SheetInput {
     cells: Vec<(String, String)>,
     styles: Vec<(String, [u32; 7])>,
     widths: Vec<(u32, u16)>,
+    #[serde(default)]
+    axes: Option<AxisRecord>,
     #[serde(default)]
     conditions: Vec<(String, String, u8, f64, u32)>,
     #[serde(default)]
@@ -325,7 +391,10 @@ impl NameRecord {
 }
 fn decode_v4(json: &str) -> Result<Workbook, WorkbookError> {
     let doc: V4Input = serde_json::from_str(json).map_err(|_| WorkbookError::Format)?;
-    debug_assert_eq!(doc.version, 4);
+    debug_assert!(matches!(doc.version, 4 | 5));
+    if doc.version == 4 && doc.sheets.iter().any(|s| s.axes.is_some()) {
+        return Err(WorkbookError::Version);
+    }
     let _ = doc.title;
     if doc.sheets.is_empty()
         || doc.sheets.len() > cellweave_core::MAX_SHEETS
@@ -367,6 +436,8 @@ struct V3SheetOutput<'a> {
     cells: Vec<(String, &'a str)>,
     styles: Vec<(String, [u32; 7])>,
     widths: Vec<(u32, u16)>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    axes: Option<AxisRecord>,
     conditions: Vec<(String, String, u8, f64, u32)>,
     merges: Vec<(String, String)>,
     validations: Vec<(String, String, Vec<String>)>,
@@ -478,11 +549,17 @@ fn decode_presentation(source: V3SheetInput) -> Result<(SheetId, String, Sheet),
                 .ok_or(WorkbookError::Format)?;
         sheet.add_chart(chart).map_err(|_| WorkbookError::Limit)?;
     }
+    if let Some(axes) = source.axes {
+        axes.apply(&mut sheet)?;
+    }
     Ok((source.id, source.name, sheet))
 }
 fn decode_v3(json: &str) -> Result<Workbook, WorkbookError> {
     let document: V3Input = serde_json::from_str(json).map_err(|_| WorkbookError::Format)?;
     debug_assert_eq!(document.version, 3);
+    if document.sheets.iter().any(|s| s.axes.is_some()) {
+        return Err(WorkbookError::Version);
+    }
     let _ = document.title;
     if document.sheets.is_empty() || document.sheets.len() > cellweave_core::MAX_SHEETS {
         return Err(WorkbookError::Limit);
@@ -499,14 +576,20 @@ fn decode_v3(json: &str) -> Result<Workbook, WorkbookError> {
 }
 fn encode_v3(book: &Workbook) -> Result<String, WorkbookError> {
     serde_json::to_string(&V3Output {
-        version: if book.named_ranges().next().is_some()
+        version: if book
+            .sheets()
+            .any(|(_, _, s)| AxisRecord::for_sheet(s).is_some())
+        {
+            5
+        } else if book.named_ranges().next().is_some()
             || book.tables().next().is_some()
             || book.pivots().next().is_some()
             || book.sheets().any(|(_, _, s)| {
                 s.print_settings().is_some()
                     || s.filter()
                         .is_some_and(|f| f.clauses().len() != 1 || f.clauses()[0].1 != 0)
-            }) {
+            })
+        {
             4
         } else {
             3
@@ -544,6 +627,7 @@ fn encode_v3(book: &Workbook) -> Result<String, WorkbookError> {
                     .map(|(a, s)| (a.to_string(), s.words()))
                     .collect(),
                 widths: sheet.column_widths().collect(),
+                axes: AxisRecord::for_sheet(sheet),
                 conditions: sheet
                     .conditional_rules()
                     .map(|r| {
@@ -639,7 +723,7 @@ pub fn decode_workbook(json: &str) -> Result<Workbook, WorkbookError> {
             })
         }
         3 => decode_v3(json),
-        4 => decode_v4(json),
+        4 | 5 => decode_v4(json),
         _ => Err(WorkbookError::Version),
     }
 }
@@ -1401,5 +1485,40 @@ mod analytics_example_tests {
         assert_eq!(east, "132678");
         assert_eq!(book.value(id, a("B6")).to_string(), "11454");
         assert_eq!(book.value(id, a("B19")).to_string(), east);
+    }
+}
+
+#[cfg(test)]
+mod axis_codec_tests {
+    use super::*;
+    #[test]
+    fn v5_axis_layout_round_trips_and_rejects_mismatched_versions() {
+        let mut book = Workbook::default();
+        let sheet = book.first_sheet();
+        book.resize_rows(sheet, 2, 4, Some(55)).unwrap();
+        book.hide_axis(sheet, Axis::Column, 3, 4, true).unwrap();
+        book.set_axis_group(sheet, Axis::Row, 5, 8, Some(true))
+            .unwrap();
+        let json = encode_workbook(&book).unwrap();
+        let mut document: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(document["version"], 5);
+        let decoded = decode_workbook(&json).unwrap();
+        assert_eq!(encode_workbook(&decoded).unwrap(), json);
+        document["version"] = 4.into();
+        assert_eq!(
+            decode_workbook(&document.to_string()).err(),
+            Some(WorkbookError::Version)
+        );
+        document["version"] = 3.into();
+        assert_eq!(
+            decode_workbook(&document.to_string()).err(),
+            Some(WorkbookError::Version)
+        );
+        document["version"] = 5.into();
+        document["sheets"][0]["axes"]["hidden_columns"] = serde_json::json!([3, 3]);
+        assert_eq!(
+            decode_workbook(&document.to_string()).err(),
+            Some(WorkbookError::Duplicate)
+        );
     }
 }

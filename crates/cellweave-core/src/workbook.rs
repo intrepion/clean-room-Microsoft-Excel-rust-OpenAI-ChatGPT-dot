@@ -2482,6 +2482,59 @@ impl Workbook {
         Ok(super::ChartData { labels, x, series })
     }
 
+    pub fn resize_rows(
+        &mut self,
+        id: SheetId,
+        first: u32,
+        last: u32,
+        height: Option<u16>,
+    ) -> Result<(), WorkbookEditError> {
+        let mut after = self
+            .sheet(id)
+            .ok_or(WorkbookEditError::MissingSheet)?
+            .presentation
+            .clone();
+        after
+            .resize_rows(first, last, height)
+            .map_err(|_| WorkbookEditError::Limit)?;
+        self.presentation_edit(id, after)
+    }
+    pub fn hide_axis(
+        &mut self,
+        id: SheetId,
+        axis: super::Axis,
+        first: u32,
+        last: u32,
+        hide: bool,
+    ) -> Result<(), WorkbookEditError> {
+        let mut after = self
+            .sheet(id)
+            .ok_or(WorkbookEditError::MissingSheet)?
+            .presentation
+            .clone();
+        after
+            .hide_axis(axis, first, last, hide)
+            .map_err(|_| WorkbookEditError::Limit)?;
+        self.presentation_edit(id, after)
+    }
+    pub fn set_axis_group(
+        &mut self,
+        id: SheetId,
+        axis: super::Axis,
+        first: u32,
+        last: u32,
+        collapsed: Option<bool>,
+    ) -> Result<(), WorkbookEditError> {
+        let mut after = self
+            .sheet(id)
+            .ok_or(WorkbookEditError::MissingSheet)?
+            .presentation
+            .clone();
+        after
+            .set_axis_group(axis, first, last, collapsed)
+            .map_err(|_| WorkbookEditError::Limit)?;
+        self.presentation_edit(id, after)
+    }
     pub fn resize_column(
         &mut self,
         id: SheetId,
