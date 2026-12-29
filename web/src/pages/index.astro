@@ -241,7 +241,7 @@ function selectedRange():Range{
 function selectedRanges(){const primary=selectedRange();return [...extraRanges.filter((r,i)=>!sameRange(r,primary)&&extraRanges.findIndex(v=>sameRange(v,r))===i),primary];}
 function singleRange(){if(selectedRanges().length>1)throw Error('This operation requires one contiguous range. Choose a single range first.');return selectedRange();}
 function rangeArea(r:Range){return (r.bottom-r.top+1)*(r.right-r.left+1);}
-function checkSelection(ranges:Range[]){if(ranges.length>16||ranges.reduce((n,r)=>n+rangeArea(r),0)>RANGE_MAX)throw Error('Selection exceeds 16 ranges or 100,000 cells.');for(const r of ranges)checkRange(r);}
+function checkSelection(ranges:Range[]){for(const r of ranges)checkRange(r);if(ranges.length>16||ranges.reduce((n,r)=>n+rangeArea(r),0)>RANGE_MAX)throw Error('Selection exceeds 16 ranges or 100,000 cells.');}
 function selectedCells(fn:(r:number,c:number)=>void){const ranges=selectedRanges();checkSelection(ranges);const seen=new Set<number>();for(const range of ranges)everyCell(range,(r,c)=>{const key=r*MAX_COLS+c;if(!seen.has(key)){seen.add(key);fn(r,c);}});}
 function wireWords(records:number[][]){const width=records[0]?.length??0,bytes=new Uint8Array(records.length*width*4),v=new DataView(bytes.buffer);records.forEach((r,i)=>r.forEach((n,j)=>v.setUint32((i*width+j)*4,n,true)));inputBytes(bytes);}
 function readMerges(){const bytes=output(engine.cw_merges()),view=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength),ranges:Range[]=[];
