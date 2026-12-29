@@ -1968,14 +1968,15 @@ pub extern "C" fn cw_print_settings() -> *const u8 {
             .map_or_else(String::new, |r| format!("{}:{}", r.first(), r.last()));
         let list = |v: &[u32]| v.iter().map(u32::to_string).collect::<Vec<_>>().join(",");
         s.output = format!(
-            "{}|{}|{}|{}|{}|{}|{}",
+            "{}|{}|{}|{}|{}|{}|{}|{}",
             p.paper,
             u8::from(p.landscape),
             u8::from(p.gridlines),
             p.margins.map(|m| m.to_string()).join(","),
             area,
             list(&p.row_breaks),
-            list(&p.column_breaks)
+            list(&p.column_breaks),
+            p.scale
         )
         .into_bytes();
         s.output.as_ptr()
@@ -1989,9 +1990,32 @@ pub extern "C" fn cw_print_configure(mode: u32) -> u32 {
             return None;
         }
         let fields: Vec<_> = text.split('|').collect();
-        let [paper, landscape, gridlines, margins, area, rows, cols] = fields.as_slice() else {
-            return None;
-        };
+        let (paper, landscape, gridlines, margins, area, rows, cols, scale) =
+            match fields.as_slice() {
+                [paper, landscape, gridlines, margins, area, rows, cols] => (
+                    *paper, *landscape, *gridlines, *margins, *area, *rows, *cols, 100,
+                ),
+                [
+                    paper,
+                    landscape,
+                    gridlines,
+                    margins,
+                    area,
+                    rows,
+                    cols,
+                    scale,
+                ] => (
+                    *paper,
+                    *landscape,
+                    *gridlines,
+                    *margins,
+                    *area,
+                    *rows,
+                    *cols,
+                    scale.parse().ok()?,
+                ),
+                _ => return None,
+            };
         let flag = |s: &str| match s {
             "0" => Some(false),
             "1" => Some(true),
@@ -2028,6 +2052,7 @@ pub extern "C" fn cw_print_configure(mode: u32) -> u32 {
             area,
             row_breaks: breaks(rows)?,
             column_breaks: breaks(cols)?,
+            scale,
         })
     }
     STATE.with_borrow_mut(|s| {
@@ -2075,15 +2100,21 @@ mod print_abi {
     fn print_layout_wire_and_bounds() {
         cw_clear();
         assert!(!cw_print_settings().is_null());
-        STATE.with_borrow(|s| assert_eq!(s.output, b"0|0|1|500,500,500,500|||"));
+        STATE.with_borrow(|s| assert_eq!(s.output, b"0|0|1|500,500,500,500||||100"));
         input(b"1|1|0|100,200,300,400|A1:C40|20|1");
         assert_eq!(cw_print_configure(1), 1);
         assert!(!cw_print_plan().is_null());
         assert_eq!(cw_output_len(), 80);
         assert!(!cw_print_settings().is_null());
-        STATE.with_borrow(|s| assert_eq!(s.output, b"1|1|0|100,200,300,400|A1:C40|20|1"));
+        STATE.with_borrow(|s| assert_eq!(s.output, b"1|1|0|100,200,300,400|A1:C40|20|1|100"));
+        input(b"0|0|1|500,500,500,500||||50");
+        assert_eq!(cw_print_configure(1), 1);
+        assert!(!cw_print_settings().is_null());
+        STATE.with_borrow(|s| assert_eq!(s.output, b"0|0|1|500,500,500,500||||50"));
         for raw in [
             &b"bad"[..],
+            b"0|0|1|500,500,500,500||||9",
+            b"0|0|1|500,500,500,500||||bad",
             b"0|2|0|500,500,500,500|||",
             b"0|0|2|500,500,500,500|||",
             b"x|0|1|500,500,500,500|||",

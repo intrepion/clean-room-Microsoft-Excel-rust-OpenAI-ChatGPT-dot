@@ -138,6 +138,8 @@ struct PrintRecord {
     gridlines: bool,
     row_breaks: Vec<u32>,
     column_breaks: Vec<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    scale: Option<u16>,
 }
 impl From<&cellweave_core::PrintSettings> for PrintRecord {
     fn from(p: &cellweave_core::PrintSettings) -> Self {
@@ -151,6 +153,7 @@ impl From<&cellweave_core::PrintSettings> for PrintRecord {
             gridlines: p.gridlines,
             row_breaks: p.row_breaks.clone(),
             column_breaks: p.column_breaks.clone(),
+            scale: (p.scale != 100).then_some(p.scale),
         }
     }
 }
@@ -173,6 +176,7 @@ impl PrintRecord {
             gridlines: self.gridlines,
             row_breaks: self.row_breaks,
             column_breaks: self.column_breaks,
+            scale: self.scale.unwrap_or(100),
         };
         p.validate().map_err(|_| WorkbookError::Format)?;
         Ok(p)
@@ -1495,6 +1499,7 @@ mod print_codec_tests {
             margins: [200, 400, 500, 600],
             row_breaks: vec![4],
             column_breaks: vec![2],
+            scale: 75,
         };
         book.set_print_settings(id, Some(p.clone())).unwrap();
         let text = encode_workbook(&book).unwrap();
@@ -1508,6 +1513,22 @@ mod print_codec_tests {
         );
         let mut doc: serde_json::Value = serde_json::from_str(&text).unwrap();
         assert_eq!(doc["version"], 4);
+        doc["sheets"][0]["print"]["scale"] = 401.into();
+        assert!(decode_workbook(&doc.to_string()).is_err());
+        doc["sheets"][0]["print"]
+            .as_object_mut()
+            .unwrap()
+            .remove("scale");
+        assert_eq!(
+            decode_workbook(&doc.to_string())
+                .unwrap()
+                .sheet(id)
+                .unwrap()
+                .print_settings()
+                .unwrap()
+                .scale,
+            100
+        );
         doc["sheets"][0]["print"]["area"][0] = "bad".into();
         assert!(decode_workbook(&doc.to_string()).is_err());
         doc["sheets"][0]["print"]["area"][0] = "B2".into();

@@ -19,6 +19,8 @@ pub struct PrintSettings {
     pub landscape: bool,
     pub margins: [u16; 4],
     pub gridlines: bool,
+    /// Print percentage (10–400). Does not change worksheet geometry.
+    pub scale: u16,
     pub row_breaks: Vec<u32>,
     pub column_breaks: Vec<u32>,
 }
@@ -30,6 +32,7 @@ impl Default for PrintSettings {
             landscape: false,
             margins: [500; 4],
             gridlines: true,
+            scale: 100,
             row_breaks: Vec::new(),
             column_breaks: Vec::new(),
         }
@@ -47,7 +50,8 @@ impl PrintSettings {
     }
     pub fn validate(&self) -> Result<(), CellError> {
         let (w, h) = self.dimensions().ok_or(CellError::Value)?;
-        if self.margins.iter().any(|&m| m > 3000)
+        if !(10..=400).contains(&self.scale)
+            || self.margins.iter().any(|&m| m > 3000)
             || u32::from(self.margins[0]) + u32::from(self.margins[1]) + 1000 > w
             || u32::from(self.margins[2]) + u32::from(self.margins[3]) + 1000 > h
         {
@@ -148,8 +152,9 @@ pub(super) fn paginate(
     let (w, h) = settings.dimensions().expect("validated size");
     let [left, right, top, bottom] = settings.margins.map(u32::from);
     // Leave two pixels for table borders and physical rounding.
-    let width = (w - left - right) * 96 / 1000 - 2;
-    let height = (h - top - bottom) * 96 / 1000 - 2;
+    let scale = u32::from(settings.scale);
+    let width = ((w - left - right) * 96 / 1000 - 2) * 100 / scale;
+    let height = ((h - top - bottom) * 96 / 1000 - 2) * 100 / scale;
     let rows = sheet.row_heights();
     let hidden_cols: BTreeSet<_> = sheet.hidden_axes(super::Axis::Column).into_iter().collect();
     let row_bands = sections(
@@ -332,6 +337,32 @@ mod tests {
         );
         w.set_print_settings(id, None).unwrap();
         assert!(w.sheet(id).unwrap().print_settings().is_none());
+    }
+    #[test]
+    fn percent_scale_changes_page_capacity_and_rejects_invalid_values() {
+        let mut w = Workbook::default();
+        let id = w.first_sheet();
+        let mut p = PrintSettings {
+            area: Some(range("A1", "J20")),
+            ..PrintSettings::default()
+        };
+        w.set_print_settings(id, Some(p.clone())).unwrap();
+        assert!(w.print_plan(id, None).unwrap().pages.len() > 1);
+        p.scale = 50;
+        w.set_print_settings(id, Some(p.clone())).unwrap();
+        assert_eq!(
+            w.print_plan(id, None).unwrap().pages,
+            vec![range("A1", "J20")]
+        );
+        p.scale = 200;
+        w.set_print_settings(id, Some(p.clone())).unwrap();
+        assert!(w.print_plan(id, None).unwrap().pages.len() > 2);
+        for invalid in [0, 9, 401] {
+            p.scale = invalid;
+            assert!(w.set_print_settings(id, Some(p.clone())).is_err());
+        }
+        w.undo().unwrap();
+        assert_eq!(w.sheet(id).unwrap().print_settings().unwrap().scale, 50);
     }
     #[test]
     fn print_rejects_invalid_settings_and_unbounded_layout() {

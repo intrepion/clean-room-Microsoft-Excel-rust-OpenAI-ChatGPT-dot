@@ -578,6 +578,24 @@ test('print layout previews physical pages and exports PDF with persisted XLSX s
  await page.getByLabel('Print area').fill('A1:XFD1048576');await page.getByRole('button',{name:'Apply and preview'}).click();await expect(page.locator('#print-status')).toContainText('exceeds');await page.getByRole('button',{name:'Reset layout'}).click();await expect(page.getByLabel('Print area')).toHaveValue('');
 });
 
+test('print scale shrinks or enlarges pagination and persists through XLSX',async({page})=>{
+ await ready(page);await edit(page,0,0,'Print report');await page.getByLabel('Go to cell').fill('J20');await page.getByRole('button',{name:'Go',exact:true}).click();await page.getByLabel('Cell input or formula').fill('Last cell');await page.getByRole('button',{name:'Apply'}).click();
+ await ribbon(page,'File');await page.getByRole('button',{name:'Page layout / print'}).click();
+ await page.getByLabel('Print area').fill('A1:J20');
+ await page.getByLabel('Print scale (%)').fill('50');
+ await page.getByRole('button',{name:'Apply and preview'}).click();
+ await expect(page.locator('.print-paper')).toHaveCount(1);await expect(page.locator('.print-paper')).toContainText('Last cell');
+ await expect(page.locator('.print-table')).toHaveCSS('zoom','0.5');
+ await page.getByRole('button',{name:'Close preview'}).click();
+ await page.getByRole('button',{name:'Save locally'}).click();await page.reload();await ready(page);await ribbon(page,'File');
+ await page.getByRole('button',{name:'Page layout / print'}).click();await expect(page.getByLabel('Print scale (%)')).toHaveValue('50');
+ await page.getByRole('button',{name:'Close',exact:true}).click();
+ const dl=page.waitForEvent('download');await page.getByRole('button',{name:'Download XLSX'}).click();await page.locator('#xlsx-import').setInputFiles(await (await dl).path());
+ await page.getByRole('button',{name:'Page layout / print'}).click();await expect(page.getByLabel('Print scale (%)')).toHaveValue('50');
+ await page.getByLabel('Print scale (%)').fill('200');await page.getByRole('button',{name:'Apply and preview'}).click();
+ expect(await page.locator('.print-paper').count()).toBeGreaterThan(2);
+});
+
 test('disjoint selections format and clear atomically, and paste special retains chosen properties',async({page})=>{
  await ready(page);await edit(page,0,0,'2');await edit(page,0,1,'=A1*2');await edit(page,1,0,'="001"');await edit(page,1,1,'=TRUE');
  // Ctrl-click adds a separate rectangle. Formatting is one shared transaction.
