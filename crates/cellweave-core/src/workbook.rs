@@ -1294,10 +1294,7 @@ impl Workbook {
                 source.translate(r.last(), target),
             );
             staged
-                .add_validation(
-                    super::ValidationRule::new(moved, rule.choices().to_vec())
-                        .expect("translated validation"),
-                )
+                .add_validation(rule.with_range(moved))
                 .map_err(|_| WorkbookEditError::Limit)?;
         }
         self.structure(after)
@@ -1604,10 +1601,7 @@ impl Workbook {
                 source.translate(r.last(), target),
             );
             target_sheet
-                .add_validation(
-                    super::ValidationRule::new(moved, rule.choices().to_vec())
-                        .expect("translated validation"),
-                )
+                .add_validation(rule.with_range(moved))
                 .map_err(|_| WorkbookEditError::Limit)?;
         }
         self.structure(after)

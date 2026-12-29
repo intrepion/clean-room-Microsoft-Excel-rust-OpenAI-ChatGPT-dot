@@ -48,6 +48,53 @@ impl Editor {
             "delete-row" => self.book.edit_axis(id, Axis::Row, a.row(), false),
             "insert-col" => self.book.edit_axis(id, Axis::Column, a.col(), true),
             "delete-col" => self.book.edit_axis(id, Axis::Column, a.col(), false),
+            "height" => self
+                .book
+                .resize_rows(id, a.row(), b.row(), Some(number(arg)?)),
+            "auto-height" => self.book.resize_rows(id, a.row(), b.row(), None),
+            "hide-rows" => self.book.hide_axis(id, Axis::Row, a.row(), b.row(), true),
+            "show-rows" => self.book.hide_axis(id, Axis::Row, a.row(), b.row(), false),
+            "hide-cols" => self
+                .book
+                .hide_axis(id, Axis::Column, a.col(), b.col(), true),
+            "show-cols" => self
+                .book
+                .hide_axis(id, Axis::Column, a.col(), b.col(), false),
+            "group-rows" => self
+                .book
+                .set_axis_group(id, Axis::Row, a.row(), b.row(), Some(false)),
+            "collapse-rows" => {
+                self.book
+                    .set_axis_group(id, Axis::Row, a.row(), b.row(), Some(true))
+            }
+            "ungroup-rows" => self
+                .book
+                .set_axis_group(id, Axis::Row, a.row(), b.row(), None),
+            "group-cols" => {
+                self.book
+                    .set_axis_group(id, Axis::Column, a.col(), b.col(), Some(false))
+            }
+            "collapse-cols" => {
+                self.book
+                    .set_axis_group(id, Axis::Column, a.col(), b.col(), Some(true))
+            }
+            "ungroup-cols" => self
+                .book
+                .set_axis_group(id, Axis::Column, a.col(), b.col(), None),
+            "validate-number" => {
+                let mut args = arg.split_whitespace();
+                let kind = choice(
+                    args.next().ok_or("Use whole, decimal or date")?,
+                    &["whole", "decimal", "date"],
+                )? as u8;
+                let min = number(args.next().ok_or("Enter minimum")?)?;
+                let max = number(args.next().ok_or("Enter maximum")?)?;
+                if args.next().is_some() {
+                    return Err("Too many bounds".into());
+                }
+                let rule = ValidationRule::numeric(r, kind, min, max).ok_or("Invalid bounds")?;
+                self.book.add_validation(id, rule)
+            }
             "width" => self.book.resize_column(id, a.col(), number(arg)?),
             "merge" => self.book.merge(id, r),
             "unmerge" => self.book.unmerge(id, r),

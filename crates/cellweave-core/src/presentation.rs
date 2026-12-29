@@ -272,10 +272,7 @@ impl Presentation {
         }
         for rule in &self.validations {
             if let Some(range) = rule.range.shifted(edit) {
-                next.add_validation(ValidationRule {
-                    range,
-                    choices: rule.choices.clone(),
-                })?;
+                next.add_validation(rule.with_range(range))?;
             } else if edit.insert {
                 return Err(CellError::Limit);
             }
@@ -510,6 +507,7 @@ fn rows_intersect(a: CellRange, b: CellRange) -> bool {
 pub struct ValidationRule {
     range: CellRange,
     choices: Vec<String>,
+    numeric: Option<(u8, u64, u64)>,
 }
 impl ValidationRule {
     pub fn new(range: CellRange, choices: Vec<String>) -> Option<Self> {
@@ -529,7 +527,39 @@ impl ValidationRule {
         if unique.len() != choices.len() {
             return None;
         }
-        Some(Self { range, choices })
+        Some(Self {
+            range,
+            choices,
+            numeric: None,
+        })
+    }
+    /// Kind 0 whole, 1 decimal, 2 integer 1900-system date serial.
+    pub fn numeric(range: CellRange, kind: u8, min: f64, max: f64) -> Option<Self> {
+        if kind > 2
+            || !min.is_finite()
+            || !max.is_finite()
+            || min > max
+            || (kind != 1 && (min.fract() != 0. || max.fract() != 0.))
+            || (kind == 2 && (date_parts(min).is_none() || date_parts(max).is_none()))
+        {
+            return None;
+        }
+        Some(Self {
+            range,
+            choices: Vec::new(),
+            numeric: Some((kind, min.to_bits(), max.to_bits())),
+        })
+    }
+    pub fn numeric_bounds(&self) -> Option<(u8, f64, f64)> {
+        self.numeric
+            .map(|(kind, min, max)| (kind, f64::from_bits(min), f64::from_bits(max)))
+    }
+    pub(super) fn with_range(&self, range: CellRange) -> Self {
+        Self {
+            range,
+            choices: self.choices.clone(),
+            numeric: self.numeric,
+        }
     }
     pub fn range(&self) -> CellRange {
         self.range
@@ -538,7 +568,15 @@ impl ValidationRule {
         &self.choices
     }
     pub fn allows(&self, input: &str) -> bool {
-        input.is_empty() || self.choices.iter().any(|c| c == input)
+        if input.is_empty() {
+            return true;
+        }
+        if let Some((kind, min, max)) = self.numeric_bounds() {
+            return input.parse::<f64>().ok().is_some_and(|n| {
+                n.is_finite() && n >= min && n <= max && (kind == 1 || n.fract() == 0.)
+            });
+        }
+        self.choices.iter().any(|c| c == input)
     }
     fn weight(&self) -> usize {
         64 + self.choices.iter().map(|c| 32 + c.len()).sum::<usize>()

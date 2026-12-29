@@ -357,7 +357,37 @@ impl Editor {
                 p.col = range.last().col();
             }
         }
-        p.offset(dr, dc)
+        // Skip hidden axes for navigation, preserving direct-address selection
+        // so a hidden range can be restored with worksheet commands.
+        let hidden_rows: BTreeSet<_> = self
+            .book
+            .hidden_rows(self.active)
+            .unwrap_or_default()
+            .into_iter()
+            .chain(self.sheet().hidden_axes(cellweave_core::Axis::Row))
+            .collect();
+        let hidden_cols: BTreeSet<_> = self
+            .sheet()
+            .hidden_axes(cellweave_core::Axis::Column)
+            .into_iter()
+            .collect();
+        let next = p.offset(dr, dc);
+        let step = |mut i: u32, prior: u32, d: i32, limit: u32, hidden: &BTreeSet<u32>| {
+            if d == 0 {
+                return i;
+            }
+            while hidden.contains(&i) {
+                let Some(n) = i.checked_add_signed(d.signum()).filter(|&x| x < limit) else {
+                    return prior;
+                };
+                i = n;
+            }
+            i
+        };
+        Position {
+            row: step(next.row, p.row, dr, ROWS, &hidden_rows),
+            col: step(next.col, p.col, dc, COLS, &hidden_cols),
+        }
     }
     pub fn selection(&self) -> CellRange {
         let mut range = CellRange::new(self.anchor.address(), self.selected.address());

@@ -38,3 +38,41 @@ Newer XLSX function names use the published [MS-XLSX future-function convention]
 Formula text and results are verified by a round-trip regression (including
 quoted text and nested functions). This is not a claim that every Excel function
 or coercion case is supported.
+
+## Worksheet layout
+
+The Format ribbon's **Worksheet layout** dialog sets explicit row heights or
+restores automatic height, hides or shows logical row/column ranges, and creates,
+expands, collapses or removes flat nonoverlapping outline groups. It works with
+hidden labels; e.g. enter column `B` even when B is not visible. Manual hiding,
+collapsed groups and filtering are independent. Layout changes are undoable and
+do not alter calculation, values or cell addresses. The virtual grid skips hidden
+axes, including keyboard movement, while preserving its bounded DOM. At least one
+column must remain visible. The native desktop command palette supports
+`height 60`, `auto-height`, `hide-rows`/`show-rows`,
+`hide-cols`/`show-cols`, `group-rows`/`collapse-rows`/`ungroup-rows`
+and equivalent column commands on the current selection. The group command
+also expands an existing group.
+
+Workbook JSON version 5 persists height, manual visibility and exact group
+boundaries; v1–v4 remain readable. Standard XLSX row heights (points), column
+widths (characters), hidden flags and one-level outlines are supported.
+Contiguous expanded groups may coalesce on XLSX import; a collapsed group's
+individual manual hides and manually hidden rows inside an auto-filter's data
+range cannot always be distinguished from group/filter visibility in standard
+worksheet metadata. JSON preserves these distinctions. Nested Excel outlines
+are not supported. 
+
+## Numeric and date validation
+
+Data → **Numeric / date validation** adds an inclusive range check for whole
+numbers, decimals, or integer 1900-system date serials. Blank cells are
+allowed, as with list validation. Formula inputs are intentionally rejected in
+these constrained cells; rules validate raw inputs before committing any
+transaction. Use Date number formatting to display serials as calendar dates.
+The native tool equivalent is `validate-number whole 0 100`,
+`validate-number decimal 0.5 9.25` or `validate-number date 45292 45657`.
+Validation follows copied/moved ranges and structural edits and persists in
+v5 workbook JSON and standard XLSX whole/decimal/date "between" rules with
+numeric constant bounds. Formula bounds and other XLSX validation operators
+remain unsupported.

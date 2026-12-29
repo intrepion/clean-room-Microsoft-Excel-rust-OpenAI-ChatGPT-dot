@@ -47,6 +47,7 @@ const base = import.meta.env.BASE_URL;
   <label>Conditional fill <select id="condition-op" disabled><option value="0">&gt;</option><option value="1">&lt;</option><option value="2">=</option><option value="3">≠</option><option value="4">≥</option><option value="5">≤</option></select></label>
   <label>Threshold <input id="condition-threshold" type="number" value="0" step="any" disabled></label><label>Highlight <input id="condition-color" type="color" value="#ffdf80" disabled></label>
   <button id="condition-add" disabled>Add rule</button><button id="condition-clear" title="Remove every rule intersecting the selection" disabled>Clear rules</button>
+  <button id="axis-manager" disabled>Worksheet layout</button>
   <label>Column width <input id="column-width" type="number" min="40" max="800" value="128" disabled></label><button id="resize-column" disabled>Resize</button>
 </section>
 <section id="ribbon-data" class="format-tools data-tools ribbon-panel" role="tabpanel" aria-labelledby="ribbon-data-tab" hidden>
@@ -58,8 +59,28 @@ const base = import.meta.env.BASE_URL;
   <button id="freeze-apply" title="Freeze rows above and columns left of active cell" disabled>Freeze panes</button><button id="freeze-clear" disabled>Unfreeze</button>
   <label>Find <input id="data-find" maxlength="16384" disabled></label><button id="find-next" disabled>Find next</button>
   <label>Replace <input id="data-replace" maxlength="16384" disabled></label><label><input type="checkbox" id="find-case" disabled> Match case</label><button id="replace-all" disabled>Replace all</button>
-  <label>Validation list <input id="validation-list" maxlength="4096" placeholder="Yes, No, Maybe" disabled></label><button id="validation-add" disabled>Add dropdown</button><button id="validation-clear" disabled>Clear validation</button>
+  <label>Validation list <input id="validation-list" maxlength="4096" placeholder="Yes, No, Maybe" disabled></label><button id="validation-add" disabled>Add dropdown</button><button id="validation-clear" disabled>Clear validation</button><button id="numeric-validation" disabled>Numeric / date validation</button>
 </section>
+<dialog id="numeric-dialog" aria-labelledby="numeric-title"><h2 id="numeric-title">Numeric / date validation</h2>
+  <p>Allow blank cells or numeric values between inclusive bounds. Date inputs and bounds use the 1900-system day serial (e.g. 45292 for 2024-01-01); apply Date formatting to display calendar dates.</p>
+  <div class="print-form"><label>Validation type <select id="numeric-kind"><option value="0">Whole number</option><option value="1">Decimal</option><option value="2">Date serial</option></select></label>
+  <label>Minimum <input type="number" id="numeric-min" step="any" value="0"></label><label>Maximum <input type="number" id="numeric-max" step="any" value="100"></label><button type="button" id="numeric-add">Apply validation</button></div>
+  <p id="numeric-status" role="status"></p><form method="dialog"><button>Close</button></form>
+</dialog>
+<dialog id="axis-dialog" aria-labelledby="axis-title"><h2 id="axis-title">Worksheet layout</h2>
+  <p>Change row height or hide and group rows and columns. Enter their original labels even if they are hidden.</p>
+  <div class="print-form">
+    <label>Axis <select id="layout-axis"><option value="0">Rows</option><option value="1">Columns</option></select></label>
+    <label>First <input id="layout-first" maxlength="7"></label><label>Last <input id="layout-last" maxlength="7"></label><button id="layout-selection" type="button">Use selection</button>
+    <label>Height (px) <input id="layout-height" type="number" min="18" max="800" value="40"></label>
+    <button id="layout-resize" type="button">Set row height</button><button id="layout-auto" type="button">Auto row height</button>
+    <button id="layout-hide" type="button">Hide</button><button id="layout-show" type="button">Show</button>
+    <button id="layout-group" type="button">Create group</button><button id="layout-collapse" type="button">Collapse group</button><button id="layout-expand" type="button">Expand group</button><button id="layout-ungroup" type="button">Ungroup</button>
+  </div>
+  <p id="layout-status" role="status"></p>
+  <div class="name-list"><table><thead><tr><th>Group</th><th>State</th><th>Actions</th></tr></thead><tbody id="layout-groups"></tbody></table></div>
+  <p><small>Manual hides are independent of collapsed groups and filters. Showing a row will not expand its group or remove a filter.</small></p><form method="dialog"><button>Close</button></form>
+</dialog>
 <dialog id="names-dialog" aria-labelledby="names-title"><h2 id="names-title">Name manager</h2>
   <p>Name a selected range for use in formulas. Worksheet names take precedence over workbook names.</p>
   <div class="name-entry"><label>Range name <input id="name-input" maxlength="128"></label>
@@ -131,7 +152,7 @@ const base = import.meta.env.BASE_URL;
   <label>Go to cell <input id="address" value="A1" maxlength="512" title="Cell or ranges, for example A1:B5,D2:D4" disabled></label><button id="go" disabled>Go</button>
   <label class="formula">fx <input id="formula" aria-label="Cell input or formula" placeholder="Type a value or =SUM(A1:A4)" maxlength="16384" disabled></label>
   <button id="apply" class="primary" disabled>Apply</button><label id="validation-picker" hidden>Allowed value <select id="validation-choice" disabled></select></label>
-  <div id="formula-audit" hidden><output id="formula-hint" aria-live="polite"></output><div id="formula-refs" aria-label="Formula references"></div></div>
+  <span id="numeric-hint" role="status" hidden></span><div id="formula-audit" hidden><output id="formula-hint" aria-live="polite"></output><div id="formula-refs" aria-label="Formula references"></div></div>
   <div id="formula-suggestions" role="listbox" aria-label="Formula suggestions" hidden></div>
 </section>
 <div class="bottom"><span id="selection">A1</span><span id="result" aria-live="polite" role="status"></span></div>
@@ -204,7 +225,7 @@ type Engine={
   cw_sort:(r1:number,c1:number,r2:number,c2:number,key:number,descending:number)=>number;cw_find:(r:number,c:number,caseSensitive:number)=>number;cw_replace:(caseSensitive:number)=>number;
   cw_validation:(r1:number,c1:number,r2:number,c2:number,add:number)=>number;cw_validation_choices:(r:number,c:number)=>number;
   cw_filter:(r1:number,c1:number,r2:number,c2:number,key:number,add:number)=>number;cw_hidden_rows:()=>number;cw_filter_active:()=>number;cw_freeze:(rows:number,cols:number)=>number;cw_frozen:()=>number;cw_merges:()=>number;cw_merge:(r1:number,c1:number,r2:number,c2:number,merge:number)=>number;cw_transfer:(from:number,r1:number,c1:number,r2:number,c2:number,r:number,c:number,cut:number)=>number;
-  cw_style:(r:number,c:number)=>number;cw_display_style:(r:number,c:number)=>number;cw_condition:(r1:number,c1:number,r2:number,c2:number,op:number,threshold:number,bg:number)=>number;cw_conditions_clear:(r1:number,c1:number,r2:number,c2:number)=>number;cw_format_range:(r1:number,c1:number,r2:number,c2:number,field:number,value:number)=>number;cw_column_widths:()=>number;cw_row_heights:()=>number;cw_resize_column:(c:number,width:number)=>number;
+  cw_style:(r:number,c:number)=>number;cw_display_style:(r:number,c:number)=>number;cw_condition:(r1:number,c1:number,r2:number,c2:number,op:number,threshold:number,bg:number)=>number;cw_conditions_clear:(r1:number,c1:number,r2:number,c2:number)=>number;cw_format_range:(r1:number,c1:number,r2:number,c2:number,field:number,value:number)=>number;cw_column_widths:()=>number;cw_row_heights:()=>number;cw_resize_column:(c:number,width:number)=>number;cw_axis_edit:(axis:number,first:number,last:number,action:number,value:number)=>number;cw_axis_hidden:(axis:number)=>number;cw_axis_groups:(axis:number)=>number;cw_numeric_validation:(r1:number,c1:number,r2:number,c2:number,kind:number,min:number,max:number)=>number;cw_numeric_bounds:(r:number,c:number)=>number;
   cw_chart_count:()=>number;cw_chart_edit:(index:number,r1:number,c1:number,r2:number,c2:number,kind:number)=>number;cw_chart_remove:(index:number)=>number;cw_chart_snapshot:(index:number)=>number;
   cw_xlsx_import:()=>number;cw_xlsx_export:()=>number;cw_xlsx_error:()=>number;
   cw_undo:()=>number;cw_redo:()=>number;cw_can_undo:()=>number;cw_can_redo:()=>number;cw_book_import:()=>number;cw_book_export:()=>number;
@@ -367,18 +388,19 @@ function cell(r:number,c:number,raw=false){return decoder.decode(output(engine.c
 function set(r:number,c:number,v:string){const child=spillChild(r,c);if(child)throw Error('Edit the spill formula in '+label(child.top,child.left)+'.');input(v);if(!engine.cw_set(r,c))throw Error('Cell input is invalid, too long, or rejected by validation.');dirty=true;updateHistory();}
 const widthPixels=new Uint16Array(MAX_COLS),colOffsets=new Uint32Array(MAX_COLS+1);
 let tallRows=new Map<number,number>(),heightIndices:number[]=[],heightExtras:number[]=[0];
-let hiddenRows=new Set<number>(),hiddenIndices:number[]=[],hiddenExtras:number[]=[0],frozenRows=0,frozenCols=0,filterError=false;
+let hiddenCols=new Set<number>(),hiddenRows=new Set<number>(),hiddenIndices:number[]=[],hiddenExtras:number[]=[0],frozenRows=0,frozenCols=0,filterError=false;
 function lowerBound(list:number[],n:number){let lo=0,hi=list.length;while(lo<hi){const mid=(lo+hi)>>>1;if(list[mid]<n)lo=mid+1;else hi=mid;}return lo;}
 function rowHeight(r:number){return tallRows.get(r)??ROW_HEIGHT;}
 function loadHidden(){
   hiddenRows=new Set();hiddenIndices=[];hiddenExtras=[0];filterError=false;const frozen=engine.cw_frozen();frozenRows=frozen>>>16;frozenCols=frozen&0xffff;
-  if(engine.cw_filter_active()){const ptr=engine.cw_hidden_rows();if(!ptr){filterError=true;byId('filter-count').textContent='Filter paused';report('Filter paused.');return;}
-    const bytes=output(ptr),view=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength);
-    for(let i=0;i+4<=bytes.length;i+=4){const row=view.getUint32(i,true);hiddenRows.add(row);hiddenIndices.push(row);hiddenExtras.push(hiddenExtras.at(-1)!+rowHeight(row));}
-    byId('filter-count').textContent=hiddenRows.size+' hidden';
+  for(const [r] of readRecords(engine.cw_axis_hidden(0),1))hiddenRows.add(r);
+  if(engine.cw_filter_active()){const ptr=engine.cw_hidden_rows();if(!ptr){filterError=true;byId('filter-count').textContent='Filter paused';report('Filter paused.');}
+    else{const rows=readRecords(ptr,1);for(const [r] of rows)hiddenRows.add(r);byId('filter-count').textContent=rows.length+' hidden';}
   }else byId('filter-count').textContent='';
+  hiddenIndices=[...hiddenRows].sort((a,b)=>a-b);for(const r of hiddenIndices)hiddenExtras.push(hiddenExtras.at(-1)!+rowHeight(r));
 }
 function visibleRow(r:number,direction=1){const origin=Math.max(0,Math.min(MAX_ROWS-1,r));r=origin;while(r>=0&&r<MAX_ROWS&&hiddenRows.has(r))r+=direction;if(r<0||r>=MAX_ROWS){r=origin;while(r>=0&&r<MAX_ROWS&&hiddenRows.has(r))r-=direction;}return Math.max(0,Math.min(MAX_ROWS-1,r));}
+function visibleCol(c:number,direction=1){const origin=Math.max(0,Math.min(MAX_COLS-1,c));c=origin;while(c>=0&&c<MAX_COLS&&hiddenCols.has(c))c+=direction;if(c<0||c>=MAX_COLS){c=origin;while(c>=0&&c<MAX_COLS&&hiddenCols.has(c))c-=direction;}return Math.max(0,Math.min(MAX_COLS-1,c));}
 function effectiveFrozen(){
   let rows=0,cols=0;
   while(rows<frozenRows&&rowOffset(rows+1)<Math.max(0,viewport.clientHeight-COL_HEADER-ROW_HEIGHT))rows++;
@@ -399,6 +421,7 @@ widthPixels.fill(COL_WIDTH);for(let i=0;i<MAX_COLS;i++)colOffsets[i+1]=colOffset
 function loadWidths(){
   widthPixels.fill(COL_WIDTH);const data=output(engine.cw_column_widths()),view=new DataView(data.buffer,data.byteOffset,data.byteLength);
   for(let i=0;i+8<=data.length;i+=8)widthPixels[view.getUint32(i,true)]=view.getUint32(i+4,true);
+  hiddenCols=new Set(readRecords(engine.cw_axis_hidden(1),1).map(([c])=>c));for(const c of hiddenCols)widthPixels[c]=0;
   for(let i=0;i<MAX_COLS;i++)colOffsets[i+1]=colOffsets[i]+widthPixels[i];
   track.style.width=ROW_HEADER+colOffsets[MAX_COLS]+'px';loadRowHeights();
 }
@@ -475,8 +498,8 @@ function geometry(){
   let lo=frozen.cols,hi=MAX_COLS;const logicalCol=viewport.scrollLeft+colOffsets[frozen.cols];
   while(lo+1<hi){const mid=(lo+hi)>>>1;if(colOffsets[mid]<=logicalCol)lo=mid;else hi=mid;}
   const colList:number[]=[];let width=0;
-  for(let c=0;c<frozen.cols;c++){colList.push(c);width+=widthPixels[c];}
-  for(let c=lo;c<MAX_COLS;c++){colList.push(c);width+=widthPixels[c];if(width>=Math.max(1,viewport.clientWidth-ROW_HEADER)){if(c+1<MAX_COLS)colList.push(c+1);break;}}
+  for(let c=0;c<frozen.cols;c++){if(hiddenCols.has(c))continue;colList.push(c);width+=widthPixels[c];}
+  for(let c=lo;c<MAX_COLS;c++){if(hiddenCols.has(c))continue;colList.push(c);width+=widthPixels[c];if(width>=Math.max(1,viewport.clientWidth-ROW_HEADER)){const extra=visibleCol(c+1);if(extra>c&&!hiddenCols.has(extra))colList.push(extra);break;}}
   return {rowList,colList,frozen};
 }
 const auditColors=['#2363ad','#aa422f','#7e3d9a','#14796b','#977128','#ae3882'];
@@ -558,7 +581,7 @@ function paintSelection(focus=false){
 function select(r:number,c:number,focus=false,extend=false,add=false){
   if(add){const previous=selectedRange();const next=[...extraRanges,previous];if(next.length>=16){report('Selection limit: 16 ranges.');return;}extraRanges=next;}
   else if(!extend)extraRanges=[];
-  row=visibleRow(Math.max(0,Math.min(MAX_ROWS-1,r)));col=Math.max(0,Math.min(MAX_COLS-1,c));
+  row=visibleRow(Math.max(0,Math.min(MAX_ROWS-1,r)));col=visibleCol(c);
   const merged=mergedAt(row,col);if(merged){row=merged.top;col=merged.left;}
   if(!extend){anchorRow=row;anchorCol=col;}
   const g=geometry();
@@ -637,7 +660,7 @@ function goto(){
       const [r1,c1]=parseAddress(parts[0].trim()),[r2,c2]=parseAddress((parts[1]??parts[0]).trim());
       let range={top:Math.min(r1,r2),left:Math.min(c1,c2),bottom:Math.max(r1,r2),right:Math.max(c1,c2)};
       for(let changed=true;changed;){changed=false;for(const m of merges)if(intersects(m,range)){const next=union(range,m);if(!sameRange(next,range)){range=next;changed=true;}}}
-      if(hiddenRows.has(range.top)||hiddenRows.has(range.bottom))throw Error('Range endpoint is hidden by the filter.');return range;
+      if(hiddenRows.has(range.top)||hiddenRows.has(range.bottom)||hiddenCols.has(range.left)||hiddenCols.has(range.right))throw Error('Range endpoint is hidden. Use Worksheet layout to show it, or clear the filter.');return range;
     });checkSelection(ranges);
     const last=ranges[ranges.length-1];select(last.top,last.left,ranges.length===1&&rangeArea(last)===1);
     extraRanges=ranges.slice(0,-1);select(last.bottom,last.right,true,true);
@@ -681,6 +704,7 @@ function acceptSuggestion(i:number){
 function updateDataSelection(){
   const range=selectedRange();byId<HTMLInputElement>('data-key').value=column(range.left);
   const ptr=engine.cw_validation_choices(row,col),text=ptr?decoder.decode(output(ptr)):'',picker=byId('validation-picker'),select=byId<HTMLSelectElement>('validation-choice');
+  const numeric=decoder.decode(output(engine.cw_numeric_bounds(row,col)));const hint=byId('numeric-hint');hint.hidden=!numeric;if(numeric){const [kind,min,max]=numeric.split('\t');hint.textContent=['Whole number','Decimal','Date serial'][Number(kind)]+' · '+min+' to '+max+' (or blank)';}else hint.textContent='';
   picker.hidden=!text;select.replaceChildren();
   if(text){const choices=['',...text.split('\n')];for(const v of choices){const option=document.createElement('option');option.value=v;option.textContent=v||'(blank)';select.append(option);}select.value=cell(row,col,true);}
 }
@@ -724,16 +748,18 @@ function printPreview(){
     const page=document.createElement('article');page.className='print-paper';page.setAttribute('aria-label','Print page '+(index+1));page.style.width=w+'in';page.style.height='calc('+h+'in - 1px)';page.style.padding=t+'in '+r+'in '+b+'in '+l+'in';
     const table=document.createElement('table');table.className='print-table';table.classList.toggle('print-gridlines',gridlines==='1');
     table.style.width=Array.from({length:right-left+1},(_,i)=>widthPixels[left+i]).reduce((a,b)=>a+b,0)+'px';
-    const cg=document.createElement('colgroup');for(let c=left;c<=right;c++){const col=document.createElement('col');col.style.width=widthPixels[c]+'px';cg.append(col);}table.append(cg);
+    const cg=document.createElement('colgroup');for(let c=left;c<=right;c++){if(hiddenCols.has(c))continue;const col=document.createElement('col');col.style.width=widthPixels[c]+'px';cg.append(col);}table.append(cg);
     const tbody=document.createElement('tbody');
     for(let r=top;r<=bottom;r++){
       if(hiddenRows.has(r))continue;
       const tr=document.createElement('tr');tr.style.height=rowHeight(r)+'px';
       for(let c=left;c<=right;c++){
+        if(hiddenCols.has(c))continue;
         const merge=merges.find(m=>m.top<=r&&m.bottom>=r&&m.left<=c&&m.right>=c&&m.top>=top&&m.bottom<=bottom&&m.left>=left&&m.right<=right);
-        if(merge&&(r!==merge.top||c!==merge.left))continue;
-        const td=document.createElement('td');if(merge){td.rowSpan=merge.bottom-merge.top+1;td.colSpan=merge.right-merge.left+1;td.dataset.height=String(Array.from({length:td.rowSpan},(_,i)=>rowHeight(r+i)).reduce((a,b)=>a+b,0));}
-        cellContents(td,r,c);
+        const mr=merge?Array.from({length:merge.bottom-merge.top+1},(_,i)=>merge.top+i).filter(i=>!hiddenRows.has(i)):[r],mc=merge?Array.from({length:merge.right-merge.left+1},(_,i)=>merge.left+i).filter(i=>!hiddenCols.has(i)):[c];
+        if(merge&&(r!==mr[0]||c!==mc[0]))continue;
+        const td=document.createElement('td');if(merge){td.rowSpan=mr.length;td.colSpan=mc.length;td.dataset.height=String(mr.reduce((sum,i)=>sum+rowHeight(i),0));}
+        cellContents(td,merge?.top??r,merge?.left??c);
         contentBytes+=td.textContent?.length??0;if(contentBytes>4*1024*1024)throw Error('Printed text exceeds preview limits.');
         tr.append(td);
       }
@@ -888,6 +914,22 @@ function wire(){
   byId('print-now').addEventListener('click',()=>window.print());
   byId('print-edit').addEventListener('click',showPrintSettings);
   byId('print-close').addEventListener('click',()=>{closePrint();byId('page-setup').focus();});
+  const layoutDialog=byId<HTMLDialogElement>('axis-dialog'),layoutAxis=byId<HTMLSelectElement>('layout-axis'),layoutFirst=byId<HTMLInputElement>('layout-first'),layoutLast=byId<HTMLInputElement>('layout-last');
+  const axisLabel=(axis:number,i:number)=>axis===0?String(i+1):column(i);
+  const layoutSelection=()=>{const axis=Number(layoutAxis.value),r=selectedRange();layoutFirst.value=axisLabel(axis,axis===0?r.top:r.left);layoutLast.value=axisLabel(axis,axis===0?r.bottom:r.right);byId<HTMLButtonElement>('layout-resize').disabled=axis!==0;byId<HTMLButtonElement>('layout-auto').disabled=axis!==0;};
+  const axisIndex=(axis:number,text:string)=>{if(axis===1)return parseAddress(text.trim()+'1')[1];if(!/^\d+$/.test(text.trim()))throw Error('Enter a row number.');const n=Number(text)-1;if(n<0||n>=MAX_ROWS)throw Error('Row outside worksheet.');return n;};
+  const updateLayout=()=>{const rows:HTMLTableRowElement[]=[];for(const axis of [0,1])for(const [first,last,collapsed] of readRecords(engine.cw_axis_groups(axis),3)){
+    const tr=document.createElement('tr'),name=document.createElement('td'),state=document.createElement('td'),actions=document.createElement('td');name.textContent=(axis===0?'Rows ':'Columns ')+axisLabel(axis,first)+':'+axisLabel(axis,last);state.textContent=collapsed?'Collapsed':'Expanded';
+    for(const [title,value] of [[collapsed?'Expand':'Collapse',collapsed?1:2],['Remove group',0]] as const){const button=document.createElement('button');button.type='button';button.textContent=title;button.setAttribute('aria-label',title+' '+name.textContent);button.addEventListener('click',()=>layoutRun(axis,first,last,2,value));actions.append(button);}
+    tr.append(name,state,actions);rows.push(tr);
+  }byId('layout-groups').replaceChildren(...rows);};
+  const layoutRun=(axis:number,first:number,last:number,action:number,value:number)=>{try{if(!Number.isInteger(value)||!engine.cw_axis_edit(axis,first,last,action,value))throw Error('Invalid range, overlapping group or worksheet layout limit.');dataResult('Worksheet layout updated.');updateLayout();byId('layout-status').textContent='Updated.';}catch(err){byId('layout-status').textContent=String(err);}};
+  const numericDialog=byId<HTMLDialogElement>('numeric-dialog');
+  byId('numeric-validation').addEventListener('click',()=>{byId('numeric-status').textContent='';numericDialog.showModal();});
+  byId('numeric-add').addEventListener('click',()=>{try{const r=singleRange(),kind=Number(byId<HTMLSelectElement>('numeric-kind').value),min=byId<HTMLInputElement>('numeric-min').valueAsNumber,max=byId<HTMLInputElement>('numeric-max').valueAsNumber;if(!engine.cw_numeric_validation(r.top,r.left,r.bottom,r.right,kind,min,max))throw Error('Invalid bounds, existing contents or overlapping validation.');numericDialog.close();dataResult('Numeric validation added.');}catch(err){byId('numeric-status').textContent=String(err);}});
+  byId('axis-manager').addEventListener('click',()=>{layoutSelection();updateLayout();byId('layout-status').textContent='';layoutDialog.showModal();});
+  byId('layout-selection').addEventListener('click',layoutSelection);layoutAxis.addEventListener('change',layoutSelection);
+  for(const [id,action,value] of [['resize',0,-1],['auto',0,0],['hide',1,1],['show',1,0],['group',2,1],['collapse',2,2],['expand',2,1],['ungroup',2,0]] as const)byId('layout-'+id).addEventListener('click',()=>{try{const axis=Number(layoutAxis.value),first=axisIndex(axis,layoutFirst.value),last=axisIndex(axis,layoutLast.value);layoutRun(axis,first,last,action,value===-1?byId<HTMLInputElement>('layout-height').valueAsNumber:value);}catch(err){byId('layout-status').textContent=String(err);}});
   const dataDialog=byId<HTMLDialogElement>('data-dialog');
   byId('advanced-data').addEventListener('click',()=>{
     byId('data-range').textContent=rangeText(selectedRange());
@@ -918,7 +960,7 @@ function wire(){
   for(const descending of [false,true])byId(descending?'sort-desc':'sort-asc').addEventListener('click',()=>{try{const r=singleRange(),first=r.top+Number(byId<HTMLInputElement>('data-header').checked);if(first>r.bottom)throw Error('Select at least one data row below the header.');if(!engine.cw_sort(first,r.left,r.bottom,r.right,keyColumn(),Number(descending)))throw Error('Invalid sort range, merged cells, validation or work limit.');dataResult('Rows sorted.');}catch(err){report(String(err));}});
   for(const apply of [true,false])byId(apply?'filter-apply':'filter-clear').addEventListener('click',()=>{try{const r=singleRange();input(byId<HTMLInputElement>('data-filter').value);if(!engine.cw_filter(r.top,r.left,r.bottom,r.right,apply?keyColumn():0,Number(apply)))throw Error('Invalid filter range, merged row or work limit.');dataResult(apply?'Filter applied.':'Filter cleared.');}catch(err){report(String(err));}});
   for(const apply of [true,false])byId(apply?'freeze-apply':'freeze-clear').addEventListener('click',()=>{try{if(!engine.cw_freeze(apply?row:0,apply?col:0))throw Error('Freeze at most 16 rows and 8 columns, outside merged rectangles.');dataResult(apply?'Panes frozen.':'Panes unfrozen.');}catch(err){report(String(err));}});
-  byId('find-next').addEventListener('click',()=>{try{input(byId<HTMLInputElement>('data-find').value);const ptr=engine.cw_find(row,col,Number(byId<HTMLInputElement>('find-case').checked));if(!ptr)throw Error('Enter text to find.');const found=decoder.decode(output(ptr));if(!found){report('No match.');return;}const [r,c]=parseAddress(found);if(hiddenRows.has(r)){report('Match '+found+' is hidden by the current filter.');return;}select(r,c,true);report('Found '+found+'.');}catch(err){report(String(err));}});
+  byId('find-next').addEventListener('click',()=>{try{input(byId<HTMLInputElement>('data-find').value);const ptr=engine.cw_find(row,col,Number(byId<HTMLInputElement>('find-case').checked));if(!ptr)throw Error('Enter text to find.');const found=decoder.decode(output(ptr));if(!found){report('No match.');return;}const [r,c]=parseAddress(found);if(hiddenRows.has(r)||hiddenCols.has(c)){report('Match '+found+' is hidden.');return;}select(r,c,true);report('Found '+found+'.');}catch(err){report(String(err));}});
   byId('replace-all').addEventListener('click',()=>{try{input(byId<HTMLInputElement>('data-find').value+'\0'+byId<HTMLInputElement>('data-replace').value);const count=engine.cw_replace(Number(byId<HTMLInputElement>('find-case').checked))>>>0;if(count===0xffffffff)throw Error('Invalid replacement or validation/size limit.');dataResult('Replaced in '+count+' cell(s).');}catch(err){report(String(err));}});
   for(const add of [true,false])byId(add?'validation-add':'validation-clear').addEventListener('click',()=>{try{const r=singleRange(),choices=byId<HTMLInputElement>('validation-list').value.split(',').map(s=>s.trim());input(choices.join('\n'));if(!engine.cw_validation(r.top,r.left,r.bottom,r.right,Number(add)))throw Error('Validation conflicts with existing contents or another list.');dataResult(add?'Dropdown added.':'Intersecting validation lists cleared.');}catch(err){report(String(err));}});
   byId('validation-choice').addEventListener('change',()=>{try{set(row,col,byId<HTMLSelectElement>('validation-choice').value);dataResult('Validated cell updated.');}catch(err){report(String(err));}});
@@ -962,7 +1004,7 @@ function wire(){
   viewport.addEventListener('keydown',e=>{
     if(e.target!==viewport&&!(e.target instanceof HTMLTableCellElement))return;
     const moves:Record<string,[number,number]>={ArrowUp:[-1,0],ArrowDown:[1,0],ArrowLeft:[0,-1],ArrowRight:[0,1],Tab:[0,e.shiftKey?-1:1]};
-    if(moves[e.key]){if(e.key==='Tab')return;e.preventDefault();const [dr,dc]=moves[e.key],m=mergedAt(row,col);select(visibleRow(dr>0&&m?m.bottom+1:row+dr,dr<0?-1:1),dc>0&&m?m.right+1:col+dc,true,e.shiftKey);}
+    if(moves[e.key]){if(e.key==='Tab')return;e.preventDefault();const [dr,dc]=moves[e.key],m=mergedAt(row,col);select(visibleRow(dr>0&&m?m.bottom+1:row+dr,dr<0?-1:1),visibleCol(dc>0&&m?m.right+1:col+dc,dc<0?-1:1),true,e.shiftKey);}
     else if(e.key==='Enter'||e.key==='F2'){e.preventDefault();formula.focus();formula.select();}
     else if(e.key==='Delete'||e.key==='Backspace'){e.preventDefault();try{clearRange();}catch(err){report(String(err));}}
     else if(e.key.length===1&&!e.metaKey&&!e.ctrlKey&&!e.altKey){e.preventDefault();formula.value=e.key;formula.focus();formula.setSelectionRange(1,1);updateSuggestions();}

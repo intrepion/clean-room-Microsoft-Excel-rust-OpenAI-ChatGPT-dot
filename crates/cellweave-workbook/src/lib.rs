@@ -259,6 +259,8 @@ struct V3SheetInput {
     #[serde(default)]
     validations: Vec<(String, String, Vec<String>)>,
     #[serde(default)]
+    numeric_validations: Vec<(String, String, u8, f64, f64)>,
+    #[serde(default)]
     filter: Option<(String, String, u32, String)>,
     #[serde(default)]
     advanced_filter: Option<AdvancedFilterRecord>,
@@ -392,7 +394,12 @@ impl NameRecord {
 fn decode_v4(json: &str) -> Result<Workbook, WorkbookError> {
     let doc: V4Input = serde_json::from_str(json).map_err(|_| WorkbookError::Format)?;
     debug_assert!(matches!(doc.version, 4 | 5));
-    if doc.version == 4 && doc.sheets.iter().any(|s| s.axes.is_some()) {
+    if doc.version == 4
+        && doc
+            .sheets
+            .iter()
+            .any(|s| s.axes.is_some() || !s.numeric_validations.is_empty())
+    {
         return Err(WorkbookError::Version);
     }
     let _ = doc.title;
@@ -441,6 +448,8 @@ struct V3SheetOutput<'a> {
     conditions: Vec<(String, String, u8, f64, u32)>,
     merges: Vec<(String, String)>,
     validations: Vec<(String, String, Vec<String>)>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    numeric_validations: Vec<(String, String, u8, f64, f64)>,
     filter: Option<(String, String, u32, String)>,
     #[serde(skip_serializing_if = "Option::is_none")]
     advanced_filter: Option<AdvancedFilterRecord>,
@@ -455,6 +464,7 @@ fn decode_presentation(source: V3SheetInput) -> Result<(SheetId, String, Sheet),
         + source.conditions.len()
         + source.merges.len()
         + source.validations.len()
+        + source.numeric_validations.len()
         + usize::from(source.filter.is_some() || source.advanced_filter.is_some())
         + usize::from(source.frozen != (0, 0))
         + usize::from(source.print.is_some())
@@ -510,6 +520,15 @@ fn decode_presentation(source: V3SheetInput) -> Result<(SheetId, String, Sheet),
             .add_validation(rule)
             .map_err(|_| WorkbookError::Format)?;
     }
+    for (a, b, kind, min, max) in source.numeric_validations {
+        let a = Address::parse(&a).ok_or(WorkbookError::Address)?;
+        let b = Address::parse(&b).ok_or(WorkbookError::Address)?;
+        let rule = cellweave_core::ValidationRule::numeric(CellRange::new(a, b), kind, min, max)
+            .ok_or(WorkbookError::Format)?;
+        sheet
+            .add_validation(rule)
+            .map_err(|_| WorkbookError::Format)?;
+    }
     if let Some((a, b, clauses)) = source.advanced_filter {
         if source.filter.is_some() {
             return Err(WorkbookError::Format);
@@ -557,7 +576,11 @@ fn decode_presentation(source: V3SheetInput) -> Result<(SheetId, String, Sheet),
 fn decode_v3(json: &str) -> Result<Workbook, WorkbookError> {
     let document: V3Input = serde_json::from_str(json).map_err(|_| WorkbookError::Format)?;
     debug_assert_eq!(document.version, 3);
-    if document.sheets.iter().any(|s| s.axes.is_some()) {
+    if document
+        .sheets
+        .iter()
+        .any(|s| s.axes.is_some() || !s.numeric_validations.is_empty())
+    {
         return Err(WorkbookError::Version);
     }
     let _ = document.title;
@@ -576,10 +599,10 @@ fn decode_v3(json: &str) -> Result<Workbook, WorkbookError> {
 }
 fn encode_v3(book: &Workbook) -> Result<String, WorkbookError> {
     serde_json::to_string(&V3Output {
-        version: if book
-            .sheets()
-            .any(|(_, _, s)| AxisRecord::for_sheet(s).is_some())
-        {
+        version: if book.sheets().any(|(_, _, s)| {
+            AxisRecord::for_sheet(s).is_some()
+                || s.validations().any(|r| r.numeric_bounds().is_some())
+        }) {
             5
         } else if book.named_ranges().next().is_some()
             || book.tables().next().is_some()
@@ -641,6 +664,7 @@ fn encode_v3(book: &Workbook) -> Result<String, WorkbookError> {
                     .collect(),
                 validations: sheet
                     .validations()
+                    .filter(|r| r.numeric_bounds().is_none())
                     .map(|rule| {
                         let r = rule.range();
                         (
@@ -648,6 +672,14 @@ fn encode_v3(book: &Workbook) -> Result<String, WorkbookError> {
                             r.last().to_string(),
                             rule.choices().to_vec(),
                         )
+                    })
+                    .collect(),
+                numeric_validations: sheet
+                    .validations()
+                    .filter_map(|rule| {
+                        let (kind, min, max) = rule.numeric_bounds()?;
+                        let r = rule.range();
+                        Some((r.first().to_string(), r.last().to_string(), kind, min, max))
                     })
                     .collect(),
                 filter: sheet
@@ -1519,6 +1551,48 @@ mod axis_codec_tests {
         assert_eq!(
             decode_workbook(&document.to_string()).err(),
             Some(WorkbookError::Duplicate)
+        );
+    }
+}
+
+#[cfg(test)]
+mod numeric_codec_tests {
+    use super::*;
+    #[test]
+    fn v5_numeric_validation_roundtrip_and_version_limits() {
+        let mut b = Workbook::default();
+        let id = b.first_sheet();
+        let range = CellRange::new(Address::new(0, 0).unwrap(), Address::new(3, 0).unwrap());
+        b.add_validation(
+            id,
+            cellweave_core::ValidationRule::numeric(range, 1, 0.5, 8.25).unwrap(),
+        )
+        .unwrap();
+        let json = encode_workbook(&b).unwrap();
+        let mut doc: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(doc["version"], 5);
+        let mut z = decode_workbook(&json).unwrap();
+        assert!(z.set(id, range.first(), "0.4").is_err());
+        assert!(z.set(id, range.first(), "0.75").is_ok());
+        assert_eq!(
+            z.sheet(id)
+                .unwrap()
+                .validations()
+                .next()
+                .unwrap()
+                .numeric_bounds(),
+            Some((1, 0.5, 8.25))
+        );
+        doc["version"] = 4.into();
+        assert_eq!(
+            decode_workbook(&doc.to_string()).err(),
+            Some(WorkbookError::Version)
+        );
+        doc["version"] = 5.into();
+        doc["sheets"][0]["numeric_validations"][0][4] = 0.into();
+        assert_eq!(
+            decode_workbook(&doc.to_string()).err(),
+            Some(WorkbookError::Format)
         );
     }
 }

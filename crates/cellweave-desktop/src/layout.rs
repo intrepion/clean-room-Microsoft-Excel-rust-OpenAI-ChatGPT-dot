@@ -1,6 +1,6 @@
 //! Tiny, bounded visible geometry shared by native rendering and hit testing.
 use super::{CELL_H, CELL_W, Grid, HEADER_H, LEFT, Position, STATUS_H, TOP};
-use cellweave_core::{Address, COLS, CellRange, ROWS, Sheet};
+use cellweave_core::{Address, Axis, COLS, CellRange, ROWS, Sheet};
 use std::collections::BTreeSet;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -28,7 +28,11 @@ fn axis(
     let mut pinned = 0;
     // Leave a small scrollable region, even if a wide frozen pane fills the window.
     for index in 0..freeze {
-        let width = size(index);
+        let width = if hidden.contains(&index) {
+            0.
+        } else {
+            size(index)
+        };
         if pos + width + 32. > end {
             break;
         }
@@ -69,22 +73,24 @@ impl Layout {
     pub fn new(grid: Grid, sheet: &Sheet, origin: Position, hidden: &BTreeSet<u32>) -> Self {
         let (rows, cols) = sheet.frozen();
         let heights = sheet.row_heights();
+        let hidden_rows: BTreeSet<_> = hidden
+            .iter()
+            .copied()
+            .chain(sheet.hidden_axes(Axis::Row))
+            .collect();
+        let hidden_cols: BTreeSet<_> = sheet.hidden_axes(Axis::Column).into_iter().collect();
         Self {
             filter_paused: false,
             rows: axis(
                 (TOP + HEADER_H, grid.height - STATUS_H),
                 (origin.row, rows, ROWS, 128),
-                hidden,
-                |r| {
-                    heights
-                        .get(&r)
-                        .map_or(CELL_H, |h| f32::from(*h).max(CELL_H))
-                },
+                &hidden_rows,
+                |r| heights.get(&r).map_or(CELL_H, |h| f32::from(*h)),
             ),
             columns: axis(
                 (LEFT, grid.width),
                 (origin.col, cols, COLS, 64),
-                &BTreeSet::new(),
+                &hidden_cols,
                 |c| {
                     let w = sheet.column_width(c);
                     if w == cellweave_core::DEFAULT_COLUMN_WIDTH {

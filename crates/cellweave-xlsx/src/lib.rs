@@ -707,6 +707,17 @@ fn encode_plain_xlsx(book: &Workbook) -> Result<Vec<u8>> {
             .hidden_rows(id)
             .map_err(|_| XlsxError::Workbook)?
             .into_iter()
+            .chain(sheet.hidden_axes(cellweave_core::Axis::Row))
+            .collect();
+        let heights: BTreeMap<_, _> = sheet.explicit_row_heights().collect();
+        let outlined: BTreeSet<_> = sheet
+            .axis_groups(cellweave_core::Axis::Row)
+            .flat_map(|g| g.first..=g.last)
+            .collect();
+        let collapsed: BTreeSet<_> = sheet
+            .axis_groups(cellweave_core::Axis::Row)
+            .filter(|g| g.collapsed && g.last + 1 < cellweave_core::ROWS)
+            .map(|g| g.last + 1)
             .collect();
         let mut current = None;
         let spill_values: BTreeMap<_, _> = book.spill_values(id).into_iter().collect();
@@ -720,7 +731,14 @@ fn encode_plain_xlsx(book: &Workbook) -> Result<Vec<u8>> {
             .map(|(a, _)| a)
             .chain(sheet.styles().map(|(a, _)| a))
             .chain(spill_values.keys().copied())
-            .chain(hidden.iter().filter_map(|&r| Address::new(r, 0)))
+            .chain(
+                hidden
+                    .iter()
+                    .chain(heights.keys())
+                    .chain(outlined.iter())
+                    .chain(collapsed.iter())
+                    .filter_map(|&r| Address::new(r, 0)),
+            )
             .collect();
         for address in addresses {
             let raw = sheet.input(address);
@@ -730,11 +748,25 @@ fn encode_plain_xlsx(book: &Workbook) -> Result<Vec<u8>> {
                 if current.is_some() {
                     xml.push_str("</row>");
                 }
+                write!(xml, r#"<row r="{row}""#).unwrap();
                 if hidden.contains(&(row - 1)) {
-                    write!(xml, r#"<row r="{row}" hidden="1">"#).unwrap();
-                } else {
-                    write!(xml, r#"<row r="{row}">"#).unwrap();
+                    xml.push_str(r#" hidden="1""#);
                 }
+                if let Some(px) = heights.get(&(row - 1)) {
+                    write!(
+                        xml,
+                        r#" ht="{:.4}" customHeight="1""#,
+                        f64::from(*px) * 0.75
+                    )
+                    .unwrap();
+                }
+                if outlined.contains(&(row - 1)) {
+                    xml.push_str(r#" outlineLevel="1""#);
+                }
+                if collapsed.contains(&(row - 1)) {
+                    xml.push_str(r#" collapsed="1""#);
+                }
+                xml.push('>');
                 current = Some(row);
             }
             if let Some(value) = spill_values.get(&address) {

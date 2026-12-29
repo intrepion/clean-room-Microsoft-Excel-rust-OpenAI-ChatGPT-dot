@@ -78,6 +78,24 @@ impl AxisLayout {
         }
         Ok(())
     }
+    fn would_hide_all_columns(&self, axis: Axis, first: u32, last: u32) -> bool {
+        if axis != Axis::Column {
+            return false;
+        }
+        let bound = self.hidden[1].len()
+            + self.groups[1]
+                .iter()
+                .filter(|g| g.collapsed)
+                .map(|g| (g.last - g.first + 1) as usize)
+                .sum::<usize>()
+            + (last - first + 1) as usize;
+        if bound < super::COLS as usize {
+            return false;
+        }
+        let mut hidden: BTreeSet<_> = self.hidden(axis).into_iter().collect();
+        hidden.extend(first..=last);
+        hidden.len() == super::COLS as usize
+    }
     pub fn hide(
         &mut self,
         axis: Axis,
@@ -87,6 +105,9 @@ impl AxisLayout {
         available: usize,
     ) -> Result<(), CellError> {
         let count = check(axis, first, last)?;
+        if hide && self.would_hide_all_columns(axis, first, last) {
+            return Err(CellError::Value);
+        }
         let hidden = &mut self.hidden[slot(axis)];
         if hide {
             if count - hidden.range(first..=last).count() > available {
@@ -108,6 +129,9 @@ impl AxisLayout {
     ) -> Result<(), CellError> {
         let count = check(axis, first, last)?;
         if count < 2 {
+            return Err(CellError::Value);
+        }
+        if collapsed == Some(true) && self.would_hide_all_columns(axis, first, last) {
             return Err(CellError::Value);
         }
         let groups = &mut self.groups[slot(axis)];
