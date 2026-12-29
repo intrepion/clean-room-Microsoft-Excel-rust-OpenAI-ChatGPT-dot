@@ -1,5 +1,6 @@
 //! Shared worksheet metadata mapped to standard OOXML worksheet elements.
 use super::{Address, Node, Result, XlsxError, xml_text};
+use cellweave_core::RichCondition;
 use cellweave_core::{
     Axis, COLS, CellRange, ConditionalRule, FilterRule, ROWS, Sheet, ValidationRule,
 };
@@ -249,6 +250,88 @@ fn read_axes(root: &Node, sheet: &mut Sheet) -> Result<()> {
     restore_axes(sheet, Axis::Row, rows)
 }
 
+fn dxf_color(node: &Node, dxfs: &[Option<u32>]) -> Result<u32> {
+    dxfs.get(number(node, "dxfId", "0")? as usize)
+        .copied()
+        .flatten()
+        .ok_or(XlsxError::Unsupported)
+}
+fn rich_color(node: &Node) -> Result<u32> {
+    let color = node.attr("rgb").ok_or(XlsxError::Unsupported)?;
+    if color.len() != 8 && color.len() != 6 {
+        return Err(XlsxError::Unsupported);
+    }
+    Ok(u32::from_str_radix(color, 16).map_err(|_| XlsxError::Xml)? & 0xffffff)
+}
+fn explicit_cfvo(node: &Node) -> Result<(f64, f64)> {
+    let values = node.named("cfvo").collect::<Vec<_>>();
+    if values.len() != 2 || values.iter().any(|v| v.attr("type") != Some("num")) {
+        return Err(XlsxError::Unsupported);
+    }
+    let parse = |v: &Node| {
+        v.attr("val")
+            .ok_or(XlsxError::Xml)?
+            .parse::<f64>()
+            .map_err(|_| XlsxError::Xml)
+    };
+    Ok((parse(values[0])?, parse(values[1])?))
+}
+fn read_rich_condition(node: &Node, r: CellRange, dxfs: &[Option<u32>]) -> Result<RichCondition> {
+    let (kind, text, min, max, low, high) = match node.attr("type") {
+        Some("containsText") => {
+            if node.attr("operator").is_some_and(|op| op != "containsText") {
+                return Err(XlsxError::Unsupported);
+            }
+            (
+                0,
+                node.attr("text").ok_or(XlsxError::Xml)?.to_owned(),
+                0.,
+                1.,
+                0,
+                dxf_color(node, dxfs)?,
+            )
+        }
+        Some("duplicateValues") => (1, String::new(), 0., 1., 0, dxf_color(node, dxfs)?),
+        Some("colorScale") => {
+            let scale = node.require("colorScale")?;
+            let (min, max) = explicit_cfvo(scale)?;
+            let colors = scale.named("color").collect::<Vec<_>>();
+            if colors.len() != 2 {
+                return Err(XlsxError::Unsupported);
+            }
+            (
+                2,
+                String::new(),
+                min,
+                max,
+                rich_color(colors[0])?,
+                rich_color(colors[1])?,
+            )
+        }
+        Some("dataBar") => {
+            let bar = node.require("dataBar")?;
+            let (min, max) = explicit_cfvo(bar)?;
+            if bar
+                .attr("showValue")
+                .is_some_and(|v| matches!(v, "0" | "false"))
+                || bar.attr("minLength").is_some_and(|v| v != "0")
+                || bar.attr("maxLength").is_some_and(|v| v != "100")
+            {
+                return Err(XlsxError::Unsupported);
+            }
+            (
+                3,
+                String::new(),
+                min,
+                max,
+                0,
+                rich_color(bar.require("color")?)?,
+            )
+        }
+        _ => return Err(XlsxError::Unsupported),
+    };
+    RichCondition::new(r, kind, text, min, max, low, high).ok_or(XlsxError::Workbook)
+}
 pub(super) fn read_options(root: &Node, sheet: &mut Sheet, dxfs: &[Option<u32>]) -> Result<()> {
     if let Some(p) = root
         .child("sheetViews")
@@ -314,34 +397,39 @@ pub(super) fn read_options(root: &Node, sheet: &mut Sheet, dxfs: &[Option<u32>])
     // Priority one wins in OOXML. The engine applies conditions in reverse order
     // of preference (later rules override earlier rules).
     let mut conditions = Vec::new();
+    let mut rich = Vec::new();
     for group in root.named("conditionalFormatting") {
         let r = range(group.attr("sqref").ok_or(XlsxError::Xml)?)?;
         for node in group.named("cfRule") {
-            if node.attr("type") != Some("cellIs") {
-                return Err(XlsxError::Unsupported);
+            let priority = number(node, "priority", "1")?;
+            if node.attr("type") == Some("cellIs") {
+                let op = OPERATORS
+                    .iter()
+                    .position(|s| Some(*s) == node.attr("operator"))
+                    .ok_or(XlsxError::Unsupported)? as u8;
+                let threshold = node
+                    .require("formula")?
+                    .text
+                    .parse()
+                    .map_err(|_| XlsxError::Unsupported)?;
+                let color = dxf_color(node, dxfs)?;
+                conditions.push((
+                    priority,
+                    ConditionalRule::new(r.first(), r.last(), op, threshold, color)
+                        .ok_or(XlsxError::Workbook)?,
+                ));
+            } else {
+                rich.push((priority, read_rich_condition(node, r, dxfs)?));
             }
-            let op = OPERATORS
-                .iter()
-                .position(|s| Some(*s) == node.attr("operator"))
-                .ok_or(XlsxError::Unsupported)? as u8;
-            let threshold = node
-                .require("formula")?
-                .text
-                .parse()
-                .map_err(|_| XlsxError::Unsupported)?;
-            let color = dxfs
-                .get(number(node, "dxfId", "0")? as usize)
-                .copied()
-                .flatten()
-                .ok_or(XlsxError::Unsupported)?;
-            let rule = ConditionalRule::new(r.first(), r.last(), op, threshold, color)
-                .ok_or(XlsxError::Workbook)?;
-            conditions.push((number(node, "priority", "1")?, rule));
         }
     }
     conditions.sort_by_key(|(p, _)| std::cmp::Reverse(*p));
+    rich.sort_by_key(|(p, _)| std::cmp::Reverse(*p));
     for (_, rule) in conditions {
         workbook(sheet.add_conditional_rule(rule))?;
+    }
+    for (_, rule) in rich {
+        workbook(sheet.add_rich_condition(rule))?;
     }
     if let Some(rules) = root.child("dataValidations") {
         for node in rules.named("dataValidation") {
@@ -439,9 +527,6 @@ pub(super) fn write_after_data(
     sheet: &Sheet,
     colors: &std::collections::BTreeMap<u32, usize>,
 ) -> Result<()> {
-    if sheet.rich_conditions().next().is_some() {
-        return Err(XlsxError::Unsupported);
-    }
     if let Some(f) = sheet.filter() {
         let r = range_text(f.range());
         write!(xml, r#"<autoFilter ref="{r}">"#).unwrap();
@@ -483,7 +568,30 @@ pub(super) fn write_after_data(
         let (a, b, op, threshold, color) = rule.parts();
         let dxf = colors[&color];
         let priority = count - i;
-        write!(xml,r#"<conditionalFormatting sqref="{a}:{b}"><cfRule type="cellIs" dxfId="{dxf}" priority="{priority}" operator="{}" stopIfTrue="1"><formula>{threshold}</formula></cfRule></conditionalFormatting>"#,OPERATORS[op as usize]).unwrap();
+        write!(xml,r#"<conditionalFormatting sqref="{a}:{b}"><cfRule type="cellIs" dxfId="{dxf}" priority="{priority}" operator="{}"><formula>{threshold}</formula></cfRule></conditionalFormatting>"#,OPERATORS[op as usize]).unwrap();
+    }
+    let rich_count = sheet.rich_conditions().count();
+    for (i, rule) in sheet.rich_conditions().enumerate() {
+        let (kind, text, min, max, low, high) = rule.parts();
+        let priority = count + rich_count - i;
+        let range = range_text(rule.range());
+        write!(xml, r#"<conditionalFormatting sqref="{range}">"#).unwrap();
+        match kind{
+            0=>{
+                let dxf=colors.get(&high).ok_or(XlsxError::Workbook)?;
+                let escaped=text.replace('~',"~~").replace('*',"~*").replace('?',"~?").replace('"',r#""""#);
+                let a=rule.range().first();
+                let formula=xml_text(&format!(r#"AND(ISTEXT({a}),ISNUMBER(SEARCH("{escaped}",{a})))"#))?;
+                write!(xml,r#"<cfRule type="containsText" operator="containsText" text="{}" dxfId="{dxf}" priority="{priority}"><formula>{formula}</formula></cfRule>"#,xml_text(text)?).unwrap();
+            }
+            1=>{
+                let dxf=colors.get(&high).ok_or(XlsxError::Workbook)?;
+                write!(xml,r#"<cfRule type="duplicateValues" dxfId="{dxf}" priority="{priority}"/>"#).unwrap();
+            }
+            2=>write!(xml,r#"<cfRule type="colorScale" priority="{priority}"><colorScale><cfvo type="num" val="{min}"/><cfvo type="num" val="{max}"/><color rgb="FF{low:06X}"/><color rgb="FF{high:06X}"/></colorScale></cfRule>"#).unwrap(),
+            _=>write!(xml,r#"<cfRule type="dataBar" priority="{priority}"><dataBar minLength="0" maxLength="100" showValue="1"><cfvo type="num" val="{min}"/><cfvo type="num" val="{max}"/><color rgb="FF{high:06X}"/></dataBar></cfRule>"#).unwrap(),
+        }
+        xml.push_str("</conditionalFormatting>");
     }
     let count = sheet.validations().count();
     if count > 0 {
@@ -789,27 +897,66 @@ mod numeric_validation_tests {
 }
 
 #[cfg(test)]
-mod rich_pending_interop_tests {
+mod rich_interop_tests {
     use super::*;
+    use crate::{Package, decode_xlsx, encode_xlsx, parse_xml};
+    use cellweave_core::{Value, Workbook};
     #[test]
-    fn no_silent_drop_for_rich_conditions() {
-        let mut s = Sheet::default();
-        s.add_rich_condition(
-            cellweave_core::RichCondition::new(
-                CellRange::new(Address::new(0, 0).unwrap(), Address::new(2, 0).unwrap()),
-                3,
-                String::new(),
-                0.,
-                100.,
-                0,
-                0xaa5500,
+    fn explicit_rich_conditions_round_trip() {
+        let mut b = Workbook::default();
+        let id = b.first_sheet();
+        let r = CellRange::new(Address::new(0, 0).unwrap(), Address::new(3, 0).unwrap());
+        b.set(id, Address::new(0, 0).unwrap(), "50").unwrap();
+        for (kind, text, min, max, low, high) in [
+            (0, "x*\"&?", 0., 1., 0, 0xabffff),
+            (1, "", 0., 1., 0, 0xee4422),
+            (2, "", 0., 100., 0, 0xffffff),
+            (3, "", 0., 100., 0, 0x006644),
+        ] {
+            b.rich_condition(
+                id,
+                RichCondition::new(r, kind, text.into(), min, max, low, high).unwrap(),
             )
-            .unwrap(),
-        )
-        .unwrap();
+            .unwrap();
+        }
+        let data = encode_xlsx(&b).unwrap();
+        let package = Package::read(&data).unwrap();
+        let xml = &package.parts["xl/worksheets/sheet1.xml"];
+        for kind in ["containsText", "duplicateValues", "colorScale", "dataBar"] {
+            assert!(xml.contains(&format!("type=\"{kind}\"")));
+        }
+        let z = decode_xlsx(&data).unwrap();
+        assert_eq!(z.value(id, r.first()), Value::Number(50.));
+        assert_eq!(z.data_bar(id, r.first()), Some((0x006644, 500)));
         assert_eq!(
-            write_after_data(&mut String::new(), &s, &BTreeMap::new()),
-            Err(XlsxError::Unsupported)
+            z.sheet(id).unwrap().rich_conditions().collect::<Vec<_>>(),
+            b.sheet(id).unwrap().rich_conditions().collect::<Vec<_>>()
         );
+    }
+    #[test]
+    fn unsupported_color_scales_and_bars_are_rejected() {
+        for rule in [
+            "<cfRule type='colorScale'><colorScale><cfvo type='min'/><cfvo type='max'/><color rgb='FF001122'/><color rgb='FF112233'/></colorScale></cfRule>",
+            "<cfRule type='colorScale'><colorScale><cfvo type='num' val='0'/><cfvo type='num' val='1'/><color rgb='FF112233'/></colorScale></cfRule>",
+            "<cfRule type='dataBar'><dataBar showValue='0'><cfvo type='num' val='0'/><cfvo type='num' val='1'/><color rgb='FF112233'/></dataBar></cfRule>",
+            "<cfRule type='dataBar'><dataBar minLength='10'><cfvo type='num' val='0'/><cfvo type='num' val='1'/><color rgb='FF112233'/></dataBar></cfRule>",
+            "<cfRule type='dataBar'><dataBar maxLength='50'><cfvo type='num' val='0'/><cfvo type='num' val='1'/><color rgb='FF112233'/></dataBar></cfRule>",
+            "<cfRule type='dataBar'><dataBar><cfvo type='num' val='0'/><cfvo type='num' val='x'/><color rgb='FF112233'/></dataBar></cfRule>",
+            "<cfRule type='colorScale'><colorScale><cfvo type='num' val='0'/><cfvo type='num' val='1'/><color rgb='bad'/><color rgb='FF112233'/></colorScale></cfRule>",
+            "<cfRule type='containsText' operator='notContains' text='a' dxfId='0'/>",
+        ] {
+            let xml = format!(
+                "<worksheet><conditionalFormatting sqref='A1:A3'>{rule}</conditionalFormatting></worksheet>"
+            );
+            assert!(
+                read_options(
+                    &parse_xml(&xml).unwrap(),
+                    &mut Sheet::default(),
+                    &[Some(0x112233)]
+                )
+                .is_err(),
+                "{rule}"
+            );
+        }
     }
 }

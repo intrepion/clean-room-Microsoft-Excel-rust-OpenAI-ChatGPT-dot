@@ -660,6 +660,55 @@ impl Workbook {
             .range = super::CellRange::new(table.range.first(), a);
         self.structure(after)
     }
+    /// Sort table data only; header and optional totals row stay in place.
+    pub fn sort_table(
+        &mut self,
+        name: &str,
+        key: u32,
+        descending: bool,
+    ) -> Result<(), WorkbookEditError> {
+        let table = self
+            .tables()
+            .find(|t| t.name.eq_ignore_ascii_case(name))
+            .cloned()
+            .ok_or(WorkbookEditError::InvalidName)?;
+        let start = Address::new(table.range.first().row() + 1, table.range.first().col())
+            .expect("valid table");
+        self.sort_rows(
+            table.sheet,
+            super::CellRange::new(start, table.range.last()),
+            key,
+            descending,
+        )
+    }
+    /// One live filter per worksheet, scoped to the selected table.
+    pub fn filter_table(
+        &mut self,
+        name: &str,
+        criterion: Option<(u32, u8, String)>,
+    ) -> Result<(), WorkbookEditError> {
+        let table = self
+            .tables()
+            .find(|t| t.name.eq_ignore_ascii_case(name))
+            .cloned()
+            .ok_or(WorkbookEditError::InvalidName)?;
+        let rule = if let Some(clause) = criterion {
+            Some(
+                super::FilterRule::advanced(table.range, vec![clause])
+                    .ok_or(WorkbookEditError::Limit)?,
+            )
+        } else {
+            if self
+                .sheet(table.sheet)
+                .and_then(|s| s.filter())
+                .is_some_and(|f| f.range() != table.range)
+            {
+                return Err(WorkbookEditError::PartialReference);
+            }
+            None
+        };
+        self.filter(table.sheet, rule)
+    }
     pub fn remove_table(&mut self, name: &str) -> Result<(), WorkbookEditError> {
         let mut after = self.data.clone();
         let before = after.tables.len();
@@ -2599,7 +2648,36 @@ impl Workbook {
             .map_err(|_| WorkbookEditError::Limit)?;
         self.presentation_edit(id, after)
     }
-    fn structure(&mut self, after: BookData) -> Result<(), WorkbookEditError> {
+    fn structure(&mut self, mut after: BookData) -> Result<(), WorkbookEditError> {
+        // An auto-filter matching a table follows appended data rows, including
+        // insertion before totals. Other ordinary worksheet filters stay put.
+        for old in &self.data.tables {
+            let Some(new) = after
+                .tables
+                .iter()
+                .find(|t| t.name == old.name && t.sheet == old.sheet)
+            else {
+                continue;
+            };
+            if new.range.first() != old.range.first()
+                || new.range.last().col() != old.range.last().col()
+                || new.range.last().row() <= old.range.last().row()
+            {
+                continue;
+            }
+            let new_range = new.range;
+            let Some(sheet) = after.sheet_mut(old.sheet) else {
+                continue;
+            };
+            if let Some(filter) = sheet.filter().filter(|f| f.range() == old.range) {
+                let rule = super::FilterRule::advanced(new_range, filter.clauses().to_vec())
+                    .ok_or(WorkbookEditError::Limit)?;
+                sheet
+                    .set_filter(Some(rule))
+                    .map_err(|_| WorkbookEditError::Limit)?;
+            }
+        }
+
         if after.tables.iter().enumerate().any(|(i, t)| {
             t.extent().is_none_or(|r| {
                 r.area() > MAX_BOOK_CELLS as u64

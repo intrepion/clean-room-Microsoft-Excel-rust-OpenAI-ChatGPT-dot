@@ -18,7 +18,7 @@ An original, clean-room spreadsheet application inspired by the general capabili
 - Bounded standard XLSX interchange for supported cells, formulas, worksheets, styles and charts; [exact compatibility limits](docs/xlsx.md). Native desktop uses the same XLSX codec, with range editing, internal clipboard, variable row/column geometry, frozen/filter views, worksheet commands and all five raw-wgpu chart previews. The web UI is still the leading client (system clipboard, UI controls, full font styling and autocomplete).
 - Original UI, no spreadsheet UI framework and no third-party calculation library.
 
-The browser and desktop open legacy v1 and v2 workbooks; v3 preserves sparse presentation metadata; v4 preserves named ranges, tables and pivot definitions. Legacy iOS/Android candidate clients remain single-sheet and reject newer formats rather than silently discard sheets. Macros and collaboration are not implemented. v0.4 is a development milestone; public downloadable releases remain at the previous version until v1.0. See [desktop](crates/cellweave-desktop/README.md), [iOS/iPadOS](ios/README.md) and [Android](android/README.md) build instructions.
+The browser and desktop open legacy v1 and v2 workbooks; v3 preserves sparse presentation metadata; v4 preserves named ranges, tables and pivot definitions; v5 adds sparse worksheet layout, numeric validation and richer conditional formatting. Legacy iOS/Android candidate clients remain single-sheet and reject newer formats rather than silently discard sheets. Macros and collaboration are not implemented. v0.5 is a development milestone; public downloadable releases remain at the previous version until v1.0. See [desktop](crates/cellweave-desktop/README.md), [iOS/iPadOS](ios/README.md) and [Android](android/README.md) build instructions.
 
 [Native release candidate and signing plan](docs/releases.md) · [GitHub Releases](https://github.com/intrepion/clean-room-Microsoft-Excel-rust-OpenAI-ChatGPT-dot/releases)
 
@@ -72,6 +72,18 @@ inputs/formulas, formatting, or transposed inputs/values. Text values retain
 their type and formula references adjust to the destination; pasted error
 values are literal error labels. Merged ranges require regular paste.
 Ctrl/Command+G focuses the address box.
+
+### Harborlight operations planner
+
+The original synthetic **Operations planner** combines a cash-flow forecast,
+editable financing assumptions, and a 36-SKU structured inventory table.
+Change the annual loan rate in Assumptions B3, see the payment and cash forecast
+update, and sort or filter the inventory table by its column names. Numeric/date
+validation, explicit conditional scales and bars, grouped/hidden axes, and
+reproducible formula results are all exercised. The workbook is offline-cached
+and supports standard XLSX export. It is generated with
+`python3 scripts/generate-professional-example.py`; all figures are fictional.
+See [the v0.5 milestone notes](docs/v05-milestone.md) for compatibility limits.
 
 ### Northstar field supply (business analytics example)
 

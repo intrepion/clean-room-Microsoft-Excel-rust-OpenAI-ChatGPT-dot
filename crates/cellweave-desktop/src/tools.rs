@@ -95,6 +95,39 @@ impl Editor {
                 let rule = ValidationRule::numeric(r, kind, min, max).ok_or("Invalid bounds")?;
                 self.book.add_validation(id, rule)
             }
+            "contains" | "duplicates" | "scale" | "bar" => {
+                let (kind, text, min, max, low, high) = match verb {
+                    "contains" => {
+                        let (color, text) = pair(arg)?;
+                        (0, text.trim().to_owned(), 0., 1., 0, rgb(color.trim())?)
+                    }
+                    "duplicates" => (1, String::new(), 0., 1., 0, rgb(arg)?),
+                    "scale" => {
+                        let fields: Vec<_> = arg.split_whitespace().collect();
+                        let [min, max, low, high] = fields.as_slice() else {
+                            return Err("Use scale MIN MAX LOW HIGH".into());
+                        };
+                        (
+                            2,
+                            String::new(),
+                            number(min)?,
+                            number(max)?,
+                            rgb(low)?,
+                            rgb(high)?,
+                        )
+                    }
+                    _ => {
+                        let fields: Vec<_> = arg.split_whitespace().collect();
+                        let [min, max, color] = fields.as_slice() else {
+                            return Err("Use bar MIN MAX COLOR".into());
+                        };
+                        (3, String::new(), number(min)?, number(max)?, 0, rgb(color)?)
+                    }
+                };
+                let rule = cellweave_core::RichCondition::new(r, kind, text, min, max, low, high)
+                    .ok_or("Invalid rule")?;
+                self.book.rich_condition(id, rule)
+            }
             "width" => self.book.resize_column(id, a.col(), number(arg)?),
             "merge" => self.book.merge(id, r),
             "unmerge" => self.book.unmerge(id, r),
@@ -127,6 +160,32 @@ impl Editor {
             "sort" => self
                 .book
                 .sort_rows(id, r, a.col(), choice(arg, &["asc", "desc"])? == 1),
+            "table-sort" => {
+                let (name, fields) = pair(arg)?;
+                let (key, dir) = fields
+                    .trim()
+                    .split_once(' ')
+                    .ok_or("Use table-sort NAME | A asc")?;
+                self.book.sort_table(
+                    name.trim(),
+                    column(key)?,
+                    choice(dir.trim(), &["asc", "desc"])? == 1,
+                )
+            }
+            "table-filter" => {
+                let (name, fields) = pair(arg)?;
+                let mut fields = fields.trim().splitn(3, ' ');
+                let key = column(fields.next().unwrap_or_default())?;
+                let op = choice(
+                    fields.next().ok_or("Use table-filter NAME | A eq West")?,
+                    &["eq", "gt", "ge", "lt", "le", "ne"],
+                )? as u8;
+                self.book.filter_table(
+                    name.trim(),
+                    Some((key, op, fields.next().unwrap_or_default().to_owned())),
+                )
+            }
+            "table-unfilter" => self.book.filter_table(arg, None),
             "sort-keys" => {
                 let keys = arg
                     .split(',')

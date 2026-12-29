@@ -914,6 +914,29 @@ fn render_smoke() -> Result<(), String> {
     if first.1 < 10_000 || second.1 < 10_000 || first.0 == second.0 || first.2 == second.2 {
         return Err("Native pixel verification failed".into());
     }
+    let d2 = Address::new(1, 3).expect("valid D2");
+    let rule = cellweave_core::RichCondition::new(
+        CellRange::new(d2, d2),
+        3,
+        String::new(),
+        0.,
+        10000.,
+        0,
+        0x008866,
+    )
+    .expect("valid bar");
+    editor
+        .book
+        .rich_condition(root, rule)
+        .map_err(|e| e.to_string())?;
+    let bar = read(&mut renderer, &texture, &output, g, &mut editor)?;
+    if bar.2 == second.2 || bar != read(&mut renderer, &texture, &output, g, &mut editor)? {
+        return Err("Native data bar did not change the formula crop deterministically".into());
+    }
+    println!(
+        "CELLWEAVE DATA BAR SMOKE PASS formula crop={:016x}/{:016x}",
+        second.2, bar.2
+    );
     for row in 1..=3 {
         editor.set_cell(Position { row, col: 0 }, &row.to_string())?;
     }

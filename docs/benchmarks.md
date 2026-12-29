@@ -92,3 +92,30 @@ warm incremental workload is unchanged. Track the parser/array bookkeeping
 cost in later milestones. Native host timings are not browser frame benchmarks.
 The measured uncompressed WASM engine is 1,377,381 bytes; the separately
 loaded synthetic example is 477,142 bytes. No dependencies were added.
+
+### v0.5 professional planner
+
+The deterministic `professional_bench` example reads the original Harborlight
+fixture, changes the annual financing rate 64 times, and computes the cash
+forecast and payment on each change. It then exercises 4,608 shared
+presentation cells, including text conditions and data bars.
+
+```sh
+cargo build --locked --release -p cellweave-workbook --example professional_bench
+for i in 1 2 3; do target/release/examples/professional_bench; done
+```
+
+The expected payment digest is 3,409,381 cents, presentation digest
+76,307,615,232 and cash digest 3,940,314.86. The fixture and digest are
+fixed; timings are reported rather than used as machine-dependent gates.
+Existing scalar, incremental and Northstar analytics benchmarks remain intact.
+
+Omarchy ARM64 / Apple M1 Pro, three serial uninstrumented samples:
+scalar 3.678–3.737 ms, incremental 5.846–5.988 ms versus cold
+90.596–91.830 ms (64 versus 131,072 formula roots), Northstar dashboard
+24.339–24.554 ms, professional planner load 0.281–0.316 ms, 64 edit/evaluation
+pairs 1.765–1.772 ms and 4,608 presentation reads 0.685–0.701 ms.
+All digests match. The new formula and presentation code adds about 64 KiB
+to the scalar benchmark binary (594,840 vs. 529,304 bytes); dependency count
+is unchanged. The native offscreen GL render smoke verified a deterministic
+changed data-bar pixel crop and all five charts. Timing is host-specific.

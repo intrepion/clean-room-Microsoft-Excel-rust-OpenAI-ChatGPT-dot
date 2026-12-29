@@ -76,3 +76,43 @@ Validation follows copied/moved ranges and structural edits and persists in
 v5 workbook JSON and standard XLSX whole/decimal/date "between" rules with
 numeric constant bounds. Formula bounds and other XLSX validation operators
 remain unsupported.
+
+## Conditional formatting and table workflow
+
+The Format ribbon supports text contains, duplicate values, two-color
+numeric scales and numeric data bars with explicit low/high bounds. Rules
+update on recalculation, survive undo and copy/move, and use bounded duplicate
+ranges (256 cells per rule; at most 64 richer rules per sheet). Legacy numeric
+fill rules take precedence over rich fill rules; within each kind the last
+matching rule wins. Bars are visual overlays, independent of cell values.
+The native command palette and raw-wgpu renderer support the same features.
+
+Standard XLSX duplicate/contains-text differential fills, explicit numeric
+two-color scales and data bars are exported/imported. Text matching is
+ASCII-case-insensitive and literal (wildcards are escaped in exported sheet
+formulas). Three-color scales, percentile/automatic endpoints, icons, nested
+rule formulas and exact formatting priority for arbitrary foreign mixed rules
+are not supported. Excel/Calc may style the presentation differently. We
+validate the supported rule forms and preserve the portable JSON model.
+
+**Data → Tables → Sort / filter** chooses a table's named header, sorts only
+data rows, keeps headers and totals, and supports equality and numeric filters.
+The current table filter follows appended rows; a sheet has one active filter.
+Use Clear table filter to clear the selected table's filter. This is a
+worksheet auto-filter, not a claim to support independently filtered multiple
+Excel tables on the same sheet.
+
+## Original Harborlight example
+
+The Operations planner provides a four-sheet fictional business workbook:
+Overview, Cash Plan, Inventory and Assumptions. It includes a 12-month
+forecast, an editable 24-month loan, 36 SKU records in a structured table,
+financial and statistical formulas, cross-sheet dashboard, charts,
+row/column layout, numeric validation and richer condition types.
+`scripts/generate-professional-example.py` recreates it from deterministic
+synthetic inputs. Default annual sales are 173,100, inventory value 7,523,
+18 reorder SKUs (132 units), monthly payment 531.85 and year-end cash
+61,577.832123603. Independent LibreOffice CSV calculation matched the
+overview's eight reported metrics (including NPV 34,552.72 and sample
+sales standard deviation 3,229.73). This is calculation interoperability
+evidence, not an Excel-rendering certification.

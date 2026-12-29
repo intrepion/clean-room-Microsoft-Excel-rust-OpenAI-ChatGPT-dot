@@ -1086,3 +1086,88 @@ fn native_numeric_validation_command() {
     assert!(e.book.set(e.active, cell("A1").address(), "1.5").is_ok());
     e.apply_tool("clear-list", g).unwrap();
 }
+
+#[test]
+fn native_rich_condition_commands() {
+    let g = Grid::new(800., 600.);
+    let mut e = Editor::default();
+    e.book.set(e.active, cell("A1").address(), "50").unwrap();
+    for bad in [
+        "contains",
+        "contains badz | text",
+        "contains ff0000 |",
+        "duplicates badz",
+        "scale 0 100",
+        "scale x 100 0 ffffff",
+        "scale 0 x 0 ffffff",
+        "scale 0 100 badz ffffff",
+        "scale 0 100 0 badz",
+        "bar 0 100",
+        "bar x 100 ffffff",
+        "bar 0 x ffffff",
+        "bar 0 100 badz",
+        "bar 100 0 ffffff",
+    ] {
+        assert!(e.apply_tool(bad, g).is_err(), "{bad}");
+    }
+    for cmd in [
+        "contains ff0000 | West",
+        "duplicates ffdd00",
+        "scale 0 100 000000 ffffff",
+        "bar 0 100 008866",
+    ] {
+        e.apply_tool(cmd, g).unwrap();
+    }
+    assert_eq!(
+        e.book.display_style(e.active, cell("A1").address()).words()[4],
+        0x808080
+    );
+    assert_eq!(
+        e.book.data_bar(e.active, cell("A1").address()),
+        Some((0x008866, 500))
+    );
+}
+
+#[test]
+fn native_table_workflow_commands() {
+    let g = Grid::new(800., 600.);
+    let mut e = Editor::default();
+    let id = e.active;
+    for (a, v) in [
+        ("A1", "Region"),
+        ("B1", "Amount"),
+        ("A2", "West"),
+        ("B2", "30"),
+        ("A3", "East"),
+        ("B3", "10"),
+    ] {
+        e.book.set(id, cell(a).address(), v).unwrap();
+    }
+    e.book
+        .define_table(
+            "Orders",
+            id,
+            cellweave_core::CellRange::new(cell("A1").address(), cell("B3").address()),
+        )
+        .unwrap();
+    for bad in [
+        "table-sort",
+        "table-sort Orders | A",
+        "table-sort Orders | ? asc",
+        "table-sort Orders | A sideways",
+        "table-filter",
+        "table-filter Orders | ?",
+        "table-filter Orders | A",
+        "table-filter Orders | A nope West",
+    ] {
+        assert!(e.apply_tool(bad, g).is_err(), "{bad}");
+    }
+    e.apply_tool("table-sort Orders | B asc", g).unwrap();
+    assert_eq!(e.book.input(id, cell("B2").address()), "10");
+    e.apply_tool("table-sort Orders | B desc", g).unwrap();
+    assert_eq!(e.book.input(id, cell("B2").address()), "30");
+    e.apply_tool("table-filter Orders | A eq West", g).unwrap();
+    assert_eq!(e.book.hidden_rows(id).unwrap(), vec![2]);
+    e.apply_tool("table-unfilter Orders", g).unwrap();
+    assert!(e.book.hidden_rows(id).unwrap().is_empty());
+}

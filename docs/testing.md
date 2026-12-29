@@ -91,3 +91,20 @@ Measured local v0.4 Rust coverage: core 6068/6221 lines (97.54%) and 1697/1846
 branches (91.93%); XLSX 3009/3076 lines (97.82%) and 639/690 branches (92.61%);
 WASM 1914/1914 and 184/184; workbook 988/1004 and 76/82; desktop
 1116/1126 and 168/168; mobile 130/130 and 12/12. All existing gates passed.
+
+### v0.5 professional workbook verification
+
+- Rust workspace coverage gates: core 7,113/7,304 lines and 2,034/2,222
+  branches; desktop 1,227/1,237 and 182/182; WASM 2,202/2,202 and 222/222;
+  workbook 1,201/1,224 and 106/118; XLSX 3,441/3,510 and 720/780; mobile
+  130/130 and 12/12. All prior thresholds are unchanged.
+- 21/21 deliberate mutants killed, including NPV period, group collapse,
+  scale direction, numeric minimum and table header preservation.
+- 52/52 local browser tests at root and 52/52 at the GitHub Pages subpath
+  (including historical upgrade fixtures and new offline planner).
+- Rust dependency audit: existing allowed unmaintained ttf-parser advisory
+  only; npm audit: zero vulnerabilities.
+- Original Harborlight XLSX opened in LibreOffice independently; calculations
+  for all eight overview metrics match. No direct Excel GUI result is claimed.
+- Omarchy ARM64 native smoke digest unchanged; real offscreen GL data-bar
+  crop changed repeatably, five chart types and formula repaint passed.
