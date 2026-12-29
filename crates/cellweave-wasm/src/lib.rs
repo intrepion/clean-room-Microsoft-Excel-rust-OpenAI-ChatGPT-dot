@@ -1555,11 +1555,7 @@ pub extern "C" fn cw_pivot_define() -> u32 {
 #[unsafe(no_mangle)]
 pub extern "C" fn cw_pivots() -> *const u8 {
     STATE.with_borrow_mut(|s| {
-        s.output.clear();
-        let Ok(json) = cellweave_workbook::pivot_list(&s.book) else {
-            return std::ptr::null();
-        };
-        s.output = json.into_bytes();
+        s.output = cellweave_workbook::pivot_list(&s.book).into_bytes();
         s.output.as_ptr()
     })
 }
