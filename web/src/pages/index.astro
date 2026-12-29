@@ -5,7 +5,7 @@ const base = import.meta.env.BASE_URL;
 <html lang="en">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="description" content="An original offline-first spreadsheet workspace."><meta name="theme-color" content="#163842"><link rel="manifest" href={`${base.replace(/\/$/,'')}/manifest.webmanifest`}><link rel="apple-touch-icon" href={`${base.replace(/\/$/,'')}/icons/cellweave-192.png`}><title>Cellweave | Spreadsheet</title></head>
 <body data-base={base}>
-<header class="top"><div class="mark" aria-hidden="true">▦</div><div><strong>Cellweave</strong><span class="sub">Workbook workspace · v0.6</span></div><span id="runtime" role="status">Loading calculation engine…</span></header>
+<header class="top"><div class="mark" aria-hidden="true">▦</div><div><strong>Cellweave</strong><span class="sub">Workbook workspace · v0.7</span></div><span id="runtime" role="status">Loading calculation engine…</span></header>
 <main>
 <div class="ribbon-header">
   <div id="ribbon-tabs" class="ribbon-tabs" role="tablist" aria-label="Worksheet ribbon">
@@ -171,13 +171,14 @@ const base = import.meta.env.BASE_URL;
     <label>Right margin (in) <input id="margin-right" type="number" min="0" max="3" step=".001"></label>
     <label>Top margin (in) <input id="margin-top" type="number" min="0" max="3" step=".001"></label>
     <label>Bottom margin (in) <input id="margin-bottom" type="number" min="0" max="3" step=".001"></label>
+    <label>Repeat title rows <input id="print-repeat" placeholder="e.g. 1:2" maxlength="15"></label>
     <label>Row breaks before <input id="print-row-breaks" placeholder="e.g. 21, 41" maxlength="1024"></label>
     <label>Column breaks before <input id="print-col-breaks" placeholder="e.g. E, J" maxlength="640"></label>
     <label><input type="checkbox" id="print-gridlines"> Print grid lines</label>
   </div>
   <p id="print-status" role="status"></p>
   <div class="print-actions"><button id="print-preview" class="primary" type="button">Apply and preview</button><button id="print-reset" type="button">Reset layout</button><form method="dialog"><button>Close</button></form></div>
-  <small>Preview supports up to 20,000 cells / 128 pages. Print or choose Save as PDF in your browser's print dialog. Charts, repeating headers and merged cells that cross page boundaries are not yet laid out in print.</small>
+  <small>Preview supports up to 20,000 cells / 128 pages. Print or choose Save as PDF in your browser's print dialog. Charts and merged cells that cross page boundaries are not yet laid out in print. Repeat title rows must start at an explicit print area and leave at least one data row.</small>
 </dialog>
 <section class="formula-row" aria-label="Formula bar">
   <label>Go to cell <input id="address" value="A1" maxlength="512" title="Cell or ranges, for example A1:B5,D2:D4" disabled></label><button id="go" disabled>Go</button>
@@ -752,7 +753,8 @@ const readPrint=()=>decoder.decode(output(engine.cw_print_settings())).split('|'
 const printHex=(text:string)=>Array.from(new TextEncoder().encode(text),v=>v.toString(16).padStart(2,'0')).join('');
 const printLabel=(hex:string)=>decoder.decode(Uint8Array.from(hex.match(/../g)??[],v=>parseInt(v,16)));
 function showPrintSettings(){
-  const [paper,orientation,gridlines,margins,area,rows,cols,scale,header,footer,numbers,fit]=readPrint();
+  const [paper,orientation,gridlines,margins,area,rows,cols,scale,header,footer,numbers,fit,repeat]=readPrint();
+  printInput('repeat').value=repeat?repeat.split(':').map(v=>Number(v)+1).join(':'):'';
   printInput('fit').checked=fit==='1';printInput('scale').disabled=fit==='1';
   printInput('scale').value=scale;printInput('header').value=printLabel(header);printInput('footer').value=printLabel(footer);printInput('numbers').checked=numbers==='1';
   printInput('paper').value=paper;printInput('orientation').value=orientation;printInput('gridlines').checked=gridlines==='1';
@@ -769,7 +771,10 @@ function printPayload(){
   const breaks=(id:string,parse:(v:string)=>number)=>{const t=printInput(id).value.trim();return t?[...new Set(t.split(',').map(v=>parse(v.trim())))].sort((a,b)=>a-b).join(','):'';};
   const rows=breaks('row-breaks',v=>{if(!/^\d+$/.test(v))throw Error('Enter row numbers separated by commas.');return Number(v)-1;});
   const cols=breaks('col-breaks',v=>parseAddress(v+'1')[1]);
-  return [printInput('paper').value,printInput('orientation').value,Number(printInput('gridlines').checked),margins.join(','),area,rows,cols,printInput('scale').value,printHex(printInput('header').value),printHex(printInput('footer').value),Number(printInput('numbers').checked),Number(printInput('fit').checked)].join('|');
+  const titles=printInput('repeat').value.trim();const match=titles.match(/^(\d+)(?::(\d+))?$/);
+  if(titles&&!match)throw Error('Enter a row or row range for repeat titles, such as 1:2.');
+  const repeat=match?[Number(match[1])-1,Number(match[2]??match[1])-1].join(':'):'';
+  return [printInput('paper').value,printInput('orientation').value,Number(printInput('gridlines').checked),margins.join(','),area,rows,cols,printInput('scale').value,printHex(printInput('header').value),printHex(printInput('footer').value),Number(printInput('numbers').checked),Number(printInput('fit').checked),repeat].join('|');
 }
 function closePrint(){
   printDocument.hidden=true;delete document.body.dataset.printing;byId('print-pages').replaceChildren();document.getElementById('print-page-style')?.remove();
@@ -777,7 +782,8 @@ function closePrint(){
 function printPreview(){
   const ptr=engine.cw_print_plan();if(!ptr)throw Error('Print area exceeds the page or cell limit, or a cell is wider than the page. Choose a smaller area, landscape paper or narrower columns.');
   const [area,...pages]=readRecords(ptr,4);if(!pages.length)throw Error('No visible rows to print.');
-  const [paper,orientation,gridlines,margins,,,,,headerHex,footerHex,numbers,fit]=readPrint();
+  const [paper,orientation,gridlines,margins,,,,,headerHex,footerHex,numbers,fit,repeat]=readPrint();
+  const repeatRows=repeat?repeat.split(':').map(Number):null;
   const scale=engine.cw_print_effective_scale();
   const header=printLabel(headerHex),footer=printLabel(footerHex);
   const dimensions=[[8.5,11],[8.268,11.693],[8.5,14]][Number(paper)];
@@ -802,12 +808,13 @@ function printPreview(){
     table.style.width=Array.from({length:right-left+1},(_,i)=>hiddenCols.has(left+i)?0:widthPixels[left+i]).reduce((a,b)=>a+b,0)+'px';
     const cg=document.createElement('colgroup');for(let c=left;c<=right;c++){if(hiddenCols.has(c))continue;const col=document.createElement('col');col.style.width=widthPixels[c]+'px';cg.append(col);}table.append(cg);
     const tbody=document.createElement('tbody');
-    for(let r=top;r<=bottom;r++){
+    const rowSegments=repeatRows&&top>repeatRows[1]?[repeatRows,[top,bottom]]:[[top,bottom]];
+    for(const [start,end] of rowSegments)for(let r=start;r<=end;r++){
       if(hiddenRows.has(r))continue;
       const tr=document.createElement('tr');tr.style.height=rowHeight(r)+'px';
       for(let c=left;c<=right;c++){
         if(hiddenCols.has(c))continue;
-        const merge=merges.find(m=>m.top<=r&&m.bottom>=r&&m.left<=c&&m.right>=c&&m.top>=top&&m.bottom<=bottom&&m.left>=left&&m.right<=right);
+        const merge=merges.find(m=>m.top<=r&&m.bottom>=r&&m.left<=c&&m.right>=c&&m.top>=start&&m.bottom<=end&&m.left>=left&&m.right<=right);
         const mr=merge?Array.from({length:merge.bottom-merge.top+1},(_,i)=>merge.top+i).filter(i=>!hiddenRows.has(i)):[r],mc=merge?Array.from({length:merge.right-merge.left+1},(_,i)=>merge.left+i).filter(i=>!hiddenCols.has(i)):[c];
         if(merge&&(r!==mr[0]||c!==mc[0]))continue;
         const td=document.createElement('td');if(merge){td.rowSpan=mr.length;td.colSpan=mc.length;td.dataset.height=String(mr.reduce((sum,i)=>sum+rowHeight(i),0));}
@@ -823,7 +830,7 @@ function printPreview(){
   printDocument.hidden=false;document.body.dataset.printing='true';printDialog.close();printDocument.scrollTop=0;byId('print-now').focus();
 }
 function configurePrint(){
-  try{input(printPayload());if(!engine.cw_print_configure(1))throw Error('Invalid paper, margins, scale, label or page break. Headers and footers require at least 0.3-inch margins; breaks start after the first row/column.');dirty=true;updateHistory();printPreview();}catch(err){closePrint();byId('print-status').textContent=String(err);}
+  try{input(printPayload());if(!engine.cw_print_configure(1))throw Error('Invalid paper, margins, scale, label, repeat titles or page break. Headers and footers require at least 0.3-inch margins. Repeat titles must start at the explicit print area (up to 20 rows) with no break within or directly after them.');dirty=true;updateHistory();printPreview();}catch(err){closePrint();byId('print-status').textContent=String(err);}
 }
 function dataResult(message:string){dirty=true;render();select(row,col,true);updateHistory();report(message);}
 function keyColumn(){return parseAddress(byId<HTMLInputElement>('data-key').value.trim()+'1')[1];}

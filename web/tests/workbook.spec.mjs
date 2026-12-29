@@ -601,6 +601,21 @@ test('print scale shrinks or enlarges pagination and persists through XLSX',asyn
  await expect(page.getByLabel('Fit one page wide (ignore column breaks)')).toBeChecked();await expect(page.getByLabel('Column breaks before')).toHaveValue('E');
 });
 
+test('print titles repeat across vertical pages and survive local and XLSX round trips',async({page},info)=>{
+ await ready(page);await edit(page,0,0,'REPORT TITLE');await edit(page,1,0,'Item heading');
+ await edit(page,2,0,'Body first');await page.getByLabel('Go to cell').fill('A45');await page.getByRole('button',{name:'Go',exact:true}).click();await page.getByLabel('Cell input or formula').fill('Body last');await page.getByRole('button',{name:'Apply'}).click();
+ await ribbon(page,'File');await page.getByRole('button',{name:'Page layout / print'}).click();
+ await page.getByLabel('Print area').fill('A1:C45');await page.getByLabel('Repeat title rows').fill('1:2');await page.getByLabel('Row breaks before').fill('21');await page.getByLabel('Print scale (%)').fill('150');await page.getByRole('button',{name:'Apply and preview'}).click();
+ const pages=page.locator('.print-paper');const count=await pages.count();expect(count).toBeGreaterThan(1);
+ for(let i=0;i<count;i++){await expect(pages.nth(i)).toContainText('REPORT TITLE');await expect(pages.nth(i)).toContainText('Item heading');}
+ await expect(pages.first()).toContainText('Body first');await expect(pages.last()).toContainText('Body last');await expect(pages.last()).not.toContainText('Body first');
+ const pdf=await page.pdf({path:info.outputPath('repeat-report.pdf'),preferCSSPageSize:true,printBackground:true});expect((pdf.toString('latin1').match(/\/Type\s*\/Page\b/g)||[]).length).toBe(count);
+ await page.getByRole('button',{name:'Close preview'}).click();await page.getByRole('button',{name:'Save locally'}).click();await page.reload();await ready(page);await ribbon(page,'File');
+ await page.getByRole('button',{name:'Page layout / print'}).click();await expect(page.getByLabel('Repeat title rows')).toHaveValue('1:2');await page.getByRole('button',{name:'Close',exact:true}).click();
+ const dl=page.waitForEvent('download');await page.getByRole('button',{name:'Download XLSX'}).click();await page.locator('#xlsx-import').setInputFiles(await (await dl).path());await page.getByRole('button',{name:'Page layout / print'}).click();await expect(page.getByLabel('Repeat title rows')).toHaveValue('1:2');
+ await page.getByLabel('Row breaks before').fill('2');await page.getByRole('button',{name:'Apply and preview'}).click();await expect(page.locator('#print-status')).toContainText('Repeat titles');
+});
+
 test('disjoint selections format and clear atomically, and paste special retains chosen properties',async({page})=>{
  await ready(page);await edit(page,0,0,'2');await edit(page,0,1,'=A1*2');await edit(page,1,0,'="001"');await edit(page,1,1,'=TRUE');
  // Ctrl-click adds a separate rectangle. Formatting is one shared transaction.
@@ -710,7 +725,7 @@ test('table manager header picker sorts records and filters appended rows withou
 });
 
 test('Harborlight planner offline example links cash, validated assumptions and inventory',async({page,context})=>{
- await ready(page);await expect(page.locator('.sub')).toContainText('v0.6');await ribbon(page,'File');await page.getByRole('button',{name:'Operations planner'}).click();
+ await ready(page);await expect(page.locator('.sub')).toContainText('v0.7');await ribbon(page,'File');await page.getByRole('button',{name:'Operations planner'}).click();
  await expect(cell(page,3,1)).toHaveText('$173100.00');await expect(cell(page,7,1)).toHaveText('$7523.00');await expect(cell(page,8,1)).toHaveText('18');
  const payment=await cell(page,6,1).textContent();await page.getByRole('button',{name:'Assumptions',exact:true}).click();await edit(page,2,1,'1');await expect(page.locator('#result')).toContainText('rejected by validation');await edit(page,2,1,'0.08');
  await page.getByRole('button',{name:'Overview',exact:true}).click();await expect(cell(page,6,1)).not.toHaveText(payment);

@@ -9,6 +9,7 @@ use std::collections::BTreeSet;
 pub const MAX_PRINT_CELLS: u64 = 20_000;
 pub const MAX_PRINT_PAGES: usize = 128;
 pub const MAX_PRINT_BREAKS: usize = 128;
+pub const MAX_PRINT_TITLE_ROWS: u32 = 20;
 
 /// Sizes are in thousandths of one inch; margins are left, right, top, bottom.
 /// Manual break coordinates are zero-based and start the next page.
@@ -25,6 +26,8 @@ pub struct PrintSettings {
     pub header: String,
     pub footer: String,
     pub page_numbers: bool,
+    /// Inclusive absolute row indices at the start of an explicit print area.
+    pub repeat_rows: Option<(u32, u32)>,
     pub row_breaks: Vec<u32>,
     pub column_breaks: Vec<u32>,
 }
@@ -41,6 +44,7 @@ impl Default for PrintSettings {
             header: String::new(),
             footer: String::new(),
             page_numbers: false,
+            repeat_rows: None,
             row_breaks: Vec::new(),
             column_breaks: Vec::new(),
         }
@@ -76,6 +80,19 @@ impl PrintSettings {
         {
             return Err(CellError::Value);
         }
+        if let Some((first, last)) = self.repeat_rows {
+            let Some(area) = self.area else {
+                return Err(CellError::Value);
+            };
+            if first != area.first().row()
+                || last < first
+                || last >= area.last().row()
+                || last - first >= MAX_PRINT_TITLE_ROWS
+                || self.row_breaks.iter().any(|b| *b > first && *b <= last + 1)
+            {
+                return Err(CellError::Value);
+            }
+        }
         for (breaks, limit) in [(&self.row_breaks, ROWS), (&self.column_breaks, COLS)] {
             if breaks.len() > MAX_PRINT_BREAKS
                 || breaks.iter().any(|&b| b == 0 || b >= limit)
@@ -93,6 +110,25 @@ impl PrintSettings {
             if next.area.is_none() && edit.insert {
                 return Err(CellError::Limit);
             }
+        }
+        if edit.axis == Axis::Row
+            && let Some((first, last)) = self.repeat_rows
+        {
+            let titles = CellRange::new(
+                Address::new(first, 0).unwrap(),
+                Address::new(last, 0).unwrap(),
+            );
+            next.repeat_rows = titles
+                .shifted(edit)
+                .map(|r| (r.first().row(), r.last().row()));
+            if next.repeat_rows.is_none() && edit.insert {
+                return Err(CellError::Limit);
+            }
+        }
+        if let Some((_, last)) = next.repeat_rows
+            && next.area.is_none_or(|area| last >= area.last().row())
+        {
+            next.repeat_rows = None;
         }
         let breaks = match edit.axis {
             Axis::Row => &mut next.row_breaks,
@@ -116,6 +152,10 @@ impl PrintSettings {
             }
         }
         *breaks = changed;
+        if let Some((first, last)) = next.repeat_rows {
+            next.row_breaks.retain(|b| *b <= first || *b > last + 1);
+        }
+        next.validate()?;
         Ok(next)
     }
 }
@@ -126,6 +166,7 @@ pub struct PrintPlan {
     pub pages: Vec<CellRange>,
     pub hidden_rows: BTreeSet<u32>,
     pub scale: u16,
+    pub repeat_rows: Option<(u32, u32)>,
 }
 
 fn sections(
@@ -133,22 +174,25 @@ fn sections(
     last: u32,
     breaks: &[u32],
     capacity: u32,
+    repeat_height: u32,
     mut size: impl FnMut(u32) -> u32,
 ) -> Result<Vec<(u32, u32)>, WorkbookEditError> {
     let mut result = Vec::new();
     let mut start = first;
     let mut used = 0;
+    let mut page_capacity = capacity;
     for i in first..=last {
         let pixels = size(i);
-        if pixels > capacity {
-            return Err(WorkbookEditError::Limit);
-        }
-        if i > start && (breaks.binary_search(&i).is_ok() || used + pixels > capacity) {
+        if i > start && (breaks.binary_search(&i).is_ok() || used + pixels > page_capacity) {
             if used > 0 {
                 result.push((start, i - 1));
+                page_capacity = capacity - repeat_height;
             }
             start = i;
             used = 0;
+        }
+        if pixels > page_capacity {
+            return Err(WorkbookEditError::Limit);
         }
         used += pixels;
     }
@@ -197,18 +241,32 @@ pub(super) fn paginate(
     };
     let width = available_width * 100 / scale;
     let height = available_height * 100 / scale;
+    let row_height = |r| {
+        if hidden_rows.contains(&r) {
+            0
+        } else {
+            u32::from(*rows.get(&r).unwrap_or(&DEFAULT_ROW_HEIGHT))
+        }
+    };
+    let repeated_height = if let Some((first, last)) = settings.repeat_rows {
+        if first != area.first().row() || last >= area.last().row() {
+            return Err(WorkbookEditError::Limit);
+        }
+        let pixels: u32 = (first..=last).map(row_height).sum();
+        if pixels >= height {
+            return Err(WorkbookEditError::Limit);
+        }
+        pixels
+    } else {
+        0
+    };
     let row_bands = sections(
         area.first().row(),
         area.last().row(),
         &settings.row_breaks,
         height,
-        |r| {
-            if hidden_rows.contains(&r) {
-                0
-            } else {
-                u32::from(*rows.get(&r).unwrap_or(&DEFAULT_ROW_HEIGHT))
-            }
-        },
+        repeated_height,
+        row_height,
     )?;
     let col_bands = sections(
         area.first().col(),
@@ -219,14 +277,25 @@ pub(super) fn paginate(
             &settings.column_breaks
         },
         width,
+        0,
         col_width,
     )?;
     if row_bands.len() * col_bands.len() > MAX_PRINT_PAGES {
         return Err(WorkbookEditError::Limit);
     }
     let mut pages = Vec::new();
+    let mut rendered_cells = 0u64;
     for (r1, r2) in row_bands {
         for &(c1, c2) in &col_bands {
+            let title_count =
+                settings.repeat_rows.map_or(
+                    0,
+                    |(first, last)| if r1 > last { last - first + 1 } else { 0 },
+                );
+            rendered_cells += u64::from(r2 - r1 + 1 + title_count) * u64::from(c2 - c1 + 1);
+            if rendered_cells > MAX_PRINT_CELLS {
+                return Err(WorkbookEditError::Limit);
+            }
             pages.push(CellRange::new(
                 Address::new(r1, c1).unwrap(),
                 Address::new(r2, c2).unwrap(),
@@ -238,6 +307,7 @@ pub(super) fn paginate(
         pages,
         hidden_rows,
         scale: scale as u16,
+        repeat_rows: settings.repeat_rows,
     })
 }
 impl Workbook {
@@ -409,6 +479,86 @@ mod tests {
         assert!(p.validate().is_ok());
     }
     #[test]
+    fn print_title_rows_reserve_space_and_follow_row_edits() {
+        let mut w = Workbook::default();
+        let id = w.first_sheet();
+        let mut p = PrintSettings {
+            area: Some(range("B2", "D45")),
+            repeat_rows: Some((1, 2)),
+            row_breaks: vec![20],
+            scale: 150,
+            ..PrintSettings::default()
+        };
+        w.set_print_settings(id, Some(p.clone())).unwrap();
+        let plan = w.print_plan(id, None).unwrap();
+        assert!(plan.pages.len() >= 2);
+        assert_eq!(plan.repeat_rows, Some((1, 2)));
+        assert!(plan.pages.iter().skip(1).all(|r| r.first().row() > 2));
+        let with_titles = plan.pages.clone();
+        p.repeat_rows = None;
+        w.set_print_settings(id, Some(p.clone())).unwrap();
+        assert_ne!(w.print_plan(id, None).unwrap().pages, with_titles);
+        w.undo().unwrap();
+        w.edit_axis(id, Axis::Row, 2, true).unwrap();
+        assert_eq!(
+            w.sheet(id).unwrap().print_settings().unwrap().repeat_rows,
+            Some((1, 3))
+        );
+        w.undo().unwrap();
+        w.edit_axis(id, Axis::Row, 1, false).unwrap();
+        assert_eq!(
+            w.sheet(id).unwrap().print_settings().unwrap().repeat_rows,
+            Some((1, 1))
+        );
+        let mut p = w.sheet(id).unwrap().print_settings().unwrap().clone();
+        p.repeat_rows = Some((2, 3));
+        assert!(p.validate().is_err());
+        p.repeat_rows = Some((1, 21));
+        assert!(p.validate().is_err());
+        p.repeat_rows = Some((1, 1));
+        p.row_breaks = vec![2];
+        assert!(p.validate().is_err());
+        p.row_breaks.clear();
+        w.set_print_settings(id, Some(p)).unwrap();
+        assert!(w.print_plan(id, Some(range("A5", "B20"))).is_err());
+    }
+    #[test]
+    fn repeated_titles_count_toward_physical_limits() {
+        let mut w = Workbook::default();
+        let id = w.first_sheet();
+        let mut p = PrintSettings {
+            area: Some(range("A1", "T1000")),
+            repeat_rows: Some((0, 19)),
+            fit_width: true,
+            ..PrintSettings::default()
+        };
+        w.set_print_settings(id, Some(p.clone())).unwrap();
+        assert!(w.print_plan(id, None).is_err());
+        p.repeat_rows = None;
+        w.set_print_settings(id, Some(p.clone())).unwrap();
+        assert!(w.print_plan(id, None).is_ok());
+        p.area = Some(range("A1", "B20"));
+        p.repeat_rows = Some((0, 1));
+        p.fit_width = false;
+        w.set_print_settings(id, Some(p.clone())).unwrap();
+        w.resize_rows(id, 0, 1, Some(800)).unwrap();
+        assert!(w.print_plan(id, None).is_err());
+        w.hide_axis(id, Axis::Row, 0, 1, true).unwrap();
+        assert!(w.print_plan(id, None).is_ok());
+        p.area = None;
+        assert!(p.validate().is_err());
+        p.area = Some(range("A1", "B3"));
+        p.repeat_rows = Some((0, 2));
+        assert!(p.validate().is_err());
+        p.repeat_rows = Some((0, 1));
+        w.set_print_settings(id, Some(p)).unwrap();
+        w.edit_axis(id, Axis::Row, 2, false).unwrap();
+        assert_eq!(
+            w.sheet(id).unwrap().print_settings().unwrap().repeat_rows,
+            None
+        );
+    }
+    #[test]
     fn fit_width_uses_visible_columns_and_retains_manual_breaks() {
         let mut w = Workbook::default();
         let id = w.first_sheet();
@@ -518,7 +668,7 @@ mod tests {
                 .area
                 .is_none()
         );
-        assert!(sections(0, 129, &(1..130).collect::<Vec<_>>(), 10, |_| 1).is_err());
+        assert!(sections(0, 129, &(1..130).collect::<Vec<_>>(), 10, 0, |_| 1).is_err());
         assert!(
             paginate(
                 &Sheet::default(),

@@ -98,6 +98,63 @@ pub(super) fn read_print_areas(
     }
     Ok(())
 }
+/// Restore only a contiguous row-title range starting at the explicit print area.
+fn title_range(text: &str, sheets: &[(SheetId, String, Sheet)]) -> Option<(SheetId, u32, u32)> {
+    let (sheet, rows) = text.trim().rsplit_once('!')?;
+    let (first, last) = rows.split_once(':')?;
+    let (first, last) = (first.strip_prefix('$')?, last.strip_prefix('$')?);
+    let first_row = first.parse::<u32>().ok()?;
+    let last_row = last.parse::<u32>().ok()?;
+    if first_row == 0 || last_row < first_row || last_row > cellweave_core::ROWS {
+        return None;
+    }
+    let (id, range) =
+        qualified_range(&format!("{sheet}!$A${first_row}:$A${last_row}"), sheets).ok()?;
+    Some((id, range.first().row(), range.last().row()))
+}
+pub(super) fn read_print_titles(
+    workbook: &Node,
+    sheets: &mut [(SheetId, String, Sheet)],
+) -> Result<()> {
+    if let Some(container) = workbook.child("definedNames") {
+        let mut candidates = std::collections::BTreeMap::new();
+        for item in container
+            .named("definedName")
+            .filter(|n| n.attr("name") == Some("_xlnm.Print_Titles"))
+        {
+            let Some(index) = item
+                .attr("localSheetId")
+                .and_then(|v| v.parse::<usize>().ok())
+            else {
+                continue;
+            };
+            let candidate = title_range(&item.text, sheets);
+            candidates
+                .entry(index)
+                .and_modify(|value| *value = None)
+                .or_insert(candidate);
+        }
+        for (index, candidate) in candidates {
+            let Some((id, first, last)) = candidate else {
+                continue;
+            };
+            let Some((sheet_id, _, sheet)) = sheets.get_mut(index) else {
+                continue;
+            };
+            if *sheet_id != id {
+                continue;
+            }
+            let mut p = sheet.print_settings().cloned().unwrap_or_default();
+            p.repeat_rows = Some((first, last));
+            if p.validate().is_ok() {
+                sheet
+                    .set_print_settings(Some(p))
+                    .map_err(|_| XlsxError::Workbook)?;
+            }
+        }
+    }
+    Ok(())
+}
 fn absolute(a: Address) -> String {
     let text = a.to_string();
     let split = text.bytes().take_while(u8::is_ascii_alphabetic).count();
@@ -146,6 +203,20 @@ pub(super) fn write(xml: &mut String, book: &Workbook) -> Result<()> {
             write!(
                 xml,
                 r#"<definedName name="_xlnm.Print_Area" localSheetId="{index}">{}</definedName>"#,
+                xml_text(&reference)?
+            )
+            .unwrap();
+        }
+        if let Some((first, last)) = sheet.print_settings().and_then(|p| p.repeat_rows) {
+            let reference = format!(
+                "'{}'!${}:${}",
+                name.replace('\'', "''"),
+                first + 1,
+                last + 1
+            );
+            write!(
+                xml,
+                r#"<definedName name="_xlnm.Print_Titles" localSheetId="{index}">{}</definedName>"#,
                 xml_text(&reference)?
             )
             .unwrap();
@@ -243,6 +314,48 @@ mod tests {
 mod print_area_errors {
     use super::*;
     use crate::parse_xml;
+    #[test]
+    fn print_titles_support_only_single_scoped_absolute_row_range() {
+        let area =
+            r#"<definedName name="_xlnm.Print_Area" localSheetId="0">One!$A$1:$B$9</definedName>"#;
+        let title =
+            r#"<definedName name="_xlnm.Print_Titles" localSheetId="0">One!$1:$2</definedName>"#;
+        for (titles, expected) in [
+            (title.to_string(), Some((0, 1))),
+            (format!("{title}{title}"), None),
+            (title.replace("One!$1:$2", "One!$A:$B"), None),
+            (title.replace("One!$1:$2", "One!$1:$2,One!$A:$B"), None),
+            (title.replace("One!$1:$2", "One!$2:$1"), None),
+            (title.replace("One!$1:$2", "One!$0:$1"), None),
+            (title.replace("One!$1:$2", "One!$1:$1048577"), None),
+            (title.replace("One!$1:$2", "One!$2:$3"), None),
+            (title.replace("One!$1:$2", "Two!$1:$2"), None),
+            (
+                title.replace(r#"localSheetId="0""#, r#"localSheetId="2""#),
+                None,
+            ),
+            (title.replace(r#"localSheetId="0""#, ""), None),
+            (title.replace("One!$1:$2", "One!1:2"), None),
+            (title.replace("One!$1:$2", "$1:$2"), None),
+        ] {
+            let mut sheets = vec![
+                (1, "One".into(), Sheet::default()),
+                (2, "Two".into(), Sheet::default()),
+            ];
+            let root = parse_xml(&format!(
+                "<workbook><definedNames>{area}{titles}</definedNames></workbook>"
+            ))
+            .unwrap();
+            read_print_areas(&root, &mut sheets).unwrap();
+            read_print_titles(&root, &mut sheets).unwrap();
+            assert_eq!(
+                sheets[0].2.print_settings().unwrap().repeat_rows,
+                expected,
+                "{titles}"
+            );
+            assert!(sheets[1].2.print_settings().is_none());
+        }
+    }
     #[test]
     fn multi_area_duplicate_and_wrong_scope_print_names_are_rejected() {
         let mut sheets = vec![

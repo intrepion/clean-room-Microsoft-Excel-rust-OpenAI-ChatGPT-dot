@@ -5,8 +5,8 @@ import {createServer} from 'node:http';
 import {readFile} from 'node:fs/promises';
 import {resolve,extname,sep} from 'node:path';
 import assert from 'node:assert/strict';
-const [oldPath,newPath]=process.argv.slice(2);
-if(!oldPath||!newPath)throw Error('Usage: node tools/verify-upgrade.mjs OLD_DIST NEW_DIST');
+const [oldPath,newPath,oldVersion="v0.6",newVersion="v0.7"]=process.argv.slice(2);
+if(!oldPath||!newPath)throw Error('Usage: node tools/verify-upgrade.mjs OLD_DIST NEW_DIST [OLD_VERSION NEW_VERSION]');
 let root=resolve(oldPath);
 const base=(process.env.CELLWEAVE_BASE||'/').replace(/\/?$/,'/');
 const mime={'.html':'text/html; charset=utf-8','.js':'text/javascript; charset=utf-8','.wasm':'application/wasm','.css':'text/css','.json':'application/json'};
@@ -30,17 +30,25 @@ try{
  async function edit(r,c,text){await cell(r,c).click();await page.getByLabel('Cell input or formula').fill(text);await page.getByRole('button',{name:'Apply',exact:true}).click();}
  async function offlineReady(){await page.locator('#runtime').filter({hasText:'Offline ready'}).waitFor({timeout:20000});}
  await page.goto(url);await offlineReady();
- assert.match(await page.locator('.sub').textContent(),/v0\.5/);
+ assert.ok((await page.locator('.sub').textContent()).includes(oldVersion));
  await edit(0,0,'7');await page.getByLabel('Worksheet name').fill('Data');await page.getByRole('button',{name:'Add sheet'}).click();await edit(0,0,'=Sheet1!A1*3');
+ const fileTab=page.getByRole('tab',{name:'File',exact:true});
+ async function pageSetup(){if(await fileTab.getAttribute('aria-selected')!=='true')await fileTab.click();await page.getByRole('button',{name:'Page layout / print'}).click();}
+ await pageSetup();await page.getByLabel('Print area').fill('A1:B6');await page.getByLabel('Row breaks before').fill('4');await page.getByRole('button',{name:'Apply and preview'}).click();assert.equal(await page.locator('.print-paper').count(),2);await page.getByRole('button',{name:'Close preview'}).click();
  await page.getByRole('button',{name:'Save locally'}).click();
  assert.equal(await cell(0,0).textContent(),'21');
  await context.setOffline(true);await page.reload();await offlineReady();
  await page.getByRole('button',{name:'Data',exact:true}).click();assert.equal(await cell(0,0).textContent(),'21');
  await context.setOffline(false);root=resolve(newPath);
- await page.goto(url);await offlineReady();assert.match(await page.locator('.sub').textContent(),/v0\.6/);
+ await page.goto(url);await offlineReady();assert.ok((await page.locator('.sub').textContent()).includes(newVersion));
  await page.getByRole('button',{name:'Data',exact:true}).click();assert.equal(await cell(0,0).textContent(),'21');
+ await pageSetup();assert.equal(await page.getByLabel('Print area').inputValue(),'A1:B6');assert.equal(await page.getByLabel('Row breaks before').inputValue(),'4');
+ if(await page.getByLabel('Repeat title rows').count()){
+   await page.getByLabel('Repeat title rows').fill('1:2');await page.getByLabel('Page header').fill('Upgrade report');await page.getByRole('button',{name:'Apply and preview'}).click();assert.equal(await page.locator('.print-paper').count(),2);await page.getByRole('button',{name:'Close preview'}).click();
+ }else await page.getByRole('button',{name:'Close',exact:true}).click();
  await edit(0,1,'=A1+1');await page.getByRole('button',{name:'Save locally'}).click();
  await context.setOffline(true);await page.reload();await offlineReady();
  await page.getByRole('button',{name:'Data',exact:true}).click();assert.equal(await cell(0,0).textContent(),'21');assert.equal(await cell(0,1).textContent(),'22');
- console.log('ACTUAL v0.5 → v0.6 OFFLINE UPGRADE PASS, original data and new formula retained');
+ await pageSetup();assert.equal(await page.getByLabel('Print area').inputValue(),'A1:B6');if(await page.getByLabel('Repeat title rows').count()){assert.equal(await page.getByLabel('Repeat title rows').inputValue(),'1:2');assert.equal(await page.getByLabel('Page header').inputValue(),'Upgrade report');}
+ console.log('ACTUAL '+oldVersion+' → '+newVersion+' OFFLINE UPGRADE PASS, original data and new formula retained');
 }finally{await browser?.close();server.closeAllConnections();await new Promise(r=>server.close(r));}

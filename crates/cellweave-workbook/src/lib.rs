@@ -148,6 +148,8 @@ struct PrintRecord {
     footer: String,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     page_numbers: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    repeat_rows: Option<(u32, u32)>,
 }
 impl From<&cellweave_core::PrintSettings> for PrintRecord {
     fn from(p: &cellweave_core::PrintSettings) -> Self {
@@ -166,6 +168,7 @@ impl From<&cellweave_core::PrintSettings> for PrintRecord {
             header: p.header.clone(),
             footer: p.footer.clone(),
             page_numbers: p.page_numbers,
+            repeat_rows: p.repeat_rows,
         }
     }
 }
@@ -193,6 +196,7 @@ impl PrintRecord {
             header: self.header,
             footer: self.footer,
             page_numbers: self.page_numbers,
+            repeat_rows: self.repeat_rows,
         };
         p.validate().map_err(|_| WorkbookError::Format)?;
         Ok(p)
@@ -1520,6 +1524,7 @@ mod print_codec_tests {
             header: "Revenue | Q1".into(),
             footer: "2026".into(),
             page_numbers: true,
+            repeat_rows: Some((1, 2)),
         };
         book.set_print_settings(id, Some(p.clone())).unwrap();
         let text = encode_workbook(&book).unwrap();
@@ -1557,7 +1562,11 @@ mod print_codec_tests {
         doc["sheets"][0]["print"]["area"] = serde_json::Value::Null;
         doc["sheets"][0]["print"]["paper"] = 9.into();
         assert!(decode_workbook(&doc.to_string()).is_err());
-        let no_area = PrintSettings { area: None, ..p };
+        let no_area = PrintSettings {
+            area: None,
+            repeat_rows: None,
+            ..p
+        };
         book.set_print_settings(id, Some(no_area.clone())).unwrap();
         assert_eq!(
             decode_workbook(&encode_workbook(&book).unwrap())

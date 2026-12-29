@@ -132,3 +132,18 @@ WASM 1914/1914 and 184/184; workbook 988/1004 and 76/82; desktop
   and run `CELLWEAVE_BASE=/clean-room-Microsoft-Excel-rust-OpenAI-ChatGPT-dot/ node tools/verify-upgrade.mjs OLD_DIST dist` from `web/`.
   This runs an isolated local server, saves a workbook in v0.5, changes the
   served artifact to v0.6 and checks the saved formulas through offline reload.
+
+### v0.7 professional print verification
+
+- Shared planner tests exercise percentage scaling, fit-width with hidden
+  columns, bounded physical pagination, repeated title rows, manual breaks,
+  axis edit/undo semantics, and rejected invalid margins/title ranges.
+- Codec and WASM tests cover JSON backward defaults, strict wire decoding,
+  supported XLSX page settings and title names, and unsupported variants.
+- Browser tests verify page scale, fit width, plain report labels and page
+  numbering, repeated titles, saved settings, XLSX round trips and physical
+  PDF page count. Original fixture independently exported through Calc and
+  examined with pdftotext; see [v0.7](v07-milestone.md).
+- Mutation smoke includes paper scale and repeated-title capacity regressions.
+- The real previous Pages artifact upgrade additionally preserves print
+  area and manual row breaks, then exercises new title rows while offline.

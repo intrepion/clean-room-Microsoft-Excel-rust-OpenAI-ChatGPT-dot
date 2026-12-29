@@ -129,3 +129,14 @@ a raw quoted delimiter preview. Omarchy ARM64, Dec 28 2026, uninstrumented:
 25,453-byte text, 33,921-byte XLSX; dialect detection and preview
 0.116–0.121 ms, parse 0.437–0.460 ms, export 5.196–5.210 ms, import
 5.291–5.317 ms. This synthetic fixture is not an Excel comparison.
+
+### v0.7 professional page layout
+
+`cargo run --release --locked -p cellweave-core --example print_bench`
+uses a deterministic 3,200-cell area, two repeating title rows, hidden rows
+and columns, explicit row heights and manual breaks. Every plan must produce
+12 pages, effective scale 93%, digest `8586b60b703821f0`. The uninstrumented
+Omarchy ARM64 release build measured 6,088 / 6,200 / 6,156 µs for 1,000
+planning calls (about 6.1 µs per plan on that host). These are layout-only
+measurements, not browser rendering or PDF export measurements. The existing
+serial CI benchmark job also runs this workload three times.
