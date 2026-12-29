@@ -178,12 +178,15 @@ struct TableRecord {
     sheet: SheetId,
     first: String,
     last: String,
+    #[serde(default)]
+    totals: bool,
 }
 impl TableRecord {
     fn decode(self) -> Result<TableSpec, WorkbookError> {
         Ok(TableSpec {
             name: self.name,
             sheet: self.sheet,
+            totals: self.totals,
             range: CellRange::new(
                 Address::parse(&self.first).ok_or(WorkbookError::Address)?,
                 Address::parse(&self.last).ok_or(WorkbookError::Address)?,
@@ -369,6 +372,7 @@ fn encode_v3(book: &Workbook) -> Result<String, WorkbookError> {
         tables: book
             .tables()
             .map(|t| TableRecord {
+                totals: t.totals,
                 name: t.name.clone(),
                 sheet: t.sheet,
                 first: t.range.first().to_string(),

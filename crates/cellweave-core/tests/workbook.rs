@@ -1599,3 +1599,71 @@ fn table_definition_reference_errors_and_removal_are_bounded() {
     book.undo().unwrap();
     assert_eq!(book.tables().count(), 1);
 }
+
+#[test]
+fn table_totals_and_batch_expansion() {
+    use cellweave_core::{CellRange, WorkbookEditError};
+    let mut w = Workbook::default();
+    let s = w.first_sheet();
+    w.set_many(
+        s,
+        &[
+            (a("A1"), "Region".into()),
+            (a("B1"), "Revenue".into()),
+            (a("A2"), "East".into()),
+            (a("B2"), "5".into()),
+        ],
+    )
+    .unwrap();
+    w.define_table("Sales", s, CellRange::new(a("A1"), a("B2")))
+        .unwrap();
+    w.set_many(
+        s,
+        &[
+            (a("A3"), "West".into()),
+            (a("B3"), "7".into()),
+            (a("A4"), "South".into()),
+            (a("B4"), "4".into()),
+        ],
+    )
+    .unwrap();
+    assert_eq!(w.tables().next().unwrap().range.last(), a("B4"));
+    w.undo().unwrap();
+    assert_eq!(w.tables().next().unwrap().range.last(), a("B2"));
+    w.redo().unwrap();
+    w.table_totals("Sales", true).unwrap();
+    assert_eq!(w.input(s, a("A5")), "Total");
+    assert_eq!(w.value(s, a("B5")), Value::Number(16.));
+    assert_eq!(w.display_style(s, a("A1")).words()[4], 0xd6e9e3);
+    assert_eq!(w.display_style(s, a("A3")).words()[4], 0xf2f8f5);
+    w.set(s, a("D1"), "=Sales[[#Totals],[Revenue]]").unwrap();
+    assert_eq!(w.value(s, a("D1")), Value::Number(16.));
+    w.set(
+        s,
+        a("D2"),
+        "=SUMIFS(Sales[[#Data],[Revenue]],Sales[Region],\"West\")",
+    )
+    .unwrap();
+    assert_eq!(w.value(s, a("D2")), Value::Number(7.));
+    w.table_add_row("Sales").unwrap();
+    w.set(s, a("B5"), "3").unwrap();
+    assert_eq!(w.value(s, a("B6")), Value::Number(19.));
+    w.set(s, a("B6"), "custom").unwrap();
+    assert_eq!(
+        w.table_totals("Sales", false),
+        Err(WorkbookEditError::PartialReference)
+    );
+    w.undo().unwrap();
+    w.table_totals("Sales", false).unwrap();
+    assert_eq!(w.input(s, a("B6")), "");
+    assert_eq!(w.value(s, a("D1")), Value::Error(CellError::Ref));
+    w.table_add_row("Sales").unwrap();
+    assert_eq!(w.tables().next().unwrap().range.last(), a("B6"));
+    assert_eq!(
+        w.table_add_row("missing"),
+        Err(WorkbookEditError::InvalidName)
+    );
+    w.set(s, a("B8"), "existing").unwrap();
+    w.table_totals("Sales", true).unwrap();
+    assert_eq!(w.value(s, a("B7")), Value::Number(19.));
+}

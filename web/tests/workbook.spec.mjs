@@ -449,3 +449,21 @@ test('advanced formulas and named ranges persist across save, reload and XLSX in
  await expect(cell(page,0,2)).toHaveText('#REF!');
  await page.getByRole('button',{name:'Undo',exact:true}).click();await expect(cell(page,0,2)).toHaveText('20');
 });
+
+test('structured tables support expansion totals styling and XLSX round trip',async({page})=>{
+ await ready(page);for(const [r,c,v] of [[0,0,'Region'],[0,1,'Revenue'],[1,0,'West'],[1,1,'8']])await edit(page,r,c,v);
+ await page.getByLabel('Go to cell').fill('A1:B2');await page.getByRole('button',{name:'Go',exact:true}).click();
+ await ribbon(page,'Data');await page.getByRole('button',{name:'Tables',exact:true}).click();
+ await page.getByLabel('Table name').fill('Sales');await page.getByRole('button',{name:'Create table',exact:true}).click();
+ await expect(page.getByRole('dialog').getByText('Created Sales.')).toBeVisible();await page.getByRole('button',{name:'Close',exact:true}).click();
+ await edit(page,2,0,'East');await edit(page,2,1,'12');await edit(page,0,3,'=SUM(Sales[Revenue])');
+ await expect(cell(page,0,3)).toHaveText('20');await expect(cell(page,0,0)).toHaveCSS('background-color','rgb(214, 233, 227)');
+ await ribbon(page,'Data');await page.getByRole('button',{name:'Tables',exact:true}).click();await page.getByRole('button',{name:'Totals row Sales'}).click();await page.getByRole('button',{name:'Close',exact:true}).click();
+ await expect(cell(page,3,1)).toHaveText('20');
+ await ribbon(page,'File');const [download]=await Promise.all([page.waitForEvent('download'),page.getByRole('button',{name:'Download XLSX',exact:true}).click()]);
+ await page.locator('#xlsx-import').setInputFiles(await download.path());await expect(cell(page,3,1)).toHaveText('20');
+ await page.getByRole('button',{name:'Save locally'}).click();await page.reload();await ready(page);await expect(cell(page,0,3)).toHaveText('20');
+ await ribbon(page,'Data');await page.getByRole('button',{name:'Tables',exact:true}).click();await expect(page.getByRole('dialog').getByText('Sheet1!A1:B3 + totals')).toBeVisible();
+ await page.getByRole('button',{name:'Add row Sales'}).click();await page.getByRole('button',{name:'Close',exact:true}).click();
+ await edit(page,3,1,'5');await expect(cell(page,4,1)).toHaveText('25');await expect(cell(page,0,3)).toHaveText('25');
+});

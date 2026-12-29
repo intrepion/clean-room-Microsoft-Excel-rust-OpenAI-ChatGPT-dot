@@ -5,6 +5,7 @@ mod charts;
 mod names;
 mod sheet_options;
 mod styles;
+mod tables;
 use quick_xml::{Reader, events::Event};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -346,9 +347,6 @@ fn parse_sheet(
     if root.name != "worksheet" {
         return Err(XlsxError::Xml);
     }
-    if root.child("tableParts").is_some() {
-        return Err(XlsxError::Unsupported);
-    }
     let mut sheet = Sheet::default();
     let mut seen = BTreeSet::new();
     for row in root.require("sheetData")?.named("row") {
@@ -374,7 +372,7 @@ fn parse_sheet(
             let raw = if let Some(formula) = cell.child("f") {
                 if formula.text.is_empty()
                     || formula.attr("t").is_some_and(|t| t != "normal")
-                    || formula.text.contains('[')
+                    || tables::unsupported_brackets(&formula.text)
                 {
                     return Err(XlsxError::Unsupported);
                 }
@@ -458,6 +456,7 @@ pub fn decode_xlsx(bytes: &[u8]) -> Result<Workbook> {
         (vec![Some(CellStyle::default())], Vec::new())
     };
     let mut sheets = Vec::new();
+    let mut table_specs = Vec::new();
     for node in workbook.require("sheets")?.named("sheet") {
         if sheets.len() >= MAX_SHEETS {
             return Err(XlsxError::Limit);
@@ -477,10 +476,19 @@ pub fn decode_xlsx(bytes: &[u8]) -> Result<Workbook> {
         let root = package.xml(target)?;
         let mut sheet = parse_sheet(&root, &shared, &styles, &dxfs)?;
         charts::read(&package, target, &root, name, &mut sheet)?;
-        sheets.push(((sheets.len() + 1) as u32, name.to_owned(), sheet));
+        let sheet_id = (sheets.len() + 1) as u32;
+        tables::read(
+            &package,
+            target,
+            &root,
+            sheet_id,
+            &mut sheet,
+            &mut table_specs,
+        )?;
+        sheets.push((sheet_id, name.to_owned(), sheet));
     }
     let names = names::read(&workbook, &sheets)?;
-    Workbook::from_sheets_and_names(sheets, names).map_err(|_| XlsxError::Workbook)
+    Workbook::from_sheets_with_metadata(sheets, names, table_specs).map_err(|_| XlsxError::Workbook)
 }
 fn xml_text(text: &str) -> Result<String> {
     if text
@@ -510,10 +518,6 @@ fn add_part(
         .map_err(|_| XlsxError::Package)
 }
 pub fn encode_xlsx(book: &Workbook) -> Result<Vec<u8>> {
-    if book.tables().next().is_some() {
-        // Until OOXML table parts are implemented, never discard table metadata.
-        return Err(XlsxError::Unsupported);
-    }
     use fmt::Write as _;
     let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
     let mut total = 0;
@@ -542,11 +546,13 @@ pub fn encode_xlsx(book: &Workbook) -> Result<Vec<u8>> {
             }
         })
         .sum::<usize>()
-        + 5;
+        + 5
+        + book.tables().count() * 2;
     if count > MAX_PARTS {
         return Err(XlsxError::Limit);
     }
     let mut serial = 0;
+    let mut table_serial = 0;
     for (i, (id, name, sheet)) in book.sheets().enumerate() {
         if !workbook_name(name) {
             return Err(XlsxError::Unsupported);
@@ -597,7 +603,7 @@ pub fn encode_xlsx(book: &Workbook) -> Result<Vec<u8>> {
             if raw.is_empty() {
                 write!(xml, r#"<c r="{address}" s="{style}"/>"#).unwrap();
             } else if let Some(formula) = raw.strip_prefix('=') {
-                if formula.contains('[') {
+                if tables::unsupported_brackets(formula) {
                     return Err(XlsxError::Unsupported);
                 }
                 write!(
@@ -644,6 +650,7 @@ pub fn encode_xlsx(book: &Workbook) -> Result<Vec<u8>> {
         }
         xml.push_str("</sheetData>");
         sheet_options::write_after_data(&mut xml, sheet, &styles.colors)?;
+        let mut sheet_rels = String::new();
         if charts::write(
             &mut zip,
             &mut total,
@@ -653,6 +660,25 @@ pub fn encode_xlsx(book: &Workbook) -> Result<Vec<u8>> {
             &mut serial,
         )? {
             xml.push_str(r#"<drawing r:id="drawing"/>"#);
+            write!(sheet_rels,r#"<Relationship Id="drawing" Type="{REL}/drawing" Target="../drawings/drawing{n}.xml"/>"#).unwrap();
+        }
+        tables::write(
+            &mut zip,
+            &mut total,
+            &mut types,
+            book,
+            id,
+            &mut table_serial,
+            &mut xml,
+            &mut sheet_rels,
+        )?;
+        if !sheet_rels.is_empty() {
+            add_part(
+                &mut zip,
+                &format!("xl/worksheets/_rels/sheet{n}.xml.rels"),
+                &format!(r#"<Relationships xmlns="{PKG_REL}">{sheet_rels}</Relationships>"#),
+                &mut total,
+            )?;
         }
         xml.push_str("</worksheet>");
         add_part(
