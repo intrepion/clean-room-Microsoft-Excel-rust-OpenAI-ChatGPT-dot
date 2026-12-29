@@ -6,9 +6,9 @@ from pathlib import Path
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
-MAC_JOB = "Rust · macos-latest"
+MAC_JOB = "Rust · macos-26-intel"
 WORKFLOW = ".github/workflows/ci.yml"
-ALL = ["ubuntu-latest", "windows-latest", "macos-latest"]
+ALL = ["ubuntu-latest", "windows-latest", "macos-26-intel"]
 REQUIRED_STEPS = (
     "Verify exact PR-head checkout",
     "Run rustup show",
