@@ -3,10 +3,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::{fmt, rc::Rc};
 mod advanced_formulas;
 mod arrays;
+mod finance;
 pub use arrays::{ArrayValue, MAX_ARRAY_CELLS};
 mod pivot;
 mod presentation;
 mod printing;
+mod professional_formulas;
+mod text_search;
 pub use pivot::{MAX_PIVOT_COLUMNS, MAX_PIVOT_ROWS, MAX_PIVOTS, PivotData, PivotSpec};
 pub use printing::{MAX_PRINT_BREAKS, MAX_PRINT_CELLS, MAX_PRINT_PAGES, PrintPlan, PrintSettings};
 mod references;
@@ -788,7 +791,21 @@ impl<'a> Parser<'a, '_, '_> {
             }
             let original = self.remainder;
             if !self.remainder.starts_with('\'') {
-                let name = self.ident().to_owned();
+                let mut name = self.ident().to_owned();
+                // The standardized variance/standard-deviation names have a
+                // dotted suffix. Recognize it only for function tokens.
+                if let Some(tail) = self.remainder.strip_prefix('.')
+                    && (name.eq_ignore_ascii_case("VAR") || name.eq_ignore_ascii_case("STDEV"))
+                    && tail
+                        .as_bytes()
+                        .first()
+                        .is_some_and(|ch| matches!(ch, b'S' | b's' | b'P' | b'p'))
+                    && tail[1..].trim_start().starts_with('(')
+                {
+                    name.push('.');
+                    name.push(tail.as_bytes()[0] as char);
+                    self.remainder = &tail[1..];
+                }
                 if self.take('(') {
                     return self.function(&name);
                 }
@@ -1075,6 +1092,10 @@ impl<'a> Parser<'a, '_, '_> {
                 "LET" => self.let_formula(&args),
                 _ => self.text_function(&name, &args),
             };
+        }
+        if professional_formulas::supports(&name) {
+            let args = self.arguments()?;
+            return self.professional(&name, &args);
         }
         Err(CellError::Name)
     }

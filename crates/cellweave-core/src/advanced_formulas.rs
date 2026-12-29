@@ -180,3 +180,51 @@ impl Parser<'_, '_, '_> {
         result
     }
 }
+
+impl Parser<'_, '_, '_> {
+    pub(super) fn lookup_table(&mut self, name: &str, args: &[&str]) -> Result<Value, CellError> {
+        if !(3..=4).contains(&args.len()) {
+            return Err(CellError::Parse);
+        }
+        let needle = self.evaluate_arg(args[0])?;
+        let (sheet, range) = self.reference_range(args[1])?;
+        let (rows, cols) = dimensions(range);
+        let index = positive_index(self.evaluate_arg(args[2])?)?;
+        let vertical = name == "VLOOKUP";
+        if index >= if vertical { cols } else { rows } {
+            return Err(CellError::Ref);
+        }
+        let approximate = if let Some(arg) = args.get(3) {
+            self.evaluate_arg(arg)?.number()? != 0.
+        } else {
+            true
+        };
+        let mut best: Option<(u32, Value)> = None;
+        for pos in 0..if vertical { rows } else { cols } {
+            let key = self.ctx.cell(if vertical {
+                offset(sheet, range, pos, 0)
+            } else {
+                offset(sheet, range, 0, pos)
+            })?;
+            let ordering = compare_values(&key, &needle);
+            if approximate {
+                if ordering.is_le()
+                    && best
+                        .as_ref()
+                        .is_none_or(|(_, prior)| compare_values(&key, prior).is_ge())
+                {
+                    best = Some((pos, key));
+                }
+            } else if ordering.is_eq() {
+                best = Some((pos, key));
+                break;
+            }
+        }
+        let (pos, _) = best.ok_or(CellError::NotAvailable)?;
+        self.ctx.cell(if vertical {
+            offset(sheet, range, pos, index)
+        } else {
+            offset(sheet, range, index, pos)
+        })
+    }
+}

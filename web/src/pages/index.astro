@@ -176,7 +176,7 @@ const base = import.meta.env.BASE_URL;
   <div id="pivot-result" class="name-list"></div>
   <div id="pivot-chart"></div>
 </details>
-<details><summary>Formula reference</summary><p>Start a formula with =. Arithmetic (+, −, ×, ÷), comparisons, text concatenation (&amp;), cell references, SUM, AVERAGE, MIN, MAX, COUNT, IF, SUMIF, COUNTIF, SUMIFS, COUNTIFS, INDEX, MATCH, LET, XLOOKUP, LEN, UPPER, LOWER, TRIM, LEFT, RIGHT, MID, CONCAT, DATE, YEAR, MONTH, DAY and DAYS are supported. XLOOKUP uses exact matching; SUMIF and COUNTIF support text/number comparisons. Examples: <code>=SUM(B2:B5)</code>, <code>=Sheet2!A1</code>, <code>=SUM('Sales data'!A1:A10)</code>. Double apostrophes inside quoted names. Worksheet names are matched without ASCII letter case. CSV is per worksheet; workbook files preserve all worksheets. A workbook download preserves formulas; CSV export contains calculated values.</p><p>Use the arrow keys to move, Shift+arrows or drag to select a range, Ctrl/Command+C/X/V to copy, cut or paste, Enter to edit, Escape to cancel, and Delete to clear. Use dollar signs to anchor a formula reference, for example $A$1. Scroll through all 1,048,576 rows and 16,384 columns (A–XFD), or go directly to a cell by typing its address. Type a range such as A1:B5 to select it without dragging, then use the Edit ribbon for in-app copy, cut, paste, fill or axis operations. Workbooks stay in this browser unless downloaded.</p></details>
+<details><summary>Formula reference</summary><p>Start a formula with =. Arithmetic (+, −, ×, ÷), comparisons, text concatenation (&amp;), cell references, SUM, AVERAGE, MIN, MAX, COUNT, IF, SUMIF, COUNTIF, SUMIFS, COUNTIFS, INDEX, MATCH, LET, XLOOKUP, LEN, UPPER, LOWER, TRIM, LEFT, RIGHT, MID, CONCAT, DATE, YEAR, MONTH, DAY and DAYS are supported. Also available: rounding and math (ABS, INT, ROUND, ROUNDUP, ROUNDDOWN, MOD, POWER, SQRT), statistics (MEDIAN, STDEV.S, STDEV.P, VAR.S, VAR.P, COUNTA, COUNTBLANK, SUMPRODUCT), logical and error handling (AND, OR, NOT, IFERROR, IFNA, NA), text (SUBSTITUTE, FIND, SEARCH, TEXTJOIN), calendar (EDATE, EOMONTH, WEEKDAY), finance (PMT, PV, FV, NPV), and VLOOKUP/HLOOKUP. XLOOKUP uses exact matching; SUMIF and COUNTIF support text/number comparisons. Examples: <code>=SUM(B2:B5)</code>, <code>=Sheet2!A1</code>, <code>=SUM('Sales data'!A1:A10)</code>. Double apostrophes inside quoted names. Worksheet names are matched without ASCII letter case. CSV is per worksheet; workbook files preserve all worksheets. A workbook download preserves formulas; CSV export contains calculated values.</p><p>Use the arrow keys to move, Shift+arrows or drag to select a range, Ctrl/Command+C/X/V to copy, cut or paste, Enter to edit, Escape to cancel, and Delete to clear. Use dollar signs to anchor a formula reference, for example $A$1. Scroll through all 1,048,576 rows and 16,384 columns (A–XFD), or go directly to a cell by typing its address. Type a range such as A1:B5 to select it without dragging, then use the Edit ribbon for in-app copy, cut, paste, fill or axis operations. Workbooks stay in this browser unless downloaded.</p></details>
 </main>
 <footer>Original clean-room spreadsheet project · Multiple worksheets · <a href="https://github.com/intrepion/clean-room-Microsoft-Excel-rust-OpenAI-ChatGPT-dot">Source</a></footer>
 <section id="print-document" hidden aria-labelledby="print-document-title">
@@ -501,7 +501,14 @@ const signatures:Record<string,string[]>={
  IF:['condition','when true','when false'],SUMIF:['criteria range','criterion','sum range'],COUNTIF:['range','criterion'],SUMIFS:['sum range','criteria range','criterion','…'],COUNTIFS:['criteria range','criterion','…'],
  INDEX:['array','row','column'],MATCH:['lookup value','lookup range','match type'],XLOOKUP:['lookup value','lookup range','return range','if missing'],
  LET:['name','value','calculation / next binding'],FILTER:['array','include','if empty'],SORT:['array','sort index','sort order'],UNIQUE:['array','by column','exactly once'],SEQUENCE:['rows','columns','start','step'],
- LEN:['text'],LOWER:['text'],UPPER:['text'],TRIM:['text'],LEFT:['text','count'],RIGHT:['text','count'],MID:['text','start','count'],CONCAT:['text or range','…'],DATE:['year','month','day'],YEAR:['serial'],MONTH:['serial'],DAY:['serial'],DAYS:['end','start']
+ LEN:['text'],LOWER:['text'],UPPER:['text'],TRIM:['text'],LEFT:['text','count'],RIGHT:['text','count'],MID:['text','start','count'],CONCAT:['text or range','…'],DATE:['year','month','day'],YEAR:['serial'],MONTH:['serial'],DAY:['serial'],DAYS:['end','start'],
+ ABS:['number'],INT:['number'],ROUND:['number','digits'],ROUNDUP:['number','digits'],ROUNDDOWN:['number','digits'],MOD:['number','divisor'],POWER:['number','exponent'],SQRT:['number'],
+ MEDIAN:['number or range','…'],STDEV:['number or range','…'],STDEVP:['number or range','…'],'STDEV.S':['number or range','…'],'STDEV.P':['number or range','…'],VAR:['number or range','…'],VARP:['number or range','…'],'VAR.S':['number or range','…'],'VAR.P':['number or range','…'],COUNTA:['value or range','…'],COUNTBLANK:['range'],SUMPRODUCT:['array','…'],
+ AND:['condition','…'],OR:['condition','…'],NOT:['condition'],IFERROR:['value','if error'],IFNA:['value','if not found'],NA:[],
+ SUBSTITUTE:['text','old text','new text','occurrence'],FIND:['find text','within text','start'],SEARCH:['find pattern','within text','start'],TEXTJOIN:['delimiter','ignore empty','text or range','…'],
+ EDATE:['date','months'],EOMONTH:['date','months'],WEEKDAY:['date','return type'],
+ PMT:['rate','periods','present value','future value','payment timing'],PV:['rate','periods','payment','future value','payment timing'],FV:['rate','periods','payment','present value','payment timing'],NPV:['rate','cash flow or range','…'],
+ VLOOKUP:['lookup value','table','column index','approximate match'],HLOOKUP:['lookup value','table','row index','approximate match']
 };
 function argumentHint(){
   const value=formula.value.slice(0,formula.selectionStart??formula.value.length);
@@ -511,11 +518,11 @@ function argumentHint(){
     const ch=value[i];
     if(quote){if(ch===quote){if(value[i+1]===quote)i++;else quote='';}continue;}
     if(ch==='"'||ch==="'"){quote=ch;continue;}if(ch==='['){brackets++;continue;}if(ch===']'){brackets=Math.max(0,brackets-1);continue;}if(brackets)continue;
-    if(ch==='('){const name=value.slice(0,i).match(/([a-z][a-z0-9_]*)\s*$/i)?.[1].toUpperCase()??'';stack.push({name,arg:0});}
+    if(ch==='('){const name=value.slice(0,i).match(/([a-z][a-z0-9_.]*)\s*$/i)?.[1].toUpperCase()??'';stack.push({name,arg:0});}
     else if(ch===')')stack.pop();else if(ch===','&&stack.length)stack[stack.length-1].arg++;
   }
   const active=[...stack].reverse().find(x=>signatures[x.name]);if(!active)return '';
-  const args=signatures[active.name],index=Math.min(active.arg,args.length-1);
+  const args=signatures[active.name];if(!args.length)return active.name+'()';const index=Math.min(active.arg,args.length-1);
   return active.name+'('+args.join(', ')+') · Argument '+(active.arg+1)+': '+args[index];
 }
 function showAudit(refs:AuditRef[],hint:string,dependents=false){
@@ -650,13 +657,13 @@ function sample(){if(!replaceAllowed())return;engine.cw_clear();copied=null;for(
 ] as [number,number,string][])set(r,c,v);
   render();select(0,0);updateSheetTools();report('Example loaded. Change a quantity to recalculate.');
 }
-const formulaFunctions=['SUM','SUMIF','AVERAGE','MIN','MAX','COUNT','COUNTIF','IF','XLOOKUP','LEN','UPPER','LOWER','TRIM','LEFT','RIGHT','MID','CONCAT','DATE','YEAR','MONTH','DAY','DAYS','SUMIFS','COUNTIFS','INDEX','MATCH','LET','FILTER','SORT','UNIQUE','SEQUENCE'];
+const formulaFunctions=Object.keys(signatures);
 const suggestions=byId('formula-suggestions');
 let suggested:string[]=[],suggestionIndex=0;
 function hideSuggestions(){suggestions.hidden=true;suggestions.replaceChildren();suggested=[];formula.setAttribute('aria-expanded','false');}
 function updateSuggestions(){
   const caret=formula.selectionStart??formula.value.length;
-  const before=formula.value.slice(0,caret),match=/[=,(+\-*/&<>]\s*([a-z_][a-z0-9_]*)$/i.exec(before);
+  const before=formula.value.slice(0,caret),match=/[=,(+\-*/&<>]\s*([a-z_][a-z0-9_.]*)$/i.exec(before);
   if(!formula.value.startsWith('=')||!match){hideSuggestions();return;}
   const prefix=match[1].toUpperCase(),active=engine.cw_sheet_active();
   const names=decoder.decode(output(engine.cw_names())).split('\n').filter(Boolean).map(v=>v.split('\t')).filter(v=>Number(v[1])===0||Number(v[1])===active).map(v=>v[0]);
@@ -668,7 +675,7 @@ function updateSuggestions(){
   option.addEventListener('pointerdown',e=>e.preventDefault());option.addEventListener('click',()=>acceptSuggestion(i));return option;}));
 }
 function acceptSuggestion(i:number){
-  const caret=formula.selectionStart??formula.value.length,match=/[a-z_][a-z0-9_]*$/i.exec(formula.value.slice(0,caret));if(!match||!suggested[i])return;
+  const caret=formula.selectionStart??formula.value.length,match=/[a-z_][a-z0-9_.]*$/i.exec(formula.value.slice(0,caret));if(!match||!suggested[i])return;
   const insert=suggested[i];formula.setRangeText(insert,caret-match[0].length,caret,'end');hideSuggestions();updateFormulaAudit();formula.focus();
 }
 function updateDataSelection(){
