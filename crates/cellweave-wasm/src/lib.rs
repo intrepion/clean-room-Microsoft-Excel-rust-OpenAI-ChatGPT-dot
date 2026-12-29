@@ -841,3 +841,114 @@ mod condition_abi {
         STATE.with_borrow(|s| assert_eq!(s.output[16..20], [0, 0, 0, 1]));
     }
 }
+
+#[unsafe(no_mangle)]
+pub extern "C" fn cw_merges() -> *const u8 {
+    STATE.with_borrow_mut(|s| {
+        s.output.clear();
+        for range in s
+            .book
+            .sheet(s.active)
+            .expect("active sheet")
+            .merged_ranges()
+        {
+            for n in [
+                range.first().row(),
+                range.first().col(),
+                range.last().row(),
+                range.last().col(),
+            ] {
+                s.output.extend_from_slice(&n.to_le_bytes());
+            }
+        }
+        s.output.as_ptr()
+    })
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn cw_merge(r1: u32, c1: u32, r2: u32, c2: u32, merge: u32) -> u32 {
+    let (Some(first), Some(last)) = (Address::new(r1, c1), Address::new(r2, c2)) else {
+        return 0;
+    };
+    let range = cellweave_core::CellRange::new(first, last);
+    STATE.with_borrow_mut(|s| match merge {
+        0 => u32::from(s.book.unmerge(s.active, range).is_ok()),
+        1 => u32::from(s.book.merge(s.active, range).is_ok()),
+        _ => 0,
+    })
+}
+/// Transfer from an explicitly identified sheet into the active sheet.
+/// 1=success, 2=disjoint reference would be required, 3=merge conflict, 0=other rejection.
+#[unsafe(no_mangle)]
+pub extern "C" fn cw_transfer(
+    from: u32,
+    r1: u32,
+    c1: u32,
+    r2: u32,
+    c2: u32,
+    r: u32,
+    c: u32,
+    cut: u32,
+) -> u32 {
+    let (Some(first), Some(last), Some(target)) = (
+        Address::new(r1, c1),
+        Address::new(r2, c2),
+        Address::new(r, c),
+    ) else {
+        return 0;
+    };
+    STATE.with_borrow_mut(|s| {
+        let result = match cut {
+            0 => s.book.copy_range(from, first, last, s.active, target),
+            1 => s.book.move_range(
+                from,
+                cellweave_core::CellRange::new(first, last),
+                s.active,
+                target,
+            ),
+            _ => return 0,
+        };
+        match result {
+            Ok(()) => 1,
+            Err(cellweave_core::WorkbookEditError::PartialReference) => 2,
+            Err(cellweave_core::WorkbookEditError::MergedCells) => 3,
+            Err(_) => 0,
+        }
+    })
+}
+#[cfg(test)]
+mod merge_transfer_abi {
+    use super::*;
+    #[test]
+    fn merges_and_moves_are_bounded_and_report_conflicts() {
+        cw_clear();
+        cw_input(1);
+        STATE.with_borrow_mut(|s| s.input[0] = b'8');
+        assert_eq!(cw_set(0, 0), 1);
+        assert_eq!(cw_merge(0, 0, 1, 1, 1), 1);
+        assert_eq!(cw_merge(0, 0, 1, 1, 2), 0);
+        assert_eq!(cw_merge(0, 0, u32::MAX, 1, 1), 0);
+        cw_merges();
+        STATE.with_borrow(|s| {
+            assert_eq!(s.output, [0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0])
+        });
+        let id = cw_sheet_active();
+        assert_eq!(cw_transfer(id, 0, 0, 1, 0, 3, 0, 1), 3);
+        assert_eq!(cw_transfer(id, 0, 0, 1, 1, 3, 0, 2), 0);
+        assert_eq!(cw_transfer(id, 0, 0, u32::MAX, 1, 3, 0, 1), 0);
+        assert_eq!(cw_transfer(999, 0, 0, 1, 1, 3, 0, 1), 0);
+        assert_eq!(cw_transfer(id, 0, 0, 1, 1, 3, 0, 0), 1);
+        assert_eq!(cw_transfer(id, 0, 0, 1, 1, 6, 0, 1), 1);
+        cw_get(6, 0, 1);
+        STATE.with_borrow(|s| assert_eq!(s.output, b"8"));
+        assert_eq!(cw_merge(6, 0, 6, 0, 0), 1);
+        cw_clear();
+        cw_input(1);
+        STATE.with_borrow_mut(|s| s.input[0] = b'4');
+        assert_eq!(cw_set(0, 0), 1);
+        let formula = b"=SUM(A1:A2)";
+        cw_input(formula.len());
+        STATE.with_borrow_mut(|s| s.input.copy_from_slice(formula));
+        assert_eq!(cw_set(0, 2), 1);
+        assert_eq!(cw_transfer(cw_sheet_active(), 0, 0, 0, 0, 3, 0, 1), 2);
+    }
+}

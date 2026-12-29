@@ -75,3 +75,15 @@ Core coverage 1749/1785 lines, 476/518 branches; workbook 376/386 lines,
 faults killed. Remaining editing/formatting work: merged cells and reference-
 preserving cut across sheets, plus further desktop presentation parity. Then
 typed formulas, data tools, XLSX/charts and examples. No downloadable release.
+
+## Checkpoint (Dec 28, 6:39 PM PST)
+
+Merged rectangles are sparse, undoable, persisted in v3, and rendered with
+clipped row/column spans. Non-anchor data is never silently discarded; merging
+requires it to be empty. Copy/cut transfers complete merged ranges and their
+formatting. Cross-sheet cut rewrites external dependents and preserves the
+moved formulas' references to the original sheet, including absolute anchors.
+Whole referenced ranges move; a cut that would split a range into a disjoint
+union is explicitly rejected without changing the workbook. Coverage
+2212/2257 lines, 601/640 branches; WASM 849/849 and 78/78. Four targeted real
+browser tests passed; all five mutation faults killed. No PR merge/release yet.

@@ -1,5 +1,5 @@
 //! Bounded, sparse worksheet presentation; calculation does not depend on style.
-use super::{Address, COLS, CellError, Value};
+use super::{Address, COLS, CellError, CellRange, Value};
 use std::collections::BTreeMap;
 pub const DEFAULT_COLUMN_WIDTH: u16 = 128;
 pub const MIN_COLUMN_WIDTH: u16 = 40;
@@ -77,13 +77,17 @@ pub(super) struct Presentation {
     pub styles: BTreeMap<Address, CellStyle>,
     pub widths: BTreeMap<u32, u16>,
     pub conditions: Vec<ConditionalRule>,
+    pub merges: Vec<CellRange>,
 }
 impl Presentation {
     pub fn len(&self) -> usize {
-        self.styles.len() + self.widths.len() + self.conditions.len()
+        self.styles.len() + self.widths.len() + self.conditions.len() + self.merges.len()
     }
     pub fn weight(&self) -> usize {
-        self.styles.len() * 96 + self.widths.len() * 32 + self.conditions.len() * 64
+        self.styles.len() * 96
+            + self.widths.len() * 32
+            + self.conditions.len() * 64
+            + self.merges.len() * 32
     }
     pub fn set_style(&mut self, address: Address, style: CellStyle) -> Result<(), CellError> {
         if style == CellStyle::default() {
@@ -147,7 +151,29 @@ impl Presentation {
                 return Err(CellError::Limit);
             }
         }
+        for &range in &self.merges {
+            if let Some(shifted) = range.shifted(edit) {
+                if shifted.area() > 1 {
+                    next.add_merge(shifted)?;
+                }
+            } else if edit.insert {
+                return Err(CellError::Limit);
+            }
+        }
         Ok(next)
+    }
+    pub fn add_merge(&mut self, range: CellRange) -> Result<(), CellError> {
+        if range.area() < 2
+            || range.area() > MAX_PRESENTATION_ITEMS as u64
+            || self.merges.iter().any(|r| r.intersects(range))
+        {
+            return Err(CellError::Value);
+        }
+        if self.merges.len() >= 256 || self.len() >= MAX_PRESENTATION_ITEMS {
+            return Err(CellError::Limit);
+        }
+        self.merges.push(range);
+        Ok(())
     }
     pub fn add_condition(&mut self, rule: ConditionalRule) -> Result<(), CellError> {
         if self.conditions.len() >= 256 || self.len() >= MAX_PRESENTATION_ITEMS {

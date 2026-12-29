@@ -31,7 +31,7 @@ const base = import.meta.env.BASE_URL;
   <button id="format-border" aria-pressed="false" disabled>Border</button><button id="format-wrap" aria-pressed="false" disabled>Wrap</button>
   <label>Align <select id="format-align" disabled><option value="0">Default</option><option value="1">Left</option><option value="2">Center</option><option value="3">Right</option></select></label>
   <label>Number format <select id="format-number" disabled><option value="0">General</option><option value="1">Number</option><option value="2">Currency ($)</option><option value="3">Percentage</option><option value="4">Date</option></select></label>
-  <button id="format-clear" disabled>Clear formatting</button>
+  <button id="format-clear" disabled>Clear formatting</button><button id="merge-cells" disabled>Merge cells</button><button id="unmerge-cells" disabled>Unmerge</button>
   <label>Conditional fill <select id="condition-op" disabled><option value="0">&gt;</option><option value="1">&lt;</option><option value="2">=</option><option value="3">≠</option><option value="4">≥</option><option value="5">≤</option></select></label>
   <label>Threshold <input id="condition-threshold" type="number" value="0" step="any" disabled></label><label>Highlight <input id="condition-color" type="color" value="#ffdf80" disabled></label>
   <button id="condition-add" disabled>Add rule</button><button id="condition-clear" title="Remove every rule intersecting the selection" disabled>Clear rules</button>
@@ -55,7 +55,7 @@ type Engine={
   memory:WebAssembly.Memory;cw_input:(n:number)=>number;cw_set:(r:number,c:number)=>number;cw_get:(r:number,c:number,raw:number)=>number;cw_output_len:()=>number;cw_clear:()=>void;cw_csv_import:()=>number;cw_csv_export:()=>number;cw_snapshot:()=>number;
   cw_sheet_count:()=>number;cw_sheet_id:(i:number)=>number;cw_sheet_active:()=>number;cw_sheet_name:(id:number)=>number;cw_sheet_select:(id:number)=>number;cw_sheet_add:()=>number;cw_sheet_rename:()=>number;cw_sheet_delete:()=>number;cw_sheet_move:(i:number)=>number;
   cw_set_many:()=>number;cw_set_many_styled:()=>number;cw_translate:(rows:number,cols:number)=>number;cw_copy_range:(r1:number,c1:number,r2:number,c2:number,r:number,c:number)=>number;
-  cw_edit_axis:(axis:number,index:number,insert:number)=>number;
+  cw_edit_axis:(axis:number,index:number,insert:number)=>number;cw_merges:()=>number;cw_merge:(r1:number,c1:number,r2:number,c2:number,merge:number)=>number;cw_transfer:(from:number,r1:number,c1:number,r2:number,c2:number,r:number,c:number,cut:number)=>number;
   cw_style:(r:number,c:number)=>number;cw_display_style:(r:number,c:number)=>number;cw_condition:(r1:number,c1:number,r2:number,c2:number,op:number,threshold:number,bg:number)=>number;cw_conditions_clear:(r1:number,c1:number,r2:number,c2:number)=>number;cw_format_range:(r1:number,c1:number,r2:number,c2:number,field:number,value:number)=>number;cw_column_widths:()=>number;cw_row_heights:()=>number;cw_resize_column:(c:number,width:number)=>number;
   cw_undo:()=>number;cw_redo:()=>number;cw_can_undo:()=>number;cw_can_redo:()=>number;cw_book_import:()=>number;cw_book_export:()=>number;
 };
@@ -76,9 +76,22 @@ let engine:Engine, row=0,col=0,top=0,left=0,dirty=false,anchorRow=0,anchorCol=0;
 const RANGE_MAX=100000;
 type Edit=[number,number,string,number[]?];
 type Range={top:number,left:number,bottom:number,right:number};
-type Copied={sheet:number,range:Range,values:string[][],styles:number[][][],text:string,token:string,cut:boolean};
-let copied:Copied|null=null;
-function selectedRange():Range{return {top:Math.min(row,anchorRow),left:Math.min(col,anchorCol),bottom:Math.max(row,anchorRow),right:Math.max(col,anchorCol)};}
+type Copied={sheet:number,range:Range,values:string[][],styles:number[][][],merges:Range[],text:string,token:string,cut:boolean};
+let copied:Copied|null=null,merges:Range[]=[];
+function intersects(a:Range,b:Range){return a.top<=b.bottom&&a.bottom>=b.top&&a.left<=b.right&&a.right>=b.left;}
+function union(a:Range,b:Range):Range{return {top:Math.min(a.top,b.top),left:Math.min(a.left,b.left),bottom:Math.max(a.bottom,b.bottom),right:Math.max(a.right,b.right)};}
+function sameRange(a:Range,b:Range){return a.top===b.top&&a.left===b.left&&a.bottom===b.bottom&&a.right===b.right;}
+function mergedAt(r:number,c:number){return merges.find(m=>r>=m.top&&r<=m.bottom&&c>=m.left&&c<=m.right);}
+function selectedRange():Range{
+  let range={top:Math.min(row,anchorRow),left:Math.min(col,anchorCol),bottom:Math.max(row,anchorRow),right:Math.max(col,anchorCol)};
+  // A selection that crosses merged cells includes each entire merged region.
+  for(let changed=true;changed;){changed=false;for(const merge of merges)if(intersects(merge,range)){const next=union(range,merge);if(!sameRange(next,range)){range=next;changed=true;}}}
+  return range;
+}
+function readMerges(){const bytes=output(engine.cw_merges()),view=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength),ranges:Range[]=[];
+  for(let i=0;i+16<=bytes.length;i+=16)ranges.push({top:view.getUint32(i,true),left:view.getUint32(i+4,true),bottom:view.getUint32(i+8,true),right:view.getUint32(i+12,true)});return ranges;
+}
+
 function checkRange(range:Range){if(range.top<0||range.left<0||range.bottom>=MAX_ROWS||range.right>=MAX_COLS||(range.bottom-range.top+1)*(range.right-range.left+1)>RANGE_MAX)throw Error('Range exceeds worksheet or edit limits.');}
 function everyCell(range:Range,fn:(r:number,c:number)=>void){checkRange(range);for(let r=range.top;r<=range.bottom;r++)for(let c=range.left;c<=range.right;c++)fn(r,c);}
 function batch(edits:Edit[]){
@@ -113,23 +126,44 @@ function capture(cut=false){
   const range=selectedRange();checkRange(range);const values:string[][]=[],styles:number[][][]=[];
   for(let r=range.top;r<=range.bottom;r++){const line:string[]=[],formats:number[][]=[];for(let c=range.left;c<=range.right;c++){line.push(cell(r,c,true));formats.push(styleWords(r,c));}values.push(line);styles.push(formats);}
   const text=tsv(values);if(encoder.encode(text).length>FILE_MAX)throw Error('Clipboard exceeds edit limit.');
-  copied={sheet:engine.cw_sheet_active(),range,values,styles,text,token:crypto.randomUUID(),cut};return copied;
+  copied={sheet:engine.cw_sheet_active(),range,values,styles,merges:merges.filter(m=>intersects(m,range)),text,token:crypto.randomUUID(),cut};return copied;
+}
+function copiedStillValid(source:Copied){
+  const active=engine.cw_sheet_active();
+  if(!engine.cw_sheet_select(source.sheet))return false;
+  try{
+    const current=readMerges().filter(m=>intersects(m,source.range));
+    if(JSON.stringify(current)!==JSON.stringify(source.merges))return false;
+    for(let r=source.range.top;r<=source.range.bottom;r++)for(let c=source.range.left;c<=source.range.right;c++){
+      const rr=r-source.range.top,cc=c-source.range.left;
+      if(cell(r,c,true)!==source.values[rr][cc]||styleWords(r,c).some((v,i)=>v!==source.styles[rr][cc][i]))return false;
+    }
+    return true;
+  }finally{engine.cw_sheet_select(active);}
 }
 function paste(text:string,token:string){
-  // Only use the internal transfer metadata if it refers to this exact copy.
   const source=copied&&token===copied.token&&text===copied.text?copied:null;
   const values=source?.values??readTsv(text);const target=selectedRange();const r0=target.top,c0=target.left;
   const width=values.reduce((max,v)=>Math.max(max,v.length),0);const dest={top:r0,left:c0,bottom:r0+values.length-1,right:c0+width-1};checkRange(dest);
-  const edits:Edit[]=[];
-  if(source?.cut){if(source.sheet!==engine.cw_sheet_active())throw Error('Cut and paste currently requires the same worksheet. Copy instead to transfer between worksheets.');everyCell(source.range,(r,c)=>{if(cell(r,c,true)!==source.values[r-source.range.top][c-source.range.left])throw Error('Cut source changed; select and cut again.');edits.push([r,c,'',[0,0,14,0x26352e,0x1000000,0,0]]);});}
-  for(let r=0;r<values.length;r++)for(let c=0;c<width;c++){
-    const value=values[r][c]??'';edits.push([r+r0,c+c0,source&&!source.cut?translate(value,r0-source.range.top,c0-source.range.left):value,source?.styles[r]?.[c]]);
+  if(source&&copiedStillValid(source)){
+    const range=source.range,code=engine.cw_transfer(source.sheet,range.top,range.left,range.bottom,range.right,r0,c0,source.cut?1:0);
+    if(code!==1)throw Error(code===2?'Cut would split a referenced range. Copy instead or move the entire referenced range.':code===3?'Transfer overlaps part of a merged cell. Select the complete merge.':'Transfer exceeds worksheet or edit limits.');
+    dirty=true;if(source.cut)copied=null;updateHistory();
+  }else{
+    if(source?.cut)throw Error('Cut source changed; select and cut again.');
+    if(source?.merges.length)throw Error('Copied merged range changed; copy it again to preserve its layout.');
+    const edits:Edit[]=[];
+    for(let r=0;r<values.length;r++)for(let c=0;c<width;c++){
+      const value=values[r][c]??'';edits.push([r+r0,c+c0,source?translate(value,r0-source.range.top,c0-source.range.left):value,source?.styles[r]?.[c]]);
+    }
+    batch(edits);
   }
-  batch(edits);if(source?.cut)copied=null;render();select(r0,c0,true);select(dest.bottom,dest.right,true,true);report('Pasted '+label(r0,c0)+':'+label(dest.bottom,dest.right));
+  render();select(r0,c0,true);select(dest.bottom,dest.right,true,true);report('Pasted '+label(r0,c0)+':'+label(dest.bottom,dest.right));
 }
 function clearRange(){const edits:Edit[]=[];everyCell(selectedRange(),(r,c)=>edits.push([r,c,'']));batch(edits);renderValues();select(row,col,true,true);}
 function fill(source:Range,dest:Range){
   checkRange(source);checkRange(dest);
+  if(merges.some(m=>intersects(m,dest)))throw Error("Unmerge the fill range first.");
   const edits:Edit[]=[];
   const rows=source.bottom-source.top+1,cols=source.right-source.left+1;
   everyCell(dest,(r,c)=>{
@@ -179,7 +213,7 @@ function cellContents(td:HTMLTableCellElement,r:number,c:number){
   const [flags,font,size,foreground,background,align]=styleWords(r,c,true);
   const text=decoder.decode(output(engine.cw_get(r,c,2)));
   const content=document.createElement('div');content.className='cell-value';content.textContent=text;
-  const height=tallRows.get(r)??ROW_HEIGHT;td.style.height=height+'px';content.style.maxHeight=(height-7)+'px';content.style.lineHeight=(size+4)+'px';td.replaceChildren(content);
+  const height=Number(td.dataset.height)||(tallRows.get(r)??ROW_HEIGHT);td.style.height=height+'px';content.style.maxHeight=(height-7)+'px';content.style.lineHeight=(size+4)+'px';td.replaceChildren(content);
   td.style.color=colorHex(foreground);td.style.backgroundColor=background===0x1000000?'':colorHex(background);
   td.style.fontFamily=['system-ui,sans-serif','Georgia,serif','ui-monospace,monospace'][font];
   td.style.fontSize=size+'px';td.style.fontWeight=flags&1?'700':'400';td.style.fontStyle=flags&2?'italic':'normal';
@@ -242,14 +276,16 @@ function geometry(){
 }
 function paintSelection(focus=false){
   let target:HTMLTableCellElement|undefined;
+  const range=selectedRange(),hasMerge=merges.some(m=>intersects(m,range));
   for(const td of grid.querySelectorAll<HTMLTableCellElement>('td[data-r]')){
-    const r=Number(td.dataset.r),c=Number(td.dataset.c),active=r===row&&c===col,range=selectedRange();
-    td.tabIndex=active?0:-1;td.setAttribute('aria-selected',String(r>=range.top&&r<=range.bottom&&c>=range.left&&c<=range.right));td.toggleAttribute('data-active',active);td.toggleAttribute('data-fill-handle',r===range.bottom&&c===range.right);if(active)target=td;
+    const r=Number(td.dataset.r),c=Number(td.dataset.c),active=r===row&&c===col;
+    td.tabIndex=active?0:-1;td.setAttribute('aria-selected',String(r>=range.top&&r<=range.bottom&&c>=range.left&&c<=range.right));td.toggleAttribute('data-active',active);td.toggleAttribute('data-fill-handle',!hasMerge&&r===range.bottom&&c===range.right);if(active)target=td;
   }
   if(focus)(target??viewport).focus({preventScroll:true});
 }
 function select(r:number,c:number,focus=false,extend=false){
   row=Math.max(0,Math.min(MAX_ROWS-1,r));col=Math.max(0,Math.min(MAX_COLS-1,c));
+  const merged=mergedAt(row,col);if(merged){row=merged.top;col=merged.left;}
   if(!extend){anchorRow=row;anchorCol=col;}
   const g=geometry();
   if(row<g.top||row>=g.top+g.rows)viewport.scrollTop=rowScroll(row);
@@ -258,7 +294,7 @@ function select(r:number,c:number,focus=false,extend=false){
   address.value=label(row,col);const range=selectedRange();selection.textContent=range.top===range.bottom&&range.left===range.right?address.value:label(range.top,range.left)+':'+label(range.bottom,range.right);formula.value=cell(row,col,true);updateFormatting();
 }
 function render(force=true){
-  if(force)loadWidths();
+  if(force){loadWidths();merges=readMerges();}
   const g=geometry();
   // Pin headers and the bounded table to the scroll viewport. Values and
   // headings change only when a logical row/column boundary is crossed.
@@ -276,7 +312,16 @@ function render(force=true){
   for(let r=top;r<endRow;r++){
     const tr=document.createElement('tr');tr.setAttribute('aria-rowindex',String(r+1));const th=document.createElement('th');th.scope='row';th.textContent=String(r+1);th.style.height=(tallRows.get(r)??ROW_HEIGHT)+'px';tr.append(th);
     for(let c=left;c<endCol;c++){
-      const td=document.createElement('td');td.dataset.r=String(r);td.dataset.c=String(c);td.tabIndex=-1;td.setAttribute('role','gridcell');td.setAttribute('aria-colindex',String(c+1));setWidth(td,c);cellContents(td,r,c);tr.append(td);
+      const merged=mergedAt(r,c);
+      if(merged&&(r!==Math.max(top,merged.top)||c!==Math.max(left,merged.left)))continue;
+      const actualR=merged?.top??r,actualC=merged?.left??c;
+      const td=document.createElement('td');td.dataset.r=String(actualR);td.dataset.c=String(actualC);td.tabIndex=-1;td.setAttribute('role','gridcell');td.setAttribute('aria-colindex',String(c+1));
+      if(merged){
+        const bottom=Math.min(endRow-1,merged.bottom),right=Math.min(endCol-1,merged.right);
+        td.rowSpan=bottom-r+1;td.colSpan=right-c+1;td.dataset.merged='true';
+        const width=colOffsets[right+1]-colOffsets[c];td.style.width=td.style.minWidth=td.style.maxWidth=width+'px';td.dataset.height=String(rowOffset(bottom+1)-rowOffset(r));
+      }else setWidth(td,c);
+      cellContents(td,actualR,actualC);tr.append(td);
     }
     rows.append(tr);
   }
@@ -311,6 +356,11 @@ function wire(){
   for(const [id,flag] of [['bold',1],['italic',2],['underline',4],['wrap',8],['border',16]] as const)byId('format-'+id).addEventListener('click',()=>formatting(styleWords(row,col)[0]&flag?9:8,flag));
   for(const [id,field] of [['font',1],['size',2],['align',5],['number',6]] as const)byId('format-'+id).addEventListener('change',()=>formatting(field,Number(byId<HTMLInputElement>('format-'+id).value)));
   for(const [id,field] of [['text',3],['bg',4]] as const)byId('format-'+id).addEventListener('change',()=>formatting(field,parseInt(byId<HTMLInputElement>('format-'+id).value.slice(1),16)));
+  for(const merge of [true,false])byId(merge?'merge-cells':'unmerge-cells').addEventListener('click',()=>{
+    try{const range=selectedRange();if(!engine.cw_merge(range.top,range.left,range.bottom,range.right,merge?1:0))throw Error('Cannot merge: select multiple cells with no existing overlap or data outside the top-left cell.');
+      dirty=true;render();select(row,col,true);updateHistory();report(merge?'Cells merged.':'Cells unmerged.');
+    }catch(err){report(String(err));}
+  });
   byId('format-clear').addEventListener('click',()=>formatting(7,0));byId('format-no-fill').addEventListener('click',()=>formatting(4,0x1000000));
   for(const add of [true,false])byId(add?'condition-add':'condition-clear').addEventListener('click',()=>{
     try{const r=selectedRange(),op=Number(byId<HTMLSelectElement>('condition-op').value),threshold=byId<HTMLInputElement>('condition-threshold').valueAsNumber,bg=parseInt(byId<HTMLInputElement>('condition-color').value.slice(1),16);
@@ -333,7 +383,7 @@ function wire(){
   viewport.addEventListener('keydown',e=>{
     if(e.target!==viewport&&!(e.target instanceof HTMLTableCellElement))return;
     const moves:Record<string,[number,number]>={ArrowUp:[-1,0],ArrowDown:[1,0],ArrowLeft:[0,-1],ArrowRight:[0,1],Tab:[0,e.shiftKey?-1:1]};
-    if(moves[e.key]){if(e.key==='Tab')return;e.preventDefault();const [dr,dc]=moves[e.key];select(row+dr,col+dc,true,e.shiftKey);}
+    if(moves[e.key]){if(e.key==='Tab')return;e.preventDefault();const [dr,dc]=moves[e.key],m=mergedAt(row,col);select(dr>0&&m?m.bottom+1:row+dr,dc>0&&m?m.right+1:col+dc,true,e.shiftKey);}
     else if(e.key==='Enter'||e.key==='F2'){e.preventDefault();formula.focus();formula.select();}
     else if(e.key==='Delete'||e.key==='Backspace'){e.preventDefault();try{clearRange();}catch(err){report(String(err));}}
     else if(e.key.length===1&&!e.metaKey&&!e.ctrlKey&&!e.altKey){e.preventDefault();formula.value=e.key;formula.focus();formula.setSelectionRange(1,1);}

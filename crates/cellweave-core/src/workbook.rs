@@ -20,6 +20,8 @@ pub enum WorkbookEditError {
     Limit,
     LastSheet,
     NoHistory,
+    PartialReference,
+    MergedCells,
 }
 #[derive(Clone)]
 struct NamedSheet {
@@ -443,7 +445,235 @@ impl Workbook {
                 ));
             }
         }
-        self.set_many_styled(to, &edits, &formats)
+        let source = super::CellRange::new(first, last);
+        let dest = source.at(target).ok_or(WorkbookEditError::Limit)?;
+        let target_sheet = self.sheet(to).ok_or(WorkbookEditError::MissingSheet)?;
+        if sheet
+            .merged_ranges()
+            .any(|r| r.intersects(source) && !source.contains_range(r))
+            || target_sheet
+                .merged_ranges()
+                .any(|r| r.intersects(dest) && !dest.contains_range(r))
+        {
+            return Err(WorkbookEditError::MergedCells);
+        }
+        let merges: Vec<_> = sheet
+            .merged_ranges()
+            .filter(|r| source.contains_range(*r))
+            .collect();
+        let rules: Vec<_> = sheet
+            .conditional_rules()
+            .filter(|rule| {
+                let (a, b, _, _, _) = rule.parts();
+                source.contains_range(super::CellRange::new(a, b))
+            })
+            .collect();
+        if merges.is_empty()
+            && rules.is_empty()
+            && !target_sheet.merged_ranges().any(|r| r.intersects(dest))
+        {
+            return self.set_many_styled(to, &edits, &formats);
+        }
+        let mut after = self.data.clone();
+        let staged = after.sheet_mut(to).expect("target sheet");
+        staged.presentation.merges.retain(|r| !r.intersects(dest));
+        for (address, _) in &edits {
+            staged
+                .set(*address, "")
+                .map_err(|_| WorkbookEditError::Limit)?;
+        }
+        for (address, _) in &formats {
+            staged
+                .set_style(*address, super::CellStyle::default())
+                .map_err(|_| WorkbookEditError::Limit)?;
+        }
+        for (address, input) in &edits {
+            staged
+                .set(*address, input)
+                .map_err(|_| WorkbookEditError::Limit)?;
+        }
+        for (address, style) in formats {
+            staged
+                .set_style(address, style)
+                .map_err(|_| WorkbookEditError::Limit)?;
+        }
+        for range in merges {
+            staged
+                .add_merged_range(super::CellRange::new(
+                    source.translate(range.first(), target),
+                    source.translate(range.last(), target),
+                ))
+                .map_err(|_| WorkbookEditError::MergedCells)?;
+        }
+        for rule in rules {
+            let (a, b, op, t, bg) = rule.parts();
+            staged
+                .add_conditional_rule(
+                    super::ConditionalRule::new(
+                        source.translate(a, target),
+                        source.translate(b, target),
+                        op,
+                        t,
+                        bg,
+                    )
+                    .expect("translated rule"),
+                )
+                .map_err(|_| WorkbookEditError::Limit)?;
+        }
+        self.structure(after)
+    }
+
+    /// Cut a rectangle as one transaction, moving inputs, styles and references.
+    /// Reject a range formula that would become a disjoint union rather than
+    /// silently changing its meaning.
+    pub fn move_range(
+        &mut self,
+        from: SheetId,
+        source: super::CellRange,
+        to: SheetId,
+        target: Address,
+    ) -> Result<(), WorkbookEditError> {
+        let source_name = self
+            .data
+            .sheets
+            .iter()
+            .find(|s| s.id == from)
+            .ok_or(WorkbookEditError::MissingSheet)?
+            .name
+            .clone();
+        let target_name = self
+            .data
+            .sheets
+            .iter()
+            .find(|s| s.id == to)
+            .ok_or(WorkbookEditError::MissingSheet)?
+            .name
+            .clone();
+        if source.area() > MAX_BOOK_CELLS as u64 {
+            return Err(WorkbookEditError::Limit);
+        }
+        let dest = source.at(target).ok_or(WorkbookEditError::Limit)?;
+        if from == to && source.first() == target {
+            return Ok(());
+        }
+        let edit = super::references::MoveEdit {
+            source,
+            source_name: &source_name,
+            target,
+            target_name: &target_name,
+        };
+        let mut after = self.data.clone();
+        let source_sheet = self.sheet(from).expect("source sheet");
+        let target_sheet = self.sheet(to).expect("target sheet");
+        if source_sheet
+            .merged_ranges()
+            .any(|r| r.intersects(source) && !source.contains_range(r))
+            || target_sheet.merged_ranges().any(|r| {
+                r.intersects(dest)
+                    && !(from == to && source.contains_range(r))
+                    && !dest.contains_range(r)
+            })
+        {
+            return Err(WorkbookEditError::MergedCells);
+        }
+        let moved_merges: Vec<_> = source_sheet
+            .merged_ranges()
+            .filter(|r| source.contains_range(*r))
+            .collect();
+        let moved_rules: Vec<_> = source_sheet
+            .conditional_rules()
+            .filter(|rule| {
+                let (a, b, _, _, _) = rule.parts();
+                source.contains_range(super::CellRange::new(a, b))
+            })
+            .collect();
+        for named in &mut after.sheets {
+            named.sheet.cells.clear();
+            named.sheet.bytes = 0;
+            if named.id == from {
+                named
+                    .sheet
+                    .presentation
+                    .styles
+                    .retain(|a, _| !source.contains(*a));
+                named
+                    .sheet
+                    .presentation
+                    .merges
+                    .retain(|r| !source.contains_range(*r));
+                named
+                    .sheet
+                    .presentation
+                    .conditions
+                    .retain(|rule| !moved_rules.contains(rule));
+            }
+            if named.id == to {
+                named
+                    .sheet
+                    .presentation
+                    .styles
+                    .retain(|a, _| !dest.contains(*a));
+                named
+                    .sheet
+                    .presentation
+                    .merges
+                    .retain(|r| !r.intersects(dest));
+            }
+        }
+        for named in &self.data.sheets {
+            for (address, input) in named.sheet.cells() {
+                let moved = named.id == from && source.contains(address);
+                if !moved && named.id == to && dest.contains(address) {
+                    continue;
+                }
+                let (id, address, local) = if moved {
+                    (to, source.translate(address, target), target_name.as_str())
+                } else {
+                    (named.id, address, named.name.as_str())
+                };
+                let rewritten = super::references::rewrite_move(input, &named.name, local, &edit)?;
+                after
+                    .sheet_mut(id)
+                    .expect("existing sheet")
+                    .set(address, &rewritten)
+                    .map_err(|_| WorkbookEditError::Limit)?;
+            }
+        }
+        for (address, style) in self.sheet(from).expect("source sheet").styles() {
+            if source.contains(address) {
+                after
+                    .sheet_mut(to)
+                    .expect("target sheet")
+                    .set_style(source.translate(address, target), style)
+                    .map_err(|_| WorkbookEditError::Limit)?;
+            }
+        }
+        let target_sheet = after.sheet_mut(to).expect("target sheet");
+        for range in moved_merges {
+            let moved = super::CellRange::new(
+                source.translate(range.first(), target),
+                source.translate(range.last(), target),
+            );
+            target_sheet
+                .add_merged_range(moved)
+                .map_err(|_| WorkbookEditError::MergedCells)?;
+        }
+        for rule in moved_rules {
+            let (a, b, op, t, bg) = rule.parts();
+            target_sheet
+                .add_conditional_rule(
+                    super::ConditionalRule::new(
+                        source.translate(a, target),
+                        source.translate(b, target),
+                        op,
+                        t,
+                        bg,
+                    )
+                    .expect("translated rule"),
+                )
+                .map_err(|_| WorkbookEditError::Limit)?;
+        }
+        self.structure(after)
     }
 
     /// Insert or delete a row or column, shifting occupied cells and rewriting
@@ -580,6 +810,30 @@ impl Workbook {
                     .map_err(|_| WorkbookEditError::Limit)?;
             }
         }
+        self.presentation_edit(id, after)
+    }
+    /// Merge only if all covered cells except the top-left are empty.
+    /// No hidden data loss; callers may clear cells explicitly first.
+    pub fn merge(&mut self, id: SheetId, range: super::CellRange) -> Result<(), WorkbookEditError> {
+        let sheet = self.sheet(id).ok_or(WorkbookEditError::MissingSheet)?;
+        let mut staged = sheet.clone();
+        staged.add_merged_range(range).map_err(|e| match e {
+            CellError::Limit => WorkbookEditError::Limit,
+            _ => WorkbookEditError::MergedCells,
+        })?;
+        self.presentation_edit(id, staged.presentation)
+    }
+    pub fn unmerge(
+        &mut self,
+        id: SheetId,
+        range: super::CellRange,
+    ) -> Result<(), WorkbookEditError> {
+        let mut after = self
+            .sheet(id)
+            .ok_or(WorkbookEditError::MissingSheet)?
+            .presentation
+            .clone();
+        after.merges.retain(|r| !r.intersects(range));
         self.presentation_edit(id, after)
     }
     pub fn display_style(&self, id: SheetId, address: Address) -> super::CellStyle {
@@ -950,6 +1204,10 @@ impl std::fmt::Display for WorkbookEditError {
             Self::DuplicateName => "Worksheet name already exists",
             Self::Limit => "Workbook limit exceeded",
             Self::LastSheet => "Cannot delete the last worksheet",
+            Self::MergedCells => {
+                "A merged range overlaps other merged cells or contains non-anchor data"
+            }
+            Self::PartialReference => "Move would split a referenced rectangle",
             Self::NoHistory => "No history for that action",
         })
     }

@@ -8,7 +8,7 @@ pub use presentation::{
     CellStyle, ConditionalRule, DEFAULT_BACKGROUND, DEFAULT_COLUMN_WIDTH, MAX_COLUMN_WIDTH,
     MAX_PRESENTATION_ITEMS, MIN_COLUMN_WIDTH,
 };
-pub use references::{Axis, translate_formula};
+pub use references::{Axis, CellRange, translate_formula};
 use workbook::BookData;
 pub use workbook::{
     MAX_BOOK_CELLS, MAX_BOOK_INPUT, MAX_SHEETS, SheetId, Workbook, WorkbookEditError,
@@ -30,6 +30,12 @@ pub struct Address {
 impl Address {
     pub fn new(row: u32, col: u32) -> Option<Self> {
         (row < ROWS && col < COLS).then_some(Self { row, col })
+    }
+    pub fn row(self) -> u32 {
+        self.row
+    }
+    pub fn col(self) -> u32 {
+        self.col
     }
     pub fn parse(s: &str) -> Option<Self> {
         let mut col = 0_u32;
@@ -162,6 +168,22 @@ impl Sheet {
     pub fn set_column_width(&mut self, column: u32, width: u16) -> Result<(), CellError> {
         self.presentation.set_width(column, width)
     }
+    pub fn merged_ranges(&self) -> impl Iterator<Item = CellRange> + '_ {
+        self.presentation.merges.iter().copied()
+    }
+    pub fn merged_range(&self, address: Address) -> Option<CellRange> {
+        self.merged_ranges().find(|r| r.contains(address))
+    }
+    pub fn add_merged_range(&mut self, range: CellRange) -> Result<(), CellError> {
+        if self
+            .cells
+            .keys()
+            .any(|&a| a != range.first() && range.contains(a))
+        {
+            return Err(CellError::Value);
+        }
+        self.presentation.add_merge(range)
+    }
     pub fn conditional_rules(&self) -> impl Iterator<Item = ConditionalRule> + '_ {
         self.presentation.conditions.iter().copied()
     }
@@ -184,6 +206,13 @@ impl Sheet {
         self.cells.get(&address).map_or("", String::as_str)
     }
     pub fn set(&mut self, address: Address, input: &str) -> Result<(), CellError> {
+        if !input.is_empty()
+            && self
+                .merged_range(address)
+                .is_some_and(|r| address != r.first())
+        {
+            return Err(CellError::Value);
+        }
         let old = self.input(address).len();
         let bytes = self.bytes - old + input.len();
         if input.len() > MAX_INPUT
