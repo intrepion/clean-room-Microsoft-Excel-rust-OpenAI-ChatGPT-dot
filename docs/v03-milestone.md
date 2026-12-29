@@ -57,3 +57,21 @@ locally. Core coverage 1328/1355 lines, 373/394 branches; WASM 499/499 lines,
 44/44 branches. All five existing mutation faults killed. No CI/merge claim
 until the rest of the milestone is ready. Next: complete range semantics and
 persistent worksheet styles/geometry; then formula/data tools, XLSX/charts, demos.
+
+## Checkpoint (Dec 28, 6:33 PM PST)
+
+Sparse shared cell styles (bold/italic/underline, font/size, foreground/fill,
+borders, alignment, wrap, number/currency/percent/Excel-serial dates) and
+column geometry now participate in undo/redo and row/column edits. Styles
+and values copy/fill atomically; clearing contents keeps formatting. Browser
+column resize supports the header drag handle or numerical width field; sparse
+variable row geometry fits large fonts and wrapped rows without allocating
+a million rows. Conditional numeric fill rules use actual calculated values
+and persist, move with structural axis edits, and support undo/clear.
+V3 workbook codec validates these fields, and plain workbooks remain v2. Browser
+saves use a separate v3 key while retaining legacy v1/v2 read paths.
+Core coverage 1749/1785 lines, 476/518 branches; workbook 376/386 lines,
+34/36 branches; WASM 748/748 lines and 74/74 branches. Existing five mutation
+faults killed. Remaining editing/formatting work: merged cells and reference-
+preserving cut across sheets, plus further desktop presentation parity. Then
+typed formulas, data tools, XLSX/charts and examples. No downloadable release.

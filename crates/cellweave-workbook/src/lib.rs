@@ -132,6 +132,8 @@ struct V3SheetInput {
     cells: Vec<(String, String)>,
     styles: Vec<(String, [u32; 7])>,
     widths: Vec<(u32, u16)>,
+    #[serde(default)]
+    conditions: Vec<(String, String, u8, f64, u32)>,
 }
 #[derive(Serialize)]
 struct V3Output<'a> {
@@ -146,9 +148,11 @@ struct V3SheetOutput<'a> {
     cells: Vec<(String, &'a str)>,
     styles: Vec<(String, [u32; 7])>,
     widths: Vec<(u32, u16)>,
+    conditions: Vec<(String, String, u8, f64, u32)>,
 }
 fn decode_presentation(source: V3SheetInput) -> Result<(SheetId, String, Sheet), WorkbookError> {
-    if source.styles.len() + source.widths.len() > MAX_PRESENTATION_ITEMS {
+    if source.styles.len() + source.widths.len() + source.conditions.len() > MAX_PRESENTATION_ITEMS
+    {
         return Err(WorkbookError::Limit);
     }
     let mut sheet = decode_cells(source.cells)?;
@@ -171,6 +175,15 @@ fn decode_presentation(source: V3SheetInput) -> Result<(SheetId, String, Sheet),
         sheet
             .set_column_width(column, width)
             .map_err(|_| WorkbookError::Format)?;
+    }
+    for (first, last, comparison, threshold, color) in source.conditions {
+        let first = Address::parse(&first).ok_or(WorkbookError::Address)?;
+        let last = Address::parse(&last).ok_or(WorkbookError::Address)?;
+        let rule = cellweave_core::ConditionalRule::new(first, last, comparison, threshold, color)
+            .ok_or(WorkbookError::Format)?;
+        sheet
+            .add_conditional_rule(rule)
+            .map_err(|_| WorkbookError::Limit)?;
     }
     Ok((source.id, source.name, sheet))
 }
@@ -206,6 +219,13 @@ fn encode_v3(book: &Workbook) -> Result<String, WorkbookError> {
                     .map(|(a, s)| (a.to_string(), s.words()))
                     .collect(),
                 widths: sheet.column_widths().collect(),
+                conditions: sheet
+                    .conditional_rules()
+                    .map(|r| {
+                        let (a, b, c, t, bg) = r.parts();
+                        (a.to_string(), b.to_string(), c, t, bg)
+                    })
+                    .collect(),
             })
             .collect(),
     })
@@ -489,5 +509,50 @@ mod v3_tests {
             decode_workbook(&oversized).err(),
             Some(WorkbookError::Limit)
         );
+    }
+}
+
+#[cfg(test)]
+mod conditional_codec {
+    use super::*;
+    #[test]
+    fn conditional_rules_roundtrip_and_reject_bad_fields() {
+        let a = Address::parse("A1").unwrap();
+        let b = Address::parse("B2").unwrap();
+        let mut book = Workbook::default();
+        let id = book.first_sheet();
+        book.conditional_rule(
+            id,
+            cellweave_core::ConditionalRule::new(a, b, 0, 4., 0xffff00).unwrap(),
+        )
+        .unwrap();
+        let data = encode_workbook(&book).unwrap();
+        let loaded = decode_workbook(&data).unwrap();
+        assert_eq!(
+            loaded
+                .sheet(id)
+                .unwrap()
+                .conditional_rules()
+                .next()
+                .unwrap()
+                .parts(),
+            (a, b, 0, 4., 0xffff00)
+        );
+        for (bad, error) in [
+            ("[\"Z0\",\"B2\",0,4.0,16776960]", WorkbookError::Address),
+            ("[\"A1\",\"Z0\",0,4.0,16776960]", WorkbookError::Address),
+            ("[\"A1\",\"B2\",8,4.0,16776960]", WorkbookError::Format),
+        ] {
+            let invalid = data.replace("[\"A1\",\"B2\",0,4.0,16776960]", bad);
+            assert_eq!(decode_workbook(&invalid).err(), Some(error), "{invalid}");
+        }
+        let too_many = data.replace(
+            "[[\"A1\",\"B2\",0,4.0,16776960]]",
+            &format!(
+                "[{}]",
+                vec!["[\"A1\",\"B2\",0,4.0,16776960]"; 257].join(",")
+            ),
+        );
+        assert_eq!(decode_workbook(&too_many).err(), Some(WorkbookError::Limit));
     }
 }

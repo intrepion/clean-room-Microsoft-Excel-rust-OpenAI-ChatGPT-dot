@@ -5,8 +5,8 @@ mod presentation;
 mod references;
 mod workbook;
 pub use presentation::{
-    CellStyle, DEFAULT_BACKGROUND, DEFAULT_COLUMN_WIDTH, MAX_COLUMN_WIDTH, MAX_PRESENTATION_ITEMS,
-    MIN_COLUMN_WIDTH,
+    CellStyle, ConditionalRule, DEFAULT_BACKGROUND, DEFAULT_COLUMN_WIDTH, MAX_COLUMN_WIDTH,
+    MAX_PRESENTATION_ITEMS, MIN_COLUMN_WIDTH,
 };
 pub use references::{Axis, translate_formula};
 use workbook::BookData;
@@ -161,6 +161,12 @@ impl Sheet {
     }
     pub fn set_column_width(&mut self, column: u32, width: u16) -> Result<(), CellError> {
         self.presentation.set_width(column, width)
+    }
+    pub fn conditional_rules(&self) -> impl Iterator<Item = ConditionalRule> + '_ {
+        self.presentation.conditions.iter().copied()
+    }
+    pub fn add_conditional_rule(&mut self, rule: ConditionalRule) -> Result<(), CellError> {
+        self.presentation.add_condition(rule)
     }
     pub fn row_heights(&self) -> BTreeMap<u32, u16> {
         self.presentation.row_heights()

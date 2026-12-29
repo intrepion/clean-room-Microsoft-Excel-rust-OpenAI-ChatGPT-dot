@@ -582,6 +582,59 @@ impl Workbook {
         }
         self.presentation_edit(id, after)
     }
+    pub fn display_style(&self, id: SheetId, address: Address) -> super::CellStyle {
+        let Some(sheet) = self.sheet(id) else {
+            return super::CellStyle::default();
+        };
+        let base = sheet.style(address);
+        let mut applicable = sheet
+            .presentation
+            .conditions
+            .iter()
+            .rev()
+            .filter(|r| r.contains(address))
+            .peekable();
+        if applicable.peek().is_none() {
+            return base;
+        }
+        let Value::Number(value) = self.value(id, address) else {
+            return base;
+        };
+        applicable
+            .find(|rule| rule.matches(value))
+            .map_or(base, |rule| rule.fill(base))
+    }
+    pub fn conditional_rule(
+        &mut self,
+        id: SheetId,
+        rule: super::ConditionalRule,
+    ) -> Result<(), WorkbookEditError> {
+        let mut after = self
+            .sheet(id)
+            .ok_or(WorkbookEditError::MissingSheet)?
+            .presentation
+            .clone();
+        after
+            .add_condition(rule)
+            .map_err(|_| WorkbookEditError::Limit)?;
+        self.presentation_edit(id, after)
+    }
+    pub fn clear_conditions(
+        &mut self,
+        id: SheetId,
+        first: Address,
+        last: Address,
+    ) -> Result<(), WorkbookEditError> {
+        let mut after = self
+            .sheet(id)
+            .ok_or(WorkbookEditError::MissingSheet)?
+            .presentation
+            .clone();
+        after
+            .conditions
+            .retain(|rule| !rule.intersects(first, last));
+        self.presentation_edit(id, after)
+    }
     pub fn resize_column(
         &mut self,
         id: SheetId,

@@ -662,3 +662,88 @@ fn copied_styles_and_values_are_one_history_action() {
     assert_eq!(book.input(other, b), "5");
     assert_eq!(book.sheet(other).unwrap().style(b), CellStyle::default());
 }
+
+#[test]
+fn conditional_fill_reacts_to_results_and_structural_edits() {
+    use cellweave_core::{
+        Address, Axis, CellStyle, ConditionalRule, DEFAULT_BACKGROUND, Workbook, WorkbookEditError,
+    };
+    let a = |s| Address::parse(s).unwrap();
+    let mut book = Workbook::default();
+    let id = book.first_sheet();
+    let rule = ConditionalRule::new(a("A2"), a("A1"), 0, 10., 0xff0000).unwrap();
+    assert_eq!(rule.parts(), (a("A1"), a("A2"), 0, 10., 0xff0000));
+    book.conditional_rule(id, rule).unwrap();
+    book.set(id, a("A1"), "=B1*2").unwrap();
+    book.set(id, a("B1"), "7").unwrap();
+    assert_eq!(book.display_style(id, a("A1")).words()[4], 0xff0000);
+    assert_eq!(
+        book.sheet(id).unwrap().style(a("A1")).words()[4],
+        DEFAULT_BACKGROUND
+    );
+    assert_eq!(book.display_style(id, a("B1")), CellStyle::default());
+    assert_eq!(book.display_style(999, a("A1")), CellStyle::default());
+    book.set(id, a("B1"), "5").unwrap();
+    assert_eq!(
+        book.display_style(id, a("A1")).words()[4],
+        DEFAULT_BACKGROUND
+    );
+    for (comparison, threshold, expected) in [
+        (1, 11., true),
+        (2, 10., true),
+        (3, 10., false),
+        (4, 10., true),
+        (5, 9., false),
+    ] {
+        book.clear_conditions(id, a("A1"), a("A1")).unwrap();
+        book.conditional_rule(
+            id,
+            ConditionalRule::new(a("A1"), a("A1"), comparison, threshold, 0xffff00).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            book.display_style(id, a("A1")).words()[4],
+            if expected {
+                0xffff00
+            } else {
+                DEFAULT_BACKGROUND
+            }
+        );
+    }
+    book.conditional_rule(
+        id,
+        ConditionalRule::new(a("A1"), a("A2"), 4, 10., 0x123456).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(book.display_style(id, a("A1")).words()[4], 0x123456);
+    book.edit_axis(id, Axis::Row, 0, true).unwrap();
+    assert_eq!(book.display_style(id, a("A2")).words()[4], 0x123456);
+    book.clear_conditions(id, a("A2"), a("A2")).unwrap();
+    assert_eq!(
+        book.display_style(id, a("A2")).words()[4],
+        DEFAULT_BACKGROUND
+    );
+    book.undo().unwrap();
+    assert_eq!(book.display_style(id, a("A2")).words()[4], 0x123456);
+    book.set(id, a("A2"), "text").unwrap();
+    assert_eq!(
+        book.display_style(id, a("A2")).words()[4],
+        DEFAULT_BACKGROUND
+    );
+    for (comparison, threshold, color) in [(6, 1., 0), (0, f64::NAN, 0), (0, 1., 0x1000000)] {
+        assert!(ConditionalRule::new(a("A1"), a("A1"), comparison, threshold, color).is_none());
+    }
+    assert_eq!(
+        book.conditional_rule(999, rule),
+        Err(WorkbookEditError::MissingSheet)
+    );
+    assert_eq!(
+        book.clear_conditions(999, a("A1"), a("A1")),
+        Err(WorkbookEditError::MissingSheet)
+    );
+    let mut sheet = cellweave_core::Sheet::default();
+    for _ in 0..256 {
+        sheet.add_conditional_rule(rule).unwrap();
+    }
+    assert!(sheet.add_conditional_rule(rule).is_err());
+}

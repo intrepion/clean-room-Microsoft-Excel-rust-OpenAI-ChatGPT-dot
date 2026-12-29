@@ -203,7 +203,7 @@ impl AxisEdit {
         };
         self.axis.with_index(a, next)
     }
-    fn endpoint(&self, address: Address, opposite: Address) -> Option<Address> {
+    pub(super) fn endpoint(&self, address: Address, opposite: Address) -> Option<Address> {
         if self.insert || self.axis.index(address) != self.index {
             return self.move_address(address);
         }

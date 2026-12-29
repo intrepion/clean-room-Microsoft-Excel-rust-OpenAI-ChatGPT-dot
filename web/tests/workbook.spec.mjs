@@ -263,3 +263,14 @@ test('styled clipboard and wrapping geometry are atomic with undo',async({page,c
  await expect(cell(page,1,0)).toHaveText('Long text that should wrap into multiple lines');await expect(cell(page,1,0)).toHaveCSS('background-color','rgb(252, 211, 77)');await expect(cell(page,1,0)).toHaveCSS('height','62px');
  await page.getByRole('button',{name:'Undo',exact:true}).click();await expect(cell(page,1,0)).toHaveText('');await expect(cell(page,1,0)).toHaveCSS('height','28px');
 });
+
+test('conditional formatting reacts to a changed formula and survives save',async({page})=>{
+ await ready(page);await edit(page,0,0,'5');await edit(page,0,1,'=A1*2');
+ await cell(page,0,1).click();await page.getByLabel('Threshold').fill('8');
+ await page.locator('#condition-color').fill('#ff8800');await page.getByRole('button',{name:'Add rule',exact:true}).click();
+ await expect(cell(page,0,1)).toHaveCSS('background-color','rgb(255, 136, 0)');
+ await edit(page,0,0,'2');await expect(cell(page,0,1)).toHaveCSS('background-color','rgba(0, 0, 0, 0)');
+ await page.getByRole('button',{name:'Undo',exact:true}).click();await expect(cell(page,0,1)).toHaveCSS('background-color','rgb(255, 136, 0)');
+ await page.getByRole('button',{name:'Save locally'}).click();await page.reload();await expect(cell(page,0,1)).toHaveCSS('background-color','rgb(255, 136, 0)');
+ await cell(page,0,1).click();await page.getByRole('button',{name:'Clear rules',exact:true}).click();await cell(page,0,0).click();await expect(cell(page,0,1)).toHaveCSS('background-color','rgba(0, 0, 0, 0)');
+});

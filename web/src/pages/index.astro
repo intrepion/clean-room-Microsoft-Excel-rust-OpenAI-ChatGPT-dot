@@ -32,6 +32,9 @@ const base = import.meta.env.BASE_URL;
   <label>Align <select id="format-align" disabled><option value="0">Default</option><option value="1">Left</option><option value="2">Center</option><option value="3">Right</option></select></label>
   <label>Number format <select id="format-number" disabled><option value="0">General</option><option value="1">Number</option><option value="2">Currency ($)</option><option value="3">Percentage</option><option value="4">Date</option></select></label>
   <button id="format-clear" disabled>Clear formatting</button>
+  <label>Conditional fill <select id="condition-op" disabled><option value="0">&gt;</option><option value="1">&lt;</option><option value="2">=</option><option value="3">≠</option><option value="4">≥</option><option value="5">≤</option></select></label>
+  <label>Threshold <input id="condition-threshold" type="number" value="0" step="any" disabled></label><label>Highlight <input id="condition-color" type="color" value="#ffdf80" disabled></label>
+  <button id="condition-add" disabled>Add rule</button><button id="condition-clear" title="Remove every rule intersecting the selection" disabled>Clear rules</button>
   <label>Column width <input id="column-width" type="number" min="40" max="800" value="128" disabled></label><button id="resize-column" disabled>Resize</button>
 </section>
 <div class="workspace"><div class="sheet-scroll" tabindex="0" aria-label="Worksheet viewport"><div class="sheet-track"><table id="grid" role="grid" aria-label="Sheet 1" aria-rowcount="1048576" aria-colcount="16384" aria-multiselectable="true"><thead></thead><tbody></tbody></table></div></div></div>
@@ -53,7 +56,7 @@ type Engine={
   cw_sheet_count:()=>number;cw_sheet_id:(i:number)=>number;cw_sheet_active:()=>number;cw_sheet_name:(id:number)=>number;cw_sheet_select:(id:number)=>number;cw_sheet_add:()=>number;cw_sheet_rename:()=>number;cw_sheet_delete:()=>number;cw_sheet_move:(i:number)=>number;
   cw_set_many:()=>number;cw_set_many_styled:()=>number;cw_translate:(rows:number,cols:number)=>number;cw_copy_range:(r1:number,c1:number,r2:number,c2:number,r:number,c:number)=>number;
   cw_edit_axis:(axis:number,index:number,insert:number)=>number;
-  cw_style:(r:number,c:number)=>number;cw_format_range:(r1:number,c1:number,r2:number,c2:number,field:number,value:number)=>number;cw_column_widths:()=>number;cw_row_heights:()=>number;cw_resize_column:(c:number,width:number)=>number;
+  cw_style:(r:number,c:number)=>number;cw_display_style:(r:number,c:number)=>number;cw_condition:(r1:number,c1:number,r2:number,c2:number,op:number,threshold:number,bg:number)=>number;cw_conditions_clear:(r1:number,c1:number,r2:number,c2:number)=>number;cw_format_range:(r1:number,c1:number,r2:number,c2:number,field:number,value:number)=>number;cw_column_widths:()=>number;cw_row_heights:()=>number;cw_resize_column:(c:number,width:number)=>number;
   cw_undo:()=>number;cw_redo:()=>number;cw_can_undo:()=>number;cw_can_redo:()=>number;cw_book_import:()=>number;cw_book_export:()=>number;
 };
 const byId=<T extends HTMLElement=HTMLElement>(id:string)=>document.getElementById(id) as T;
@@ -170,10 +173,10 @@ function loadWidths(){
   for(let i=0;i<MAX_COLS;i++)colOffsets[i+1]=colOffsets[i]+widthPixels[i];
   track.style.width=ROW_HEADER+colOffsets[MAX_COLS]+'px';loadRowHeights();
 }
-function styleWords(r:number,c:number){const bytes=output(engine.cw_style(r,c));const data=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength);return Array.from({length:7},(_,i)=>data.getUint32(i*4,true));}
+function styleWords(r:number,c:number,display=false){const bytes=output((display?engine.cw_display_style:engine.cw_style)(r,c));const data=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength);return Array.from({length:7},(_,i)=>data.getUint32(i*4,true));}
 function colorHex(color:number){return '#'+color.toString(16).padStart(6,'0');}
 function cellContents(td:HTMLTableCellElement,r:number,c:number){
-  const [flags,font,size,foreground,background,align]=styleWords(r,c);
+  const [flags,font,size,foreground,background,align]=styleWords(r,c,true);
   const text=decoder.decode(output(engine.cw_get(r,c,2)));
   const content=document.createElement('div');content.className='cell-value';content.textContent=text;
   const height=tallRows.get(r)??ROW_HEIGHT;td.style.height=height+'px';content.style.maxHeight=(height-7)+'px';content.style.lineHeight=(size+4)+'px';td.replaceChildren(content);
@@ -309,6 +312,12 @@ function wire(){
   for(const [id,field] of [['font',1],['size',2],['align',5],['number',6]] as const)byId('format-'+id).addEventListener('change',()=>formatting(field,Number(byId<HTMLInputElement>('format-'+id).value)));
   for(const [id,field] of [['text',3],['bg',4]] as const)byId('format-'+id).addEventListener('change',()=>formatting(field,parseInt(byId<HTMLInputElement>('format-'+id).value.slice(1),16)));
   byId('format-clear').addEventListener('click',()=>formatting(7,0));byId('format-no-fill').addEventListener('click',()=>formatting(4,0x1000000));
+  for(const add of [true,false])byId(add?'condition-add':'condition-clear').addEventListener('click',()=>{
+    try{const r=selectedRange(),op=Number(byId<HTMLSelectElement>('condition-op').value),threshold=byId<HTMLInputElement>('condition-threshold').valueAsNumber,bg=parseInt(byId<HTMLInputElement>('condition-color').value.slice(1),16);
+      if(!(add?engine.cw_condition(r.top,r.left,r.bottom,r.right,op,threshold,bg):engine.cw_conditions_clear(r.top,r.left,r.bottom,r.right)))throw Error('Invalid conditional rule or worksheet limit.');
+      dirty=true;renderValues();updateHistory();report(add?'Conditional rule added.':'Intersecting rules cleared.');
+    }catch(err){report(String(err));}
+  });
   byId('resize-column').addEventListener('click',()=>resize(col,Number(byId<HTMLInputElement>('column-width').value)));
   let dragging=false,fillSource:Range|null=null;
   grid.addEventListener('pointerdown',e=>{const td=(e.target as HTMLElement).closest<HTMLTableCellElement>('td[data-r]');if(td&&e.button===0&&e.pointerType==='mouse'){e.preventDefault();dragging=true;const bounds=td.getBoundingClientRect();if(td.hasAttribute('data-fill-handle')&&bounds.right-e.clientX<=10&&bounds.bottom-e.clientY<=10){fillSource=selectedRange();}else{select(Number(td.dataset.r),Number(td.dataset.c),true,e.shiftKey);}}});
