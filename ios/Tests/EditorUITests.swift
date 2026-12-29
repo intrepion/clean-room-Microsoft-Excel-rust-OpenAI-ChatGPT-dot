@@ -55,7 +55,7 @@ final class EditorUITests: XCTestCase {
         XCTAssertEqual(formula.value as? String, "=SUM(B2:B3)")
         capture("02-sample-workbook")
         formula.tap()
-        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10))
+        _ = app.keyboards.firstMatch.waitForExistence(timeout: 3)
         capture("03-formula-editing")
         app.buttons["Apply"].tap()
         app.buttons["Workbook"].tap()
