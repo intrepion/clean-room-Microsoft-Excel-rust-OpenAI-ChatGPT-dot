@@ -47,6 +47,10 @@ while pending:
     for p in sorted(candidates):
         if p.is_file():
             shutil.copyfile(p, dest / p.name)
+    if package["name"].startswith("accesskit") and (package["repository"] or "").lower().rstrip("/") == "https://github.com/accesskit/accesskit":
+        for notice in (root / "packaging" / "notices" / "accesskit").iterdir():
+            if notice.is_file():
+                shutil.copyfile(notice, dest / notice.name)
     record = {k: package[k] for k in ("name", "version", "license", "license_file", "repository")}
     record["copied_files"] = sorted(p.name for p in dest.iterdir())
     report.append(record)

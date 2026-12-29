@@ -55,12 +55,17 @@ with tempfile.TemporaryDirectory(dir=out) as folder:
     for file in ('Cargo.toml','Cargo.lock','rust-toolchain.toml'):
         shutil.copy2(root/file,dst/file)
     shutil.copytree(root/'crates',dst/'crates')
-    for filename,name,old,new in mutants:
-        target=dst/'crates/cellweave-core/src'/filename
-        original=(root/'crates/cellweave-core/src'/filename).read_text()
+    mobile=[
+        ('cellweave-mobile','lib.rs','mobile_wrong_sheet','s.book.set(s.active, a, text)','s.book.set(s.book.first_sheet(), a, text)'),
+        ('cellweave-mobile','lib.rs','mobile_csv_replaces_whole_book','u32::from(s.book.replace_sheet(s.active, sheet).is_ok())','{ s.book = Workbook::from_sheet(sheet); s.active=s.book.first_sheet(); 1 }'),
+        ('cellweave-desktop','lib.rs','clipboard_drop_blanks','edits.push((address, value));','if !value.is_empty() { edits.push((address, value)); }'),
+    ]
+    for crate,filename,name,old,new in [('cellweave-core',*m) for m in mutants]+mobile:
+        target=dst/'crates'/crate/'src'/filename
+        original=(root/'crates'/crate/'src'/filename).read_text()
         assert original.count(old)==1,name
         target.write_text(original.replace(old,new))
-        run=subprocess.run(['cargo','test','--locked','-p','cellweave-core','--tests'],cwd=dst,capture_output=True,text=True)
+        run=subprocess.run(['cargo','test','--locked','-p',crate,'--tests'],cwd=dst,capture_output=True,text=True)
         if run.returncode==0 or 'test result: FAILED.' not in run.stdout:
             raise SystemExit(f'Mutation {name} survived or did not compile:\n{run.stdout}\n{run.stderr}')
         print(f'Killed {name}')

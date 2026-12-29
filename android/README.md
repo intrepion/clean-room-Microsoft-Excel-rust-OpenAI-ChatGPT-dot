@@ -5,9 +5,9 @@ Original, offline Kotlin application using Android platform widgets and a small 
 - Tap cells or navigate with the four arrow buttons; enter an address from A1 through XFD1048576 in the address bar and tap Go.
 - Enter text or an =formula and Apply. Selecting another cell commits pending valid input first. The grid shows calculated values; the formula field preserves raw input.
 - Accepted edits and imports save atomically to private local storage. Rejected or unsupported inputs do not replace the current workbook. New/Open asks before replacing the local workbook.
-- Save copy and Open use Android's document picker and portable v1 JSON; import/export CSV follows the shared core (values-only export). No storage or network permission is requested. No XLSX support is claimed.
-- At most 12 rows × 6 columns of cell widgets are instantiated at a time; any sparse address is reachable. The landscape layout separates tools from the grid. The Licenses button displays bundled build notices.
-- Opening files and serializing edits are synchronous and bounded to 8 MiB in the first slice; no cloud service, macros, undo history, charts or multi-sheet UI yet.
+- Save copy and Open use Android's document picker and portable v1–v7 JSON or XLSX; import/export CSV follows the shared core (values-only export and active-sheet import). No storage or network permission is requested.
+- At most 24 rows × 12 columns of cell widgets are instantiated at a time; any sparse address is reachable. The landscape layout separates tools from the grid. The Licenses button displays bundled build notices.
+- Opening files and serializing edits are synchronous and bounded to 8 MiB. Undo history is session-local. No cloud service or macros.
 
 ## Reproducible build
 
@@ -77,3 +77,18 @@ notices, Rust standard library copyright and licenses from the pinned Rust
 toolchain, and Kotlin's tagged official license files are included in
 APK/AAB assets. License text is also displayed in-app. Kotlin notices are
 copied from the official [v2.2.10 license directory](https://github.com/JetBrains/kotlin/tree/v2.2.10/license).
+
+## v0.12 editing
+
+Worksheet tabs support add, select, rename, delete and reorder; undo/redo
+operate on the shared workbook during the current editing session. The format
+controls change bold, fills and number formats without changing formulas.
+Charts expose calculated series in a bounded native data preview and support
+adding basic chart types; imported advanced chart definitions remain intact.
+JSON v1–v7 and XLSX use the same Rust codecs as web and desktop. XLSX advanced
+chart and pivot snapshot boundaries are documented in docs/xlsx.md.
+
+The Linux host test `bash android/host-test.sh` links the actual JNI C adapter
+against the Rust static library and exercises the Kotlin API on a JVM. It
+requires existing JDK and Kotlin compilers and does not substitute for the
+Android emulator UI smoke.

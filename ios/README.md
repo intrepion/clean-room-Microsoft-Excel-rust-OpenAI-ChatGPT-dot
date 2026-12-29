@@ -1,16 +1,16 @@
 # Cellweave for iOS and iPadOS
 
-Native SwiftUI single-sheet editor backed by the same Rust formula engine and
-portable version-1 workbook codec as the web app. No WebView and no separate
+Native SwiftUI multi-sheet editor backed by the same Rust formula engine and
+portable version 1–7 workbook codec as the web app. No WebView and no separate
 formula implementation.
 
 - Touch or VoiceOver-select a visible cell. Enter a literal or expression in the
   formula field and tap Apply; computed values update, formulas remain editable.
-- Page by 16 rows/8 columns or jump to any address through XFD1048576.
-  Only a bounded 128-cell viewport is queried at a time.
-- The Workbook menu opens/saves portable JSON or imports/exports CSV using the
+- Page by 24 rows/12 columns or jump to any address through XFD1048576.
+  Only a bounded 288-cell viewport is queried at a time.
+- The Workbook menu opens/saves portable JSON or imports/exports CSV and XLSX using the
   system Files picker. CSV export is values-only. Inputs over 8 MiB are rejected;
-  failed imports leave the current sheet intact.
+  failed imports leave the current workbook intact. CSV replaces only the active worksheet.
 - Applied edits are saved atomically in the app's private Application Support
   directory. Relaunch restores the last successful local save. The UI reports
   persistence errors instead of claiming a save succeeded. Export a portable
@@ -65,3 +65,17 @@ executable and checks formula evaluation, exact portable v1 save/reopen, CSV,
 malformed workbook rejection, and address bounds. On Linux the SwiftUI target
 cannot be built or run; actual SDK compilation, simulator UI checks, device
 testing and signing remain separate gates.
+
+## v0.12 editing
+
+Worksheet tabs support add, select, rename, delete and reorder; undo/redo
+operate on the shared workbook during the current editing session. The format
+controls change bold, fills and number formats without changing formulas.
+Charts expose calculated series in a bounded native data preview and support
+adding basic chart types; imported advanced chart definitions remain intact.
+JSON v1–v7 and XLSX use the same Rust codecs as web and desktop. XLSX advanced
+chart and pivot snapshot boundaries are documented in docs/xlsx.md.
+
+Routine CI defers Apple silicon and iOS simulator/archive builds by owner
+request; the Swift/Rust host smoke can run on Linux without Xcode and is not
+a substitute for iOS UI verification.

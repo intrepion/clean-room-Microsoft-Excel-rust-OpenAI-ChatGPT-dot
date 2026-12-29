@@ -1,3 +1,4 @@
+mod accessibility;
 mod render;
 use cellweave_core::{Address, Axis, CellRange};
 use cellweave_desktop::{CELL_H, CELL_W, Editor, FileAction, Grid, Modal, Position, TextField};
@@ -12,10 +13,12 @@ use winit::{
     application::ApplicationHandler,
     dpi::LogicalSize,
     event::{ElementState, Ime, MouseButton, MouseScrollDelta, WindowEvent},
-    event_loop::{ActiveEventLoop, ControlFlow, EventLoop},
+    event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy},
     keyboard::{Key, ModifiersState, NamedKey},
     window::{Window, WindowId},
 };
+
+const MAX_FIELD_PASTE: usize = 16_384;
 
 struct WindowGpu {
     window: Arc<Window>,
@@ -23,14 +26,19 @@ struct WindowGpu {
     surface: Surface<'static>,
     config: SurfaceConfiguration,
     renderer: Renderer,
+    accessibility: accesskit_winit::Adapter,
 }
 impl WindowGpu {
-    fn new(events: &ActiveEventLoop) -> Result<Self, String> {
+    fn new(
+        events: &ActiveEventLoop,
+        proxy: EventLoopProxy<accesskit_winit::Event>,
+    ) -> Result<Self, String> {
         let window = Arc::new(
             events
                 .create_window(
                     Window::default_attributes()
                         .with_title("Cellweave")
+                        .with_visible(false)
                         .with_inner_size(LogicalSize::new(1180., 760.))
                         .with_min_inner_size(LogicalSize::new(650., 400.)),
                 )
@@ -67,12 +75,15 @@ impl WindowGpu {
             adapter.get_info().name,
             adapter.get_info().backend
         );
+        let accessibility = accesskit_winit::Adapter::with_event_loop_proxy(events, &window, proxy);
+        window.set_visible(true);
         Ok(Self {
             window,
             instance,
             surface,
             config,
             renderer,
+            accessibility,
         })
     }
     fn grid(&self) -> Grid {
@@ -146,9 +157,16 @@ struct App {
     drag: Option<Drag>,
     error: Option<String>,
     window_smoke: bool,
+    proxy: EventLoopProxy<accesskit_winit::Event>,
+    clipboard: Option<arboard::Clipboard>,
+    owned_clipboard: Option<String>,
 }
 impl App {
-    fn new(editor: Editor, window_smoke: bool) -> Self {
+    fn new(
+        editor: Editor,
+        window_smoke: bool,
+        proxy: EventLoopProxy<accesskit_winit::Event>,
+    ) -> Self {
         Self {
             editor,
             gpu: None,
@@ -158,6 +176,77 @@ impl App {
             drag: None,
             error: None,
             window_smoke,
+            proxy,
+            clipboard: None,
+            owned_clipboard: None,
+        }
+    }
+    fn system_clipboard(&mut self) -> Option<&mut arboard::Clipboard> {
+        if self.clipboard.is_none() {
+            self.clipboard = arboard::Clipboard::new().ok();
+        }
+        self.clipboard.as_mut()
+    }
+    fn copy(&mut self, cut: bool) {
+        if !self.accept_edit() {
+            return;
+        }
+        self.editor.copy_selection(cut);
+        self.owned_clipboard = None;
+        match self.editor.selection_text() {
+            Ok(text) => {
+                if self
+                    .system_clipboard()
+                    .is_some_and(|clip| clip.set_text(text.clone()).is_ok())
+                {
+                    self.owned_clipboard = Some(text);
+                    self.editor.status = if cut {
+                        "Cut; paste in Cellweave to move"
+                    } else {
+                        "Copied to system clipboard"
+                    }
+                    .into();
+                } else {
+                    self.editor.status =
+                        "System clipboard unavailable; internal copy retained".into();
+                }
+            }
+            Err(error) => self.editor.status = error,
+        }
+    }
+    fn paste(&mut self, grid: Grid) {
+        let external = self.system_clipboard().map(|clip| clip.get_text());
+        match external {
+            Some(Ok(text)) => {
+                if self.owned_clipboard.as_deref() == Some(text.as_str()) {
+                    self.editor.paste_selection(grid);
+                } else {
+                    self.editor.paste_text(&text, grid);
+                    self.owned_clipboard = None;
+                }
+            }
+            Some(Err(_)) if self.owned_clipboard.is_some() => {
+                // A changed/unavailable system clipboard must not move stale cut data.
+                self.editor.status = "System clipboard no longer contains text".into();
+            }
+            _ => self.editor.paste_selection(grid),
+        }
+    }
+    fn ribbon(&mut self, index: usize, grid: Grid) {
+        if !self.accept_edit() {
+            return;
+        }
+        match index {
+            0 => self.copy(false),
+            1 => self.copy(true),
+            2 => self.paste(grid),
+            3 => self.editor.format_selection(8, 1),
+            4 => self.editor.format_selection(9, 1),
+            5 => self.editor.format_selection(6, 2),
+            6 => self.editor.format_selection(6, 3),
+            7 => self.editor.format_selection(6, 0),
+            8 => self.editor.format_selection(4, 0xd6e9e3),
+            _ => {}
         }
     }
     fn grid(&self) -> Grid {
@@ -194,6 +283,14 @@ impl App {
         let (x, y) = self.pointer;
         let g = self.grid();
         if self.editor.modal.is_some() {
+            if let Some(Modal::Tools(field)) = &mut self.editor.modal {
+                for (_, command, left, top, width) in render::tool_presets(g) {
+                    if (left..left + width).contains(&x) && (top..top + 29.).contains(&y) {
+                        *field = TextField::new(command, MAX_FIELD_PASTE, false);
+                        return;
+                    }
+                }
+            }
             match render::modal_button(
                 g,
                 x,
@@ -215,6 +312,14 @@ impl App {
                 _ => {}
             }
             return;
+        }
+        if (184.0..222.0).contains(&y) {
+            for (index, (_, left, width)) in render::format_toolbar().into_iter().enumerate() {
+                if x >= left && x < left + width {
+                    self.ribbon(index, g);
+                    return;
+                }
+            }
         }
         if (142.0..176.0).contains(&y) {
             for (index, (_, left, width)) in render::sheet_toolbar().into_iter().enumerate() {
@@ -357,6 +462,44 @@ impl App {
         }
     }
     fn field_key(&mut self, key: &Key, ctrl: bool, shift: bool, text: Option<&str>) -> bool {
+        if ctrl && matches!(key, Key::Character(s) if s.eq_ignore_ascii_case("v")) {
+            let text = self
+                .system_clipboard()
+                .and_then(|clip| clip.get_text().ok());
+            if let (Some(text), Some(field)) = (text, self.editor.field())
+                && text.len() <= MAX_FIELD_PASTE
+            {
+                field.insert(&text);
+            }
+            if let Some(Modal::File { confirmed, .. }) = &mut self.editor.modal {
+                *confirmed = false;
+            }
+            return true;
+        }
+        if ctrl
+            && matches!(key, Key::Character(s) if s.eq_ignore_ascii_case("c") || s.eq_ignore_ascii_case("x"))
+        {
+            let cut = matches!(key, Key::Character(s) if s.eq_ignore_ascii_case("x"));
+            let Some(field) = self.editor.field() else {
+                return false;
+            };
+            if field.all {
+                let text = field.text.clone();
+                if self
+                    .system_clipboard()
+                    .is_some_and(|clip| clip.set_text(text).is_ok())
+                    && cut
+                {
+                    if let Some(field) = self.editor.field() {
+                        field.delete();
+                    }
+                    if let Some(Modal::File { confirmed, .. }) = &mut self.editor.modal {
+                        *confirmed = false;
+                    }
+                }
+            }
+            return true;
+        }
         let Some(field) = self.editor.field() else {
             return false;
         };
@@ -447,9 +590,9 @@ impl App {
                     "f" if shift && self.accept_edit() => self.editor.open_tools(""),
                     "f" if self.accept_edit() => self.editor.open_tools("find "),
                     "q" if self.editor.request_quit() => events.exit(),
-                    "c" => self.editor.copy_selection(false),
-                    "x" => self.editor.copy_selection(true),
-                    "v" => self.editor.paste_selection(g),
+                    "c" => self.copy(false),
+                    "x" => self.copy(true),
+                    "v" => self.paste(g),
                     "d" => self.editor.fill_direction(Axis::Row, g),
                     "r" => self.editor.fill_direction(Axis::Column, g),
                     "b" => {
@@ -528,10 +671,10 @@ impl App {
         events.exit();
     }
 }
-impl ApplicationHandler for App {
+impl ApplicationHandler<accesskit_winit::Event> for App {
     fn resumed(&mut self, events: &ActiveEventLoop) {
         if self.gpu.is_none() {
-            match WindowGpu::new(events) {
+            match WindowGpu::new(events, self.proxy.clone()) {
                 Ok(gpu) => {
                     self.gpu = Some(gpu);
                     self.redraw();
@@ -540,10 +683,97 @@ impl ApplicationHandler for App {
             }
         }
     }
+    fn user_event(&mut self, events: &ActiveEventLoop, event: accesskit_winit::Event) {
+        use accesskit::{Action, ActionData};
+        if self
+            .gpu
+            .as_ref()
+            .is_none_or(|g| g.window.id() != event.window_id)
+        {
+            return;
+        }
+        match event.window_event {
+            accesskit_winit::WindowEvent::InitialTreeRequested => self.redraw(),
+            accesskit_winit::WindowEvent::AccessibilityDeactivated => {}
+            accesskit_winit::WindowEvent::ActionRequested(request) => {
+                let grid = self.grid();
+                if self.editor.modal.is_some() {
+                    match (request.target_node, request.action) {
+                        (accessibility::ACCEPT, Action::Click) => {
+                            if self.editor.submit_modal(grid) {
+                                events.exit();
+                            }
+                        }
+                        (accessibility::CANCEL, Action::Click) => {
+                            self.editor.modal = None;
+                            self.editor.status = "Canceled".into();
+                        }
+                        (accessibility::FIELD, Action::SetValue) => {
+                            if let (Some(ActionData::Value(value)), Some(field)) =
+                                (request.data, self.editor.field())
+                            {
+                                field.all = true;
+                                field.insert(&value);
+                                if let Some(Modal::File { confirmed, .. }) = &mut self.editor.modal
+                                {
+                                    *confirmed = false;
+                                }
+                            }
+                        }
+                        (id, Action::Click) if id.0 >= accessibility::PRESET_BASE => {
+                            if matches!(self.editor.modal, Some(Modal::Tools(_)))
+                                && let Some((_, command, _, _, _)) = render::tool_presets(grid)
+                                    .get((id.0 - accessibility::PRESET_BASE) as usize)
+                                && let Some(field) = self.editor.field()
+                            {
+                                *field = TextField::new(command, MAX_FIELD_PASTE, false);
+                            }
+                        }
+                        _ => {}
+                    }
+                } else if request.target_node == accessibility::FIELD {
+                    if request.action == Action::Focus && self.editor.editing.is_none() {
+                        self.editor.start_edit(false);
+                    }
+                    if request.action == Action::SetValue {
+                        if self.editor.editing.is_none() {
+                            self.editor.start_edit(true);
+                        }
+                        if let (Some(ActionData::Value(value)), Some(field)) =
+                            (request.data, self.editor.field())
+                        {
+                            field.all = true;
+                            field.insert(&value);
+                        }
+                    }
+                } else if let Some(pos) = accessibility::cell_position(request.target_node) {
+                    if self.accept_edit() {
+                        self.editor.select(pos, grid);
+                        if request.action == Action::SetValue
+                            && let Some(ActionData::Value(value)) = request.data
+                            && let Err(error) = self.editor.set_cell(pos, &value)
+                        {
+                            self.editor.status = error;
+                        }
+                    }
+                } else if request.action == Action::Click
+                    && let Some((_, _, x, y, w)) = accessibility::toolbar()
+                        .into_iter()
+                        .find(|entry| entry.0 == request.target_node)
+                {
+                    self.pointer = (x + w / 2., y + 15.);
+                    self.click(events);
+                }
+                self.redraw();
+            }
+        }
+    }
     fn window_event(&mut self, events: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
         if self.gpu.as_ref().is_none_or(|g| g.window.id() != id) {
             return;
         }
+        let gpu = self.gpu.as_mut().unwrap();
+        gpu.accessibility.process_event(&gpu.window, &event);
         match event {
             WindowEvent::CloseRequested => {
                 if self.editor.request_quit() {
@@ -633,6 +863,11 @@ impl ApplicationHandler for App {
                 self.redraw();
             }
             WindowEvent::RedrawRequested => {
+                let gpu = self.gpu.as_mut().unwrap();
+                let grid = gpu.grid();
+                let scale = gpu.window.scale_factor();
+                gpu.accessibility
+                    .update_if_active(|| accessibility::tree(&mut self.editor, grid, scale));
                 match self.gpu.as_mut().unwrap().draw(&mut self.editor) {
                     Ok(true) if self.window_smoke => {
                         println!("CELLWEAVE WINDOW SMOKE PASS");
@@ -1030,9 +1265,11 @@ fn run() -> Result<(), String> {
     if args.next().is_some() {
         return Err("Unexpected argument".into());
     }
-    let events = EventLoop::new().map_err(|e| e.to_string())?;
+    let events = EventLoop::<accesskit_winit::Event>::with_user_event()
+        .build()
+        .map_err(|e| e.to_string())?;
     events.set_control_flow(ControlFlow::Wait);
-    let mut app = App::new(editor, window_smoke);
+    let mut app = App::new(editor, window_smoke, events.create_proxy());
     events.run_app(&mut app).map_err(|e| e.to_string())?;
     app.error.map_or(Ok(()), Err)
 }

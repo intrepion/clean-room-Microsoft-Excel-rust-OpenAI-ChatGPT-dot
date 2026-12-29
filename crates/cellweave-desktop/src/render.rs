@@ -355,6 +355,11 @@ impl Draw<'_> {
             (w - 588.).max(1.),
             0x33584e,
         );
+        self.rect(0., 182., w, 42., 0xffffff);
+        for (label, x, width) in format_toolbar() {
+            self.button(label, Rect::new(x, 188., width, 30.), false);
+        }
+        self.rect(0., 223., w, 1., 0xd7e0dd);
         self.rect(0., TOP, w, (h - TOP - STATUS_H).max(0.), 0xffffff);
         self.rect(0., TOP, LEFT, HEADER_H, 0xe5eeeb);
         let layout = e.layout(self.grid);
@@ -1059,15 +1064,8 @@ impl Draw<'_> {
         self.text(title, r.x + 22., r.y + 22., 22., r.w - 44., 0x164f43);
         self.text(hint, r.x + 22., r.y + 59., 14., r.w - 44., 0x43665b);
         let field_y = if tools {
-            for (i,line) in [
-                "insert-row / delete-row / insert-col / delete-col / width 160",
-                "merge / unmerge / bold / italic / underline / wrap / border / plain",
-                "font serif / size 18 / fg 236751 / bg fff4e0 / align center / number currency",
-                "sort asc / filter Yes / unfilter / freeze / unfreeze / find text / replace old | new",
-                "list Yes | No / choose Yes / clear-list / condition gt 10 | ff0000",
-                "chart column Title / chart-edit 1 line Title / chart-remove 1",
-            ].iter().enumerate(){
-                self.text(line,r.x+22.,r.y+84.+i as f32*18.,12.,r.w-44.,0x43665b);
+            for (label, _, x, y, w) in tool_presets(self.grid) {
+                self.button(label, Rect::new(x, y, w, 29.), false);
             }
             197.
         } else {
@@ -1125,6 +1123,52 @@ pub fn sheet_toolbar() -> [(&'static str, f32, f32); 9] {
         ("Tools…", 410., 76.),
         ("Charts", 490., 84.),
     ]
+}
+pub fn format_toolbar() -> [(&'static str, f32, f32); 9] {
+    [
+        ("Copy", 10., 54.),
+        ("Cut", 68., 48.),
+        ("Paste", 120., 58.),
+        ("Bold", 182., 52.),
+        ("Unbold", 238., 68.),
+        ("Currency", 310., 80.),
+        ("Percent", 394., 76.),
+        ("General", 474., 78.),
+        ("Fill", 556., 48.),
+    ]
+}
+/// Discoverable command presets; clicking fills the existing editable dialog
+/// without executing a destructive command until explicit confirmation.
+pub fn tool_presets(g: Grid) -> Vec<(&'static str, &'static str, f32, f32, f32)> {
+    let r = dialog(g, true);
+    let items = [
+        ("Insert row", "insert-row"),
+        ("Delete row", "delete-row"),
+        ("Merge", "merge"),
+        ("Width", "width 160"),
+        ("Sort A–Z", "sort asc"),
+        ("Filter", "filter "),
+        ("Find", "find "),
+        ("Replace", "replace old | new"),
+        ("Freeze", "freeze"),
+        ("List", "list Yes | No"),
+        ("Conditional", "condition gt 10 | ff0000"),
+        ("Chart", "chart column Title"),
+    ];
+    let width = (r.w - 44. - 3. * 6.) / 4.;
+    items
+        .into_iter()
+        .enumerate()
+        .map(|(i, (label, command))| {
+            (
+                label,
+                command,
+                r.x + 22. + (i % 4) as f32 * (width + 6.),
+                r.y + 84. + (i / 4) as f32 * 35.,
+                width,
+            )
+        })
+        .collect()
 }
 fn dialog(g: Grid, tools: bool) -> Rect {
     let width = if tools { 760. } else { 600. };

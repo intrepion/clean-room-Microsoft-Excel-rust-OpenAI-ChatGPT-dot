@@ -13,7 +13,7 @@ use std::{
 };
 
 pub const LEFT: f32 = 60.;
-pub const TOP: f32 = 184.;
+pub const TOP: f32 = 224.;
 pub const CELL_W: f32 = 120.;
 pub const CELL_H: f32 = 30.;
 pub const HEADER_H: f32 = 28.;
@@ -411,6 +411,89 @@ impl Editor {
             }
             if range == before {
                 return range;
+            }
+        }
+    }
+    /// Lossless raw-cell TSV for exchanging rectangular ranges with other applications.
+    pub fn selection_text(&self) -> Result<String, String> {
+        let range = self.selection();
+        if range.area() > cellweave_core::MAX_BOOK_CELLS as u64 {
+            return Err("Clipboard selection exceeds cell limit".into());
+        }
+        let mut text = String::new();
+        for row in range.first().row()..=range.last().row() {
+            for col in range.first().col()..=range.last().col() {
+                if col != range.first().col() {
+                    text.push('\t');
+                }
+                let address = Address::new(row, col).expect("bounded selection");
+                let raw = self.book.input(self.active, address);
+                if raw.is_empty() || raw.contains(['\t', '\r', '\n', '"']) {
+                    text.push('"');
+                    text.push_str(&raw.replace('"', "\"\""));
+                    text.push('"');
+                } else {
+                    text.push_str(raw);
+                }
+                if text.len() > 1024 * 1024 {
+                    return Err("Clipboard text exceeds size limit".into());
+                }
+            }
+            if row != range.last().row() {
+                text.push('\n');
+            }
+        }
+        Ok(text)
+    }
+    /// External clipboard pastes do not reuse an old internal cut/copy snapshot.
+    /// A complete parsed rectangle is applied as one workbook undo operation.
+    pub fn paste_text(&mut self, text: &str, grid: Grid) -> bool {
+        let Ok(records) = cellweave_core::delimited_records(text, '\t') else {
+            self.status = "Invalid or oversized clipboard text".into();
+            return false;
+        };
+        if records.is_empty() {
+            self.status = "Clipboard is empty".into();
+            return false;
+        }
+        let first = self.selection().first();
+        let mut last = first;
+        let mut edits = Vec::with_capacity(records.len());
+        for (offset, value) in records {
+            let Some(address) =
+                Address::new(first.row() + offset.row(), first.col() + offset.col())
+            else {
+                self.status = "Clipboard range exceeds worksheet".into();
+                return false;
+            };
+            last = Address::new(last.row().max(address.row()), last.col().max(address.col()))
+                .expect("bounded");
+            edits.push((address, value));
+        }
+        match self.book.set_many(self.active, &edits) {
+            Ok(()) => {
+                self.clipboard = None;
+                self.select(
+                    Position {
+                        row: first.row(),
+                        col: first.col(),
+                    },
+                    grid,
+                );
+                self.extend(
+                    Position {
+                        row: last.row(),
+                        col: last.col(),
+                    },
+                    grid,
+                );
+                self.changed();
+                self.status = "Pasted system clipboard".into();
+                true
+            }
+            Err(error) => {
+                self.status = error.to_string();
+                false
             }
         }
     }
@@ -1066,4 +1149,84 @@ fn atomic_write(path: &Path, data: &[u8], replace: bool) -> Result<(), String> {
         let _ = fs::remove_file(&temp);
     }
     result.map_err(|e| format!("Save failed: {e}"))
+}
+
+#[cfg(test)]
+mod system_clipboard_tests {
+    use super::*;
+    #[test]
+    fn clipboard_size_and_protection() {
+        let grid = Grid::new(1000., 700.);
+        let mut e = Editor::default();
+        let quotes = "\"".repeat(16_384);
+        for row in 0..40 {
+            e.set_cell(Position { row, col: 0 }, &quotes).unwrap();
+        }
+        e.select(Position::default(), grid);
+        e.extend(Position { row: 39, col: 0 }, grid);
+        assert!(e.selection_text().is_err());
+        e.book.protect_sheet(e.active, true).unwrap();
+        assert!(!e.paste_text("new", grid));
+        assert_eq!(e.sheet().input(Address::parse("A1").unwrap()), quotes);
+    }
+    #[test]
+    fn clipboard_explicit_trailing_blank_clears_destination() {
+        let grid = Grid::new(1000., 700.);
+        let mut e = Editor::default();
+        e.set_cell(Position::default(), "1").unwrap();
+        e.select(Position::default(), grid);
+        e.extend(Position { row: 1, col: 0 }, grid);
+        let text = e.selection_text().unwrap();
+        assert_eq!(text, "1\n\"\"");
+        e.set_cell(Position { row: 4, col: 0 }, "old").unwrap();
+        e.select(Position { row: 3, col: 0 }, grid);
+        assert!(e.paste_text(&text, grid));
+        assert_eq!(e.sheet().input(Address::parse("A5").unwrap()), "");
+    }
+    #[test]
+    fn rectangular_clipboard_roundtrip_and_history() {
+        let grid = Grid::new(1000., 700.);
+        let mut e = Editor::default();
+        let a = Position { row: 0, col: 0 };
+        let b = Position { row: 1, col: 1 };
+        e.set_cell(a, "one\ttwo").unwrap();
+        e.set_cell(Position { row: 0, col: 1 }, "quote\"\nline")
+            .unwrap();
+        e.set_cell(b, "=1+2").unwrap();
+        e.select(a, grid);
+        e.extend(b, grid);
+        let text = e.selection_text().unwrap();
+        assert_eq!(text, "\"one\ttwo\"\t\"quote\"\"\nline\"\n\"\"\t=1+2");
+        e.select(Position { row: 3, col: 3 }, grid);
+        e.set_cell(Position { row: 4, col: 3 }, "old").unwrap();
+        assert!(e.paste_text(&text, grid));
+        assert_eq!(e.sheet().input(Address::parse("D4").unwrap()), "one\ttwo");
+        assert_eq!(
+            e.sheet().input(Address::parse("E4").unwrap()),
+            "quote\"\nline"
+        );
+        assert_eq!(e.sheet().input(Address::parse("D5").unwrap()), "");
+        assert_eq!(e.sheet().input(Address::parse("E5").unwrap()), "=1+2");
+        e.undo(grid);
+        assert_eq!(e.sheet().input(Address::parse("D5").unwrap()), "old");
+        assert!(!e.paste_text("\"unclosed", grid));
+        assert!(!e.paste_text("", grid));
+        e.select(
+            Position {
+                row: ROWS - 1,
+                col: COLS - 1,
+            },
+            grid,
+        );
+        assert!(!e.paste_text("1\t2", grid));
+        e.select(a, grid);
+        e.extend(
+            Position {
+                row: ROWS - 1,
+                col: COLS - 1,
+            },
+            grid,
+        );
+        assert!(e.selection_text().is_err());
+    }
 }
