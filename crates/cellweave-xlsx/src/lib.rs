@@ -578,6 +578,7 @@ pub fn decode_xlsx(bytes: &[u8]) -> Result<Workbook> {
     }
     let names = names::read(&workbook, &sheets)?;
     names::read_print_areas(&workbook, &mut sheets)?;
+    names::read_print_titles(&workbook, &mut sheets)?;
     Workbook::from_sheets_with_analytics(sheets, names, table_specs, pivot_specs)
         .map_err(|_| XlsxError::Workbook)
 }

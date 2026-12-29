@@ -1,4 +1,4 @@
-# XLSX interoperability (development milestone v0.6)
+# XLSX interoperability (development milestone v0.7)
 
 Cellweave reads/writes standard Office Open XML ZIP workbooks from public
 format descriptions using the same Rust codec on native desktop and WASM.
@@ -86,8 +86,14 @@ Page layout support maps one absolute rectangular `_xlnm.Print_Area` per
 worksheet, gridlines, margins (thousandths of an inch), Letter/A4/Legal
 paper, portrait/landscape, and full-width/full-height manual page breaks.
 Automatic breaks are recomputed. Multiple print areas, unsupported paper
-sizes and partial manual breaks are not supported. Headers/footers, scale
-and fit-to-page settings are not preserved.
+sizes and partial manual breaks are not supported. Print scales from 10–400%,
+fit-to-width (fitToPage with fitToWidth=1 and fitToHeight=0), plain centered
+headers/footers and a right page counter are mapped to standard worksheet
+settings. One absolute contiguous row-only `_xlnm.Print_Titles` range at the
+start of an explicit print area is supported (up to 20 rows, leaving data rows).
+Unsupported title and header/footer variants are not interpreted. Commercial
+application pagination may differ; the browser planner keeps manual vertical
+breaks in fit-width mode.
 
 Independent LibreOffice Calc check (Omarchy ARM64, Dec 28, 2026):
 the ordinary fixture produced cached results 60 (structured table sum),

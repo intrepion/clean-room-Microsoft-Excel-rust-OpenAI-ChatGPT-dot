@@ -1987,7 +1987,7 @@ pub extern "C" fn cw_print_settings() -> *const u8 {
             .map_or_else(String::new, |r| format!("{}:{}", r.first(), r.last()));
         let list = |v: &[u32]| v.iter().map(u32::to_string).collect::<Vec<_>>().join(",");
         s.output = format!(
-            "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
+            "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
             p.paper,
             u8::from(p.landscape),
             u8::from(p.gridlines),
@@ -1999,7 +1999,9 @@ pub extern "C" fn cw_print_settings() -> *const u8 {
             print_label_hex(&p.header),
             print_label_hex(&p.footer),
             u8::from(p.page_numbers),
-            u8::from(p.fit_width)
+            u8::from(p.fit_width),
+            p.repeat_rows
+                .map_or_else(String::new, |(first, last)| format!("{first}:{last}"))
         )
         .into_bytes();
         s.output.as_ptr()
@@ -2014,7 +2016,7 @@ pub extern "C" fn cw_print_configure(mode: u32) -> u32 {
         }
         let fields: Vec<_> = text.split('|').collect();
         let fit_width = fields.get(11).copied().unwrap_or("0");
-        if fields.len() > 12 {
+        if fields.len() > 13 {
             return None;
         }
         let (
@@ -2082,6 +2084,13 @@ pub extern "C" fn cw_print_configure(mode: u32) -> u32 {
             ),
             _ => return None,
         };
+        let repeat_rows = match fields.get(12).copied().unwrap_or("") {
+            "" => None,
+            value => {
+                let (first, last) = value.split_once(':')?;
+                Some((first.parse::<u32>().ok()?, last.parse::<u32>().ok()?))
+            }
+        };
         let flag = |s: &str| match s {
             "0" => Some(false),
             "1" => Some(true),
@@ -2123,6 +2132,7 @@ pub extern "C" fn cw_print_configure(mode: u32) -> u32 {
             footer: print_label_decode(footer)?,
             page_numbers: flag(page_numbers)?,
             fit_width: flag(fit_width)?,
+            repeat_rows,
         })
     }
     STATE.with_borrow_mut(|s| {
@@ -2178,28 +2188,37 @@ mod print_abi {
     fn print_layout_wire_and_bounds() {
         cw_clear();
         assert!(!cw_print_settings().is_null());
-        STATE.with_borrow(|s| assert_eq!(s.output, b"0|0|1|500,500,500,500||||100|||0|0"));
+        STATE.with_borrow(|s| assert_eq!(s.output, b"0|0|1|500,500,500,500||||100|||0|0|"));
         input(b"1|1|0|100,200,300,400|A1:C40|20|1");
         assert_eq!(cw_print_configure(1), 1);
         assert!(!cw_print_plan().is_null());
         assert_eq!(cw_output_len(), 80);
         assert!(!cw_print_settings().is_null());
-        STATE.with_borrow(|s| assert_eq!(s.output, b"1|1|0|100,200,300,400|A1:C40|20|1|100|||0|0"));
+        STATE
+            .with_borrow(|s| assert_eq!(s.output, b"1|1|0|100,200,300,400|A1:C40|20|1|100|||0|0|"));
         input(b"0|0|1|500,500,500,500||||50");
         assert_eq!(cw_print_configure(1), 1);
         assert!(!cw_print_settings().is_null());
-        STATE.with_borrow(|s| assert_eq!(s.output, b"0|0|1|500,500,500,500||||50|||0|0"));
-        input(b"0|0|1|500,500,500,500||||50|e99baa7c|6162|1|0");
+        STATE.with_borrow(|s| assert_eq!(s.output, b"0|0|1|500,500,500,500||||50|||0|0|"));
+        input(b"0|0|1|500,500,500,500||||50|e99baa7c|6162|1|0|");
         assert_eq!(cw_print_configure(1), 1);
         assert!(!cw_print_settings().is_null());
         STATE.with_borrow(|s| {
-            assert_eq!(s.output, b"0|0|1|500,500,500,500||||50|e99baa7c|6162|1|0")
+            assert_eq!(s.output, b"0|0|1|500,500,500,500||||50|e99baa7c|6162|1|0|")
         });
         input(b"0|0|1|500,500,500,500|A1:J20|||100|||0|1");
         assert_eq!(cw_print_configure(1), 1);
         assert!((10..100).contains(&cw_print_effective_scale()));
+        input(b"0|0|1|500,500,500,500|A1:J20|||100|||0|1|0:1");
+        assert_eq!(cw_print_configure(1), 1);
+        assert!(!cw_print_settings().is_null());
+        STATE
+            .with_borrow(|s| assert_eq!(s.output, b"0|0|1|500,500,500,500|A1:J20|||100|||0|1|0:1"));
         for raw in [
             &b"bad"[..],
+            b"0|0|1|500,500,500,500||||50|||0|0||extra",
+            b"0|0|1|500,500,500,500|A1:J20|||100|||0|1|0:no",
+            b"0|0|1|500,500,500,500|A1:J20|||100|||0|1|no:1",
             b"0|0|1|500,500,500,500||||50|||0|9",
             b"0|0|1|500,500,500,500||||50|||0|0|extra",
             b"0|0|1|500,500,500,500||||50|a||0",

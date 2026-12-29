@@ -17,6 +17,8 @@ mutants=[
  ('advanced_formulas.rs','multi_criteria','if !criterion.matches(&v) {','if criterion.matches(&v) {'),
  ('arrays.rs','spill_collision','!self.source.input(cell).is_empty() || state.children.contains_key(&cell)','state.children.contains_key(&cell)'),
  ('pivot.rs','pivot_sum','self.sum += n;','self.sum -= n;'),
+ ('printing.rs','repeat_title_capacity','page_capacity = capacity - repeat_height;','page_capacity = capacity;'),
+ ('printing.rs','print_scale_ignored','let width = available_width * 100 / scale;','let width = available_width;'),
  ('printing.rs','manual_page_break','breaks.binary_search(&i).is_ok()','breaks.binary_search(&i).is_err()'),
  ('lib.rs','wrong_worksheet','let sheet = self.ctx.source.resolve(&name).ok_or(CellError::Ref)?;','let sheet = default;'),
  ('finance.rs','npv_period','period += 1.;','period += 2.;'),

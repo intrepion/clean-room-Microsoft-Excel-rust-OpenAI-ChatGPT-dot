@@ -883,6 +883,7 @@ mod print_layout_tests {
             header: "Revenue & expenses | 2026".into(),
             footer: "Report <A>".into(),
             page_numbers: true,
+            repeat_rows: Some((1, 2)),
         };
         book.rename_sheet(id, "O'Brien").unwrap();
         book.set_print_settings(id, Some(p.clone())).unwrap();

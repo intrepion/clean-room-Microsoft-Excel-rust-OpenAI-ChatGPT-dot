@@ -18,7 +18,7 @@ An original, clean-room spreadsheet application inspired by the general capabili
 - Bounded standard XLSX interchange for supported cells, formulas, worksheets, styles and charts; [exact compatibility limits](docs/xlsx.md). Native desktop uses the same XLSX codec, with range editing, internal clipboard, variable row/column geometry, frozen/filter views, worksheet commands and all six raw-wgpu chart previews. The web UI is still the leading client (system clipboard, UI controls, full font styling and autocomplete).
 - Original UI, no spreadsheet UI framework and no third-party calculation library.
 
-The browser and desktop open legacy v1 and v2 workbooks; v3 preserves sparse presentation metadata; v4 preserves named ranges, tables and pivot definitions; v5 adds sparse worksheet layout, numeric validation and richer conditional formatting. Legacy iOS/Android candidate clients remain single-sheet and reject newer formats rather than silently discard sheets. Macros and collaboration are not implemented. v0.6 is a development milestone; public downloadable releases remain at the previous version until v1.0. See [desktop](crates/cellweave-desktop/README.md), [iOS/iPadOS](ios/README.md) and [Android](android/README.md) build instructions.
+The browser and desktop open legacy v1 and v2 workbooks; v3 preserves sparse presentation metadata; v4 preserves named ranges, tables and pivot definitions; v5 adds sparse worksheet layout, numeric validation and richer conditional formatting. Legacy iOS/Android candidate clients remain single-sheet and reject newer formats rather than silently discard sheets. Macros and collaboration are not implemented. v0.7 is a development milestone; public downloadable releases remain at the previous version until v1.0. See [desktop](crates/cellweave-desktop/README.md), [iOS/iPadOS](ios/README.md) and [Android](android/README.md) build instructions.
 
 [Native release candidate and signing plan](docs/releases.md) · [GitHub Releases](https://github.com/intrepion/clean-room-Microsoft-Excel-rust-OpenAI-ChatGPT-dot/releases)
 
@@ -44,7 +44,7 @@ Open the HTTP URL printed by Astro. For the browser suite, install Chromium via
 
 - Shared dependency-free Rust engine and C-compatible WASM bridge initially.
 - Astro web host, browser-local save and service-worker asset cache.
-- Next after the everyday spreadsheet milestone: richer tables, pivots, printing, broader formulas and client UI parity.
+- Next: richer formulas, charts and analysis, then editing/accessibility, compatibility and reliability before the v1.0 release.
 - Native desktop (winit and raw wgpu), iOS (Swift native controls), Android (Kotlin native controls) use the shared engine. Optional Axum/ConnectRPC/SQLite sync remains a later milestone.
 - [Architecture decision](docs/adr/0001-shared-engine.md), [glossary](docs/glossary.md), [benchmarks](docs/benchmarks.md), [testing](docs/testing.md).
 
@@ -60,8 +60,10 @@ visibility. The shared Rust planner uses actual row heights and column widths,
 excludes filtered rows, and caps previews at 20,000 cells and 128 pages.
 The browser preview prints formatted cells and can save a PDF through the
 browser print dialog. Layout stays with the workbook, including supported
-XLSX page settings and absolute print areas. Printable headers/footers,
-chart rendering and merged cells spanning multiple pages are not yet supported.
+XLSX page settings and absolute print areas. Print scaling, fit-to-width, page
+headers/footers, page numbers and repeat title rows are supported. See the
+[v0.7 printing milestone](docs/v07-milestone.md) for boundaries. Chart printing
+and merged cells spanning multiple pages are not yet supported.
 
 Select disjoint rectangles by entering comma-separated addresses in the name box
 (e.g. `A1:B2,D4:D6`) or Ctrl/Command-click/drag to add ranges. Clear contents
@@ -83,7 +85,7 @@ validation, explicit conditional scales and bars, grouped/hidden axes, and
 reproducible formula results are all exercised. The workbook is offline-cached
 and supports standard XLSX export. It is generated with
 `python3 scripts/generate-professional-example.py`; all figures are fictional.
-See [the v0.6 milestone notes](docs/v06-milestone.md) and [v0.5 notes](docs/v05-milestone.md) for compatibility limits.
+See [v0.7](docs/v07-milestone.md), [v0.6](docs/v06-milestone.md) and [v0.5](docs/v05-milestone.md) milestone notes for compatibility limits.
 
 ### Northstar field supply (business analytics example)
 
