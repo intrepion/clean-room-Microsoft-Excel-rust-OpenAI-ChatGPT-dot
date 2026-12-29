@@ -118,3 +118,44 @@ test('v2 download reopens with stable sheet identities and malformed v2 is atomi
  await expect(page.locator('#result')).toContainText('Unsupported workbook');await expect(cell(page,0,1)).toHaveText('16');
  await page.getByRole('button',{name:'Data',exact:true}).click();await expect(cell(page,0,0)).toHaveText('8');
 });
+
+test('worksheet grid has visible cell borders and practical dimensions',async({page})=>{
+ await page.setViewportSize({width:1280,height:800});await ready(page);
+ const sizes=await cell(page,0,0).evaluate(el=>{const s=getComputedStyle(el),r=el.getBoundingClientRect();return {width:r.width,height:r.height,right:s.borderRightWidth,bottom:s.borderBottomWidth,color:s.borderRightColor,style:s.borderRightStyle}});
+ expect(sizes.width).toBe(128);expect(sizes.height).toBe(28);expect(sizes.right).toBe('1px');expect(sizes.bottom).toBe('1px');expect(sizes.style).toBe('solid');expect(sizes.color).toBe('rgb(180, 194, 187)');
+ await expect(cell(page,0,0)).toHaveAttribute('aria-selected','true');
+ await expect(page.locator('#grid thead th').nth(1)).toHaveText('A');
+});
+
+test('scrolling both axes reaches the entire logical sheet with bounded DOM',async({page})=>{
+ await page.setViewportSize({width:1280,height:800});await ready(page);
+ const viewport=page.locator('.sheet-scroll');
+ await viewport.evaluate(el=>{el.scrollTop=2000;el.scrollLeft=2200;});
+ await expect.poll(async()=>await page.locator('#grid tbody tr:first-child th').textContent()).not.toBe('1');
+ await expect.poll(async()=>Number(await page.locator('#grid tbody tr:first-child th').textContent())).toBeGreaterThan(35);
+ await expect.poll(async()=>Number(await page.locator('#grid tbody td').first().getAttribute('data-c'))).toBeGreaterThan(11);
+ const first=page.locator('#grid tbody td').first();
+ const r=Number(await first.getAttribute('data-r')),c=Number(await first.getAttribute('data-c'));
+ await edit(page,r,c,'scrolled');await expect(cell(page,r,c)).toHaveText('scrolled');
+ await viewport.evaluate(el=>{el.scrollTop=el.scrollHeight;el.scrollLeft=el.scrollWidth;});
+ await expect(cell(page,1048575,16383)).toBeVisible();
+ expect(await page.locator('#grid td[data-r]').count()).toBeLessThan(500);
+ await edit(page,1048575,16383,'last');await expect(cell(page,1048575,16383)).toHaveText('last');
+ await page.getByLabel('Go to cell').fill('A1');await page.getByRole('button',{name:'Go',exact:true}).click();
+ await expect(cell(page,0,0)).toHaveAttribute('aria-selected','true');
+ expect(await viewport.evaluate(el=>[el.scrollTop,el.scrollLeft])).toEqual([0,0]);
+ await viewport.evaluate(el=>{el.scrollTop=2000;el.scrollLeft=2200;});
+ await expect(cell(page,r,c)).toHaveText('scrolled');
+});
+
+test('arrow navigation follows the selected cell beyond the viewport',async({page})=>{
+ await page.setViewportSize({width:800,height:600});await ready(page);
+ await page.getByLabel('Go to cell').fill('L35');await page.getByRole('button',{name:'Go',exact:true}).click();
+ await expect(cell(page,34,11)).toBeFocused();
+ await page.keyboard.press('ArrowRight');await page.keyboard.press('ArrowDown');
+ await expect(cell(page,35,12)).toBeFocused();await expect(page.getByLabel('Go to cell')).toHaveValue('M36');
+ await page.setViewportSize({width:390,height:844});
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+ await page.getByLabel('Go to cell').fill('M36');await page.getByRole('button',{name:'Go',exact:true}).click();
+ await expect(cell(page,35,12)).toBeFocused();
+});

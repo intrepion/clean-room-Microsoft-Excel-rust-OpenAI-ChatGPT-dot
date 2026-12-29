@@ -15,8 +15,8 @@ const FILES=${JSON.stringify(files)};
 addEventListener('install', event=>event.waitUntil((async()=>{const cache=await caches.open(CACHE);await cache.addAll(FILES.map(path=>new URL(path,scope).href));await self.skipWaiting();})()));
 addEventListener('activate',event=>event.waitUntil((async()=>{for(const key of await caches.keys()){if(key.startsWith(PREFIX)&&key!==CACHE)await caches.delete(key);}await self.clients.claim();})()));
 addEventListener('message',event=>{
-if(event.data?.type==='cellweave-offline-ready'&&event.ports[0]){
-event.waitUntil((async()=>{const path=event.data.enginePath;const ready=typeof path==='string'&&FILES.includes(path)&&path.startsWith('generated/cellweave-')&&Boolean(await (await caches.open(CACHE)).match(new URL(path,scope).href));event.ports[0].postMessage(ready)})());
+if(event.data?.type==='cellweave-offline-ready-v2'&&event.ports[0]){
+event.waitUntil((async()=>{const path=event.data.enginePath,shell=event.data.shellPath;const cache=await caches.open(CACHE);const ready=typeof path==='string'&&FILES.includes(path)&&path.startsWith('generated/cellweave-')&&typeof shell==='string'&&FILES.includes(shell)&&shell.endsWith('.js')&&Boolean(await cache.match(new URL(path,scope).href))&&Boolean(await cache.match(new URL(shell,scope).href));event.ports[0].postMessage(ready)})());
 }});
 addEventListener('fetch',event=>{const url=new URL(event.request.url);if(event.request.method!=='GET'||url.origin!==scope.origin||!url.pathname.startsWith(scope.pathname))return;
 if(event.request.mode==='navigate'){event.respondWith((async()=>{try{return await fetch(event.request)}catch{return (await caches.open(CACHE)).match(new URL('index.html',scope).href)}})());return;}
