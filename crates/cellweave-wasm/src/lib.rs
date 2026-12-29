@@ -1908,3 +1908,161 @@ mod audit_abi {
         assert!(cw_dependents(0, 0).is_null());
     }
 }
+
+#[unsafe(no_mangle)]
+pub extern "C" fn cw_print_settings() -> *const u8 {
+    STATE.with_borrow_mut(|s| {
+        let p = s
+            .book
+            .sheet(s.active)
+            .expect("active")
+            .print_settings()
+            .cloned()
+            .unwrap_or_default();
+        let area = p
+            .area
+            .map_or_else(String::new, |r| format!("{}:{}", r.first(), r.last()));
+        let list = |v: &[u32]| v.iter().map(u32::to_string).collect::<Vec<_>>().join(",");
+        s.output = format!(
+            "{}|{}|{}|{}|{}|{}|{}",
+            p.paper,
+            u8::from(p.landscape),
+            u8::from(p.gridlines),
+            p.margins.map(|m| m.to_string()).join(","),
+            area,
+            list(&p.row_breaks),
+            list(&p.column_breaks)
+        )
+        .into_bytes();
+        s.output.as_ptr()
+    })
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn cw_print_configure(mode: u32) -> u32 {
+    fn parse(raw: &[u8]) -> Option<cellweave_core::PrintSettings> {
+        let text = std::str::from_utf8(raw).ok()?;
+        if text.len() > 4096 {
+            return None;
+        }
+        let fields: Vec<_> = text.split('|').collect();
+        let [paper, landscape, gridlines, margins, area, rows, cols] = fields.as_slice() else {
+            return None;
+        };
+        let flag = |s: &str| match s {
+            "0" => Some(false),
+            "1" => Some(true),
+            _ => None,
+        };
+        let area = if area.is_empty() {
+            None
+        } else {
+            let (a, b) = area.split_once(':')?;
+            Some(cellweave_core::CellRange::new(
+                Address::parse(a)?,
+                Address::parse(b)?,
+            ))
+        };
+        let breaks = |s: &str| {
+            if s.is_empty() {
+                Some(Vec::new())
+            } else {
+                s.split(',')
+                    .map(|v| v.parse::<u32>().ok())
+                    .collect::<Option<Vec<_>>>()
+            }
+        };
+        Some(cellweave_core::PrintSettings {
+            paper: paper.parse().ok()?,
+            landscape: flag(landscape)?,
+            gridlines: flag(gridlines)?,
+            margins: margins
+                .split(',')
+                .map(|v| v.parse::<u16>().ok())
+                .collect::<Option<Vec<_>>>()?
+                .try_into()
+                .ok()?,
+            area,
+            row_breaks: breaks(rows)?,
+            column_breaks: breaks(cols)?,
+        })
+    }
+    STATE.with_borrow_mut(|s| {
+        let settings = match mode {
+            0 => None,
+            1 => {
+                let Some(p) = parse(&s.input) else {
+                    return 0;
+                };
+                Some(p)
+            }
+            _ => return 0,
+        };
+        u32::from(s.book.set_print_settings(s.active, settings).is_ok())
+    })
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn cw_print_plan() -> *const u8 {
+    STATE.with_borrow_mut(|s| {
+        s.output.clear();
+        let Ok(plan) = s.book.print_plan(s.active, None) else {
+            return std::ptr::null();
+        };
+        for r in std::iter::once(plan.area).chain(plan.pages) {
+            for n in [
+                r.first().row(),
+                r.first().col(),
+                r.last().row(),
+                r.last().col(),
+            ] {
+                s.output.extend_from_slice(&n.to_le_bytes());
+            }
+        }
+        s.output.as_ptr()
+    })
+}
+#[cfg(test)]
+mod print_abi {
+    use super::*;
+    fn input(raw: &[u8]) {
+        cw_input(raw.len());
+        STATE.with_borrow_mut(|s| s.input.copy_from_slice(raw));
+    }
+    #[test]
+    fn print_layout_wire_and_bounds() {
+        cw_clear();
+        assert!(!cw_print_settings().is_null());
+        STATE.with_borrow(|s| assert_eq!(s.output, b"0|0|1|500,500,500,500|||"));
+        input(b"1|1|0|100,200,300,400|A1:C40|20|1");
+        assert_eq!(cw_print_configure(1), 1);
+        assert!(!cw_print_plan().is_null());
+        assert_eq!(cw_output_len(), 80);
+        assert!(!cw_print_settings().is_null());
+        STATE.with_borrow(|s| assert_eq!(s.output, b"1|1|0|100,200,300,400|A1:C40|20|1"));
+        for raw in [
+            &b"bad"[..],
+            b"0|2|0|500,500,500,500|||",
+            b"0|0|2|500,500,500,500|||",
+            b"x|0|1|500,500,500,500|||",
+            b"3|0|1|500,500,500,500|||",
+            b"0|0|1|x,500,500,500|||",
+            b"0|0|1|500,500|||",
+            b"0|0|1|500,500,500,500|A0:B2||",
+            b"0|0|1|500,500,500,500|A1:B0||",
+            b"0|0|1|500,500,500,500|A1||",
+            b"0|0|1|500,500,500,500||a|",
+            b"0|0|1|500,500,500,500|||a",
+            b"\xff",
+        ] {
+            input(raw);
+            assert_eq!(cw_print_configure(1), 0);
+        }
+        assert_eq!(cw_print_configure(2), 0);
+        input(&vec![b'a'; 4097]);
+        assert_eq!(cw_print_configure(1), 0);
+        input(b"0|0|1|500,500,500,500|A1:XFD1048576||");
+        assert_eq!(cw_print_configure(1), 1);
+        assert!(cw_print_plan().is_null());
+        assert_eq!(cw_print_configure(0), 1);
+        assert!(!cw_print_plan().is_null());
+    }
+}

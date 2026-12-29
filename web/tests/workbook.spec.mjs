@@ -530,3 +530,19 @@ test('formula argument hints highlight references and trace cross-sheet dependen
  await page.getByRole('button',{name:'Sheet1',exact:true}).click();await cell(page,0,0).click();await ribbon(page,'Data');await page.getByRole('button',{name:'Trace dependents'}).click();
  await expect(page.locator('#formula-hint')).toContainText('2 direct lexical dependent');await expect(page.locator('#formula-refs')).toContainText('Other!A1:A1');await expect(cell(page,0,1)).toHaveAttribute('data-formula-reference','');
 });
+
+test('print layout previews physical pages and exports PDF with persisted XLSX settings',async({page},info)=>{
+ await ready(page);await edit(page,0,0,'North report');await edit(page,1,0,'Units');await edit(page,1,1,'4');await edit(page,2,0,'Total');await edit(page,2,1,'=B2*4');await edit(page,4,2,'End report');
+ await page.getByLabel('Go to cell').fill('A1:C5');await page.getByRole('button',{name:'Go',exact:true}).click();
+ await ribbon(page,'File');await page.getByRole('button',{name:'Page layout / print'}).click();await page.getByRole('button',{name:'Use selected print area',exact:true}).click();
+ await page.getByLabel('Paper',{exact:true}).selectOption('1');await page.getByLabel('Orientation').selectOption('1');await page.getByLabel('Left margin (in)').fill('0.6');await page.getByLabel('Row breaks before').fill('3');await page.getByLabel('Column breaks before').fill('B');
+ await page.getByRole('button',{name:'Apply and preview'}).click();await expect(page.locator('#print-page-count')).toHaveText('4 page(s) · A1:C5');await expect(page.locator('.print-paper')).toHaveCount(4);await expect(page.locator('.print-paper').nth(3)).toContainText('16');await expect(page.locator('.print-paper').nth(3)).toContainText('End report');
+ await page.emulateMedia({media:'print'});await expect(page.locator('main')).toBeHidden();await expect(page.locator('.print-paper')).toHaveCount(4);
+ const pdf=await page.pdf({path:info.outputPath('print-preview.pdf'),preferCSSPageSize:true,printBackground:true});
+ expect(pdf.subarray(0,5).toString()).toBe('%PDF-');expect((pdf.toString('latin1').match(/\/Type\s*\/Page\b/g)||[]).length).toBe(4);
+ await page.emulateMedia({media:'screen'});await page.evaluate(()=>{window.print=()=>{document.body.dataset.printInvoked='yes';};});await page.getByRole('button',{name:'Print / Save as PDF'}).click();await expect(page.locator('body')).toHaveAttribute('data-print-invoked','yes');
+ await page.getByRole('button',{name:'Close preview'}).click();await page.getByRole('button',{name:'Save locally'}).click();await page.reload();await ready(page);await ribbon(page,'File');
+ await page.getByRole('button',{name:'Page layout / print'}).click();await expect(page.getByLabel('Print area')).toHaveValue('A1:C5');await expect(page.getByLabel('Left margin (in)')).toHaveValue('0.6');await expect(page.getByLabel('Row breaks before')).toHaveValue('3');await page.getByRole('button',{name:'Close',exact:true}).click();
+ const dl=page.waitForEvent('download');await page.getByRole('button',{name:'Download XLSX'}).click();await page.locator('#xlsx-import').setInputFiles(await (await dl).path());await page.getByRole('button',{name:'Page layout / print'}).click();await expect(page.getByLabel('Column breaks before')).toHaveValue('B');await expect(page.getByLabel('Orientation')).toHaveValue('1');
+ await page.getByLabel('Print area').fill('A1:XFD1048576');await page.getByRole('button',{name:'Apply and preview'}).click();await expect(page.locator('#print-status')).toContainText('exceeds');await page.getByRole('button',{name:'Reset layout'}).click();await expect(page.getByLabel('Print area')).toHaveValue('');
+});

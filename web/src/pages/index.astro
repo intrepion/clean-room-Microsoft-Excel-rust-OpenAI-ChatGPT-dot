@@ -21,7 +21,7 @@ const base = import.meta.env.BASE_URL;
 </div>
 <section id="ribbon-file" class="toolbar ribbon-panel" role="tabpanel" aria-labelledby="ribbon-file-tab">
   <button id="new" type="button" disabled>New</button><button id="sample" type="button" disabled>Example</button><button id="budget-example" type="button" disabled>Household budget</button><button id="sales-example" type="button" disabled>Sales dashboard</button>
-  <button id="export" type="button" disabled>Download workbook</button>
+  <button id="page-setup" type="button" disabled>Page layout / print</button><button id="export" type="button" disabled>Download workbook</button>
   <label class="file" for="import">Open workbook<input type="file" id="import" accept=".json,application/json" disabled></label>
   <label class="file" for="csv-import">Import CSV<input type="file" id="csv-import" accept=".csv,text/csv" disabled></label>
   <button id="csv-export" type="button" disabled>Export CSV values</button><label class="file" for="xlsx-import">Open XLSX<input type="file" id="xlsx-import" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" disabled></label><button id="xlsx-export" disabled>Download XLSX</button>
@@ -103,6 +103,25 @@ const base = import.meta.env.BASE_URL;
   </fieldset>
   <p id="advanced-data-status" role="status"></p><form method="dialog"><button>Close</button></form>
 </dialog>
+<dialog id="print-dialog" aria-labelledby="print-title">
+  <h2 id="print-title">Page layout and print</h2>
+  <p>Set the print area or leave it empty to include the used worksheet. Page breaks start a new page before a row or column. Layout settings are saved with your workbook.</p>
+  <div class="print-form">
+    <label>Print area <input id="print-area" placeholder="Used range" maxlength="24"></label><button id="print-selection" type="button">Use selected print area</button>
+    <label>Paper <select id="print-paper" aria-label="Paper"><option value="0">US Letter</option><option value="1">A4</option><option value="2">US Legal</option></select></label>
+    <label>Orientation <select id="print-orientation" aria-label="Orientation"><option value="0">Portrait</option><option value="1">Landscape</option></select></label>
+    <label>Left margin (in) <input id="margin-left" type="number" min="0" max="3" step=".001"></label>
+    <label>Right margin (in) <input id="margin-right" type="number" min="0" max="3" step=".001"></label>
+    <label>Top margin (in) <input id="margin-top" type="number" min="0" max="3" step=".001"></label>
+    <label>Bottom margin (in) <input id="margin-bottom" type="number" min="0" max="3" step=".001"></label>
+    <label>Row breaks before <input id="print-row-breaks" placeholder="e.g. 21, 41" maxlength="1024"></label>
+    <label>Column breaks before <input id="print-col-breaks" placeholder="e.g. E, J" maxlength="640"></label>
+    <label><input type="checkbox" id="print-gridlines"> Print grid lines</label>
+  </div>
+  <p id="print-status" role="status"></p>
+  <div class="print-actions"><button id="print-preview" class="primary" type="button">Apply and preview</button><button id="print-reset" type="button">Reset layout</button><form method="dialog"><button>Close</button></form></div>
+  <small>Preview supports up to 20,000 cells / 128 pages. Print or choose Save as PDF in your browser's print dialog. Charts, repeating headers and merged cells that cross page boundaries are not yet laid out in print.</small>
+</dialog>
 <section class="formula-row" aria-label="Formula bar">
   <label>Go to cell <input id="address" value="A1" maxlength="24" title="Cell or range, for example A1:B5" disabled></label><button id="go" disabled>Go</button>
   <label class="formula">fx <input id="formula" aria-label="Cell input or formula" placeholder="Type a value or =SUM(A1:A4)" maxlength="16384" disabled></label>
@@ -155,6 +174,10 @@ const base = import.meta.env.BASE_URL;
 <details><summary>Formula reference</summary><p>Start a formula with =. Arithmetic (+, −, ×, ÷), comparisons, text concatenation (&amp;), cell references, SUM, AVERAGE, MIN, MAX, COUNT, IF, SUMIF, COUNTIF, SUMIFS, COUNTIFS, INDEX, MATCH, LET, XLOOKUP, LEN, UPPER, LOWER, TRIM, LEFT, RIGHT, MID, CONCAT, DATE, YEAR, MONTH, DAY and DAYS are supported. XLOOKUP uses exact matching; SUMIF and COUNTIF support text/number comparisons. Examples: <code>=SUM(B2:B5)</code>, <code>=Sheet2!A1</code>, <code>=SUM('Sales data'!A1:A10)</code>. Double apostrophes inside quoted names. Worksheet names are matched without ASCII letter case. CSV is per worksheet; workbook files preserve all worksheets. A workbook download preserves formulas; CSV export contains calculated values.</p><p>Use the arrow keys to move, Shift+arrows or drag to select a range, Ctrl/Command+C/X/V to copy, cut or paste, Enter to edit, Escape to cancel, and Delete to clear. Use dollar signs to anchor a formula reference, for example $A$1. Scroll through all 1,048,576 rows and 16,384 columns (A–XFD), or go directly to a cell by typing its address. Type a range such as A1:B5 to select it without dragging, then use the Edit ribbon for in-app copy, cut, paste, fill or axis operations. Workbooks stay in this browser unless downloaded.</p></details>
 </main>
 <footer>Original clean-room spreadsheet project · Multiple worksheets · <a href="https://github.com/intrepion/clean-room-Microsoft-Excel-rust-OpenAI-ChatGPT-dot">Source</a></footer>
+<section id="print-document" hidden aria-labelledby="print-document-title">
+  <header class="print-screen"><h2 id="print-document-title">Print preview</h2><span id="print-page-count"></span><button id="print-now" class="primary">Print / Save as PDF</button><button id="print-edit">Page layout</button><button id="print-close">Close preview</button></header>
+  <div id="print-pages"></div>
+</section>
 <script>
 import {enginePath} from "../generated/engine";
 import {chartCard,chartKinds,type ChartSnapshot} from "../chart";
@@ -169,6 +192,7 @@ type Engine={
   cw_pivot_define:()=>number;cw_pivots:()=>number;cw_pivot_snapshot:()=>number;cw_pivot_action:(mode:number,r:number,c:number)=>number;
   cw_define_table:(r1:number,c1:number,r2:number,c2:number)=>number;cw_table_edit:(mode:number)=>number;cw_tables:()=>number;
   cw_define_name:(r1:number,c1:number,r2:number,c2:number,scope:number)=>number;cw_remove_name:(scope:number)=>number;cw_names:()=>number;
+  cw_print_settings:()=>number;cw_print_configure:(mode:number)=>number;cw_print_plan:()=>number;
   cw_formula_refs:(r:number,c:number)=>number;cw_dependents:(r:number,c:number)=>number;
   cw_data_tool:(r1:number,c1:number,r2:number,c2:number,kind:number)=>number;
   cw_sort:(r1:number,c1:number,r2:number,c2:number,key:number,descending:number)=>number;cw_find:(r:number,c:number,caseSensitive:number)=>number;cw_replace:(caseSensitive:number)=>number;
@@ -616,6 +640,69 @@ function updateDataSelection(){
   picker.hidden=!text;select.replaceChildren();
   if(text){const choices=['',...text.split('\n')];for(const v of choices){const option=document.createElement('option');option.value=v;option.textContent=v||'(blank)';select.append(option);}select.value=cell(row,col,true);}
 }
+const printDialog=byId<HTMLDialogElement>('print-dialog');
+const printDocument=byId('print-document');
+const printInput=(id:string)=>byId<HTMLInputElement>('print-'+id);
+const marginNames=['left','right','top','bottom'];
+const readPrint=()=>decoder.decode(output(engine.cw_print_settings())).split('|');
+function showPrintSettings(){
+  const [paper,orientation,gridlines,margins,area,rows,cols]=readPrint();
+  printInput('paper').value=paper;printInput('orientation').value=orientation;printInput('gridlines').checked=gridlines==='1';
+  margins.split(',').forEach((v,i)=>byId<HTMLInputElement>('margin-'+marginNames[i]).value=String(Number(v)/1000));
+  printInput('area').value=area;
+  printInput('row-breaks').value=rows?rows.split(',').map(v=>Number(v)+1).join(', '):'';
+  printInput('col-breaks').value=cols?cols.split(',').map(v=>column(Number(v))).join(', '):'';
+  byId('print-status').textContent='';printDialog.showModal();
+}
+function printPayload(){
+  const text=printInput('area').value.trim();let area='';
+  if(text){const parts=text.split(':');if(parts.length>2)throw Error('Enter one rectangular print area.');const a=parseAddress(parts[0]),b=parseAddress(parts[1]??parts[0]);area=label(a[0],a[1])+':'+label(b[0],b[1]);}
+  const margins=marginNames.map(n=>{const raw=byId<HTMLInputElement>('margin-'+n).value;const v=Number(raw);if(!raw||!Number.isFinite(v)||v<0||v>3)throw Error('Margins must be 0–3 inches.');return Math.round(v*1000);});
+  const breaks=(id:string,parse:(v:string)=>number)=>{const t=printInput(id).value.trim();return t?[...new Set(t.split(',').map(v=>parse(v.trim())))].sort((a,b)=>a-b).join(','):'';};
+  const rows=breaks('row-breaks',v=>{if(!/^\d+$/.test(v))throw Error('Enter row numbers separated by commas.');return Number(v)-1;});
+  const cols=breaks('col-breaks',v=>parseAddress(v+'1')[1]);
+  return [printInput('paper').value,printInput('orientation').value,Number(printInput('gridlines').checked),margins.join(','),area,rows,cols].join('|');
+}
+function closePrint(){
+  printDocument.hidden=true;delete document.body.dataset.printing;byId('print-pages').replaceChildren();document.getElementById('print-page-style')?.remove();
+}
+function printPreview(){
+  const ptr=engine.cw_print_plan();if(!ptr)throw Error('Print area exceeds the page or cell limit, or a cell is wider than the page. Choose a smaller area, landscape paper or narrower columns.');
+  const [area,...pages]=readRecords(ptr,4);if(!pages.length)throw Error('No visible rows to print.');
+  const [paper,orientation,gridlines,margins]=readPrint();
+  const dimensions=[[8.5,11],[8.268,11.693],[8.5,14]][Number(paper)];
+  const [w,h]=orientation==='1'?[dimensions[1],dimensions[0]]:dimensions;
+  const [l,r,t,b]=margins.split(',').map(v=>Number(v)/1000);
+  closePrint();
+  const css=document.createElement('style');css.id='print-page-style';css.textContent='@page {size:'+w+'in '+h+'in;margin:0}';document.head.append(css);
+  const fragment=document.createDocumentFragment();let contentBytes=0;
+  pages.forEach(([top,left,bottom,right],index)=>{
+    const page=document.createElement('article');page.className='print-paper';page.setAttribute('aria-label','Print page '+(index+1));page.style.width=w+'in';page.style.height='calc('+h+'in - 1px)';page.style.padding=t+'in '+r+'in '+b+'in '+l+'in';
+    const table=document.createElement('table');table.className='print-table';table.classList.toggle('print-gridlines',gridlines==='1');
+    table.style.width=Array.from({length:right-left+1},(_,i)=>widthPixels[left+i]).reduce((a,b)=>a+b,0)+'px';
+    const cg=document.createElement('colgroup');for(let c=left;c<=right;c++){const col=document.createElement('col');col.style.width=widthPixels[c]+'px';cg.append(col);}table.append(cg);
+    const tbody=document.createElement('tbody');
+    for(let r=top;r<=bottom;r++){
+      if(hiddenRows.has(r))continue;
+      const tr=document.createElement('tr');tr.style.height=rowHeight(r)+'px';
+      for(let c=left;c<=right;c++){
+        const merge=merges.find(m=>m.top<=r&&m.bottom>=r&&m.left<=c&&m.right>=c&&m.top>=top&&m.bottom<=bottom&&m.left>=left&&m.right<=right);
+        if(merge&&(r!==merge.top||c!==merge.left))continue;
+        const td=document.createElement('td');if(merge){td.rowSpan=merge.bottom-merge.top+1;td.colSpan=merge.right-merge.left+1;td.dataset.height=String(Array.from({length:td.rowSpan},(_,i)=>rowHeight(r+i)).reduce((a,b)=>a+b,0));}
+        cellContents(td,r,c);
+        contentBytes+=td.textContent?.length??0;if(contentBytes>4*1024*1024)throw Error('Printed text exceeds preview limits.');
+        tr.append(td);
+      }
+      tbody.append(tr);
+    }
+    table.append(tbody);page.append(table);fragment.append(page);
+  });
+  byId('print-pages').replaceChildren(fragment);byId('print-page-count').textContent=pages.length+' page(s) · '+label(area[0],area[1])+':'+label(area[2],area[3]);
+  printDocument.hidden=false;document.body.dataset.printing='true';printDialog.close();printDocument.scrollTop=0;byId('print-now').focus();
+}
+function configurePrint(){
+  try{input(printPayload());if(!engine.cw_print_configure(1))throw Error('Invalid paper, margins, area or page break. A break must start after the first row/column.');dirty=true;updateHistory();printPreview();}catch(err){closePrint();byId('print-status').textContent=String(err);}
+}
 function dataResult(message:string){dirty=true;render();select(row,col,true);updateHistory();report(message);}
 function keyColumn(){return parseAddress(byId<HTMLInputElement>('data-key').value.trim()+'1')[1];}
 function updateNameManager(){
@@ -750,6 +837,13 @@ function wire(){
   byId('chart-add').addEventListener('click',()=>chartSave(false));byId('chart-update').addEventListener('click',()=>chartSave(true));
   byId('chart-remove').addEventListener('click',()=>{if(chartSelection>=0&&engine.cw_chart_remove(chartSelection)){dirty=true;setChartEditor(-1);renderCharts();updateHistory();report('Chart removed.');}});
 
+  byId('page-setup').addEventListener('click',showPrintSettings);
+  byId('print-selection').addEventListener('click',()=>{printInput('area').value=rangeText(selectedRange());});
+  byId('print-preview').addEventListener('click',configurePrint);
+  byId('print-reset').addEventListener('click',()=>{if(engine.cw_print_configure(0)){dirty=true;updateHistory();printDialog.close();closePrint();showPrintSettings();}});
+  byId('print-now').addEventListener('click',()=>window.print());
+  byId('print-edit').addEventListener('click',showPrintSettings);
+  byId('print-close').addEventListener('click',()=>{closePrint();byId('page-setup').focus();});
   const dataDialog=byId<HTMLDialogElement>('data-dialog');
   byId('advanced-data').addEventListener('click',()=>{
     byId('data-range').textContent=rangeText(selectedRange());
@@ -916,6 +1010,10 @@ async function start(){
 void start();
 </script>
 <style is:global>
+#print-dialog{max-width:min(660px,calc(100% - 24px));max-height:90vh;overflow:auto;border:1px solid #9ab6a7;border-radius:8px;padding:20px;color:#213a37}#print-dialog::backdrop{background:#183d3588}.print-form{display:grid;grid-template-columns:repeat(auto-fit,minmax(165px,1fr));gap:10px;align-items:end}.print-form label{display:flex;flex-direction:column;gap:4px;font-size:13px}.print-form input,.print-form select{min-height:36px;min-width:0;border:1px solid #b6ccc2;border-radius:4px;padding:6px}.print-form label:has(input[type=checkbox]){flex-direction:row;align-items:center}.print-actions{display:flex;gap:8px;align-items:center;margin:12px 0}.print-actions form{margin:0}
+#print-document{position:fixed;inset:0;z-index:50;padding:16px;background:#dce6e1;overflow:auto}#print-document[hidden]{display:none}.print-screen{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:12px}.print-screen h2{margin:0;font-size:20px}.print-paper{box-sizing:border-box;overflow:hidden;background:white;box-shadow:0 2px 8px #46635255;margin:12px auto;color:#10251d;print-color-adjust:exact;-webkit-print-color-adjust:exact}.print-table{border-collapse:collapse;table-layout:fixed}.print-table td{box-sizing:border-box;border:1px solid transparent;padding:3px 7px;overflow:hidden;vertical-align:middle;white-space:nowrap}.print-table.print-gridlines td{border-color:#bcc7c1}.print-table .cell-value{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.print-table [data-wrap] .cell-value{white-space:pre-wrap;overflow-wrap:anywhere}
+@media print{body[data-printing]{background:white!important;margin:0!important;padding:0!important;overflow:visible!important}body[data-printing]>:not(#print-document){display:none!important}body[data-printing] #print-document{position:static!important;display:block!important;background:white!important;margin:0!important;padding:0!important;overflow:visible!important}body[data-printing] .print-screen{display:none!important}body[data-printing] .print-paper{margin:0!important;box-shadow:none!important;break-after:page;break-inside:avoid}body[data-printing] .print-paper:last-child{break-after:auto}}
+
 td[data-spill-child]{box-shadow:inset 0 -2px #88abc1;}#pivot-workspace summary{cursor:pointer;font-size:16px}#pivot-workspace p{color:#52665d;font-size:13px}#pivot-result{max-height:420px}#pivot-result tfoot{font-weight:bold;background:#d6e9e3}#pivot-chart{max-width:850px}#names-dialog,#tables-dialog,#data-dialog{max-width:min(680px,calc(100% - 24px));border:1px solid #9ab6a7;border-radius:8px;color:#213a37;padding:20px}#names-dialog::backdrop,#tables-dialog::backdrop,#data-dialog::backdrop{background:#183d3588}#names-dialog h2,#tables-dialog h2{margin-top:0}.name-entry{display:flex;flex-wrap:wrap;align-items:end;gap:8px}.name-entry label{display:flex;flex-direction:column;gap:4px}.name-entry input,.name-entry select{padding:8px;max-width:200px}.name-list{overflow:auto;max-height:50vh;margin-bottom:12px}.name-list table{border-collapse:collapse;width:100%}.name-list td,.name-list th{padding:8px;border-bottom:1px solid #c6dbd1;text-align:left}.name-list button{margin:2px}
 
 *{box-sizing:border-box}body{margin:0;font-family:system-ui,sans-serif;color:#213a37;background:#f0f5f2}

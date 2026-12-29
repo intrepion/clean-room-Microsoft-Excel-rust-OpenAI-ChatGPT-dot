@@ -2045,6 +2045,22 @@ impl Workbook {
         self.structure(after)
     }
 
+    pub fn set_print_settings(
+        &mut self,
+        id: SheetId,
+        settings: Option<super::PrintSettings>,
+    ) -> Result<(), WorkbookEditError> {
+        let mut after = self
+            .sheet(id)
+            .ok_or(WorkbookEditError::MissingSheet)?
+            .presentation
+            .clone();
+        after
+            .set_print(settings)
+            .map_err(|_| WorkbookEditError::Limit)?;
+        self.presentation_edit(id, after)
+    }
+
     fn presentation_edit(
         &mut self,
         id: SheetId,

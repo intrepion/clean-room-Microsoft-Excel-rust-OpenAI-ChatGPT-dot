@@ -112,6 +112,7 @@ pub(super) struct Presentation {
     pub filter: Option<FilterRule>,
     pub frozen: (u32, u32),
     pub charts: Vec<ChartSpec>,
+    pub print: Option<super::PrintSettings>,
 }
 impl Presentation {
     pub fn len(&self) -> usize {
@@ -123,6 +124,7 @@ impl Presentation {
             + usize::from(self.filter.is_some())
             + usize::from(self.frozen != (0, 0))
             + self.charts.len()
+            + usize::from(self.print.is_some())
     }
     pub fn weight(&self) -> usize {
         self.styles.len() * 96
@@ -142,6 +144,9 @@ impl Presentation {
                     .sum::<usize>()
             })
             + 32
+            + self.print.as_ref().map_or(0, |p| {
+                128 + (p.row_breaks.len() + p.column_breaks.len()) * 4
+            })
             + self
                 .charts
                 .iter()
@@ -274,7 +279,18 @@ impl Presentation {
             }
         }
         next.set_frozen(frozen.0, frozen.1)?;
+        next.print = self.print.as_ref().map(|p| p.shifted(edit)).transpose()?;
         Ok(next)
+    }
+    pub fn set_print(&mut self, settings: Option<super::PrintSettings>) -> Result<(), CellError> {
+        if let Some(p) = &settings {
+            p.validate()?;
+            if self.print.is_none() && self.len() >= MAX_PRESENTATION_ITEMS {
+                return Err(CellError::Limit);
+            }
+        }
+        self.print = settings;
+        Ok(())
     }
     pub fn set_frozen(&mut self, rows: u32, cols: u32) -> Result<(), CellError> {
         if rows > 16 || cols > 8 || self.merges.iter().any(|r| crosses_freeze(*r, rows, cols)) {

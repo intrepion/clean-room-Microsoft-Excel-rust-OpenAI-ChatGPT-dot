@@ -128,6 +128,56 @@ struct V3Input {
     sheets: Vec<V3SheetInput>,
 }
 type AdvancedFilterRecord = (String, String, Vec<(u32, u8, String)>);
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PrintRecord {
+    area: Option<(String, String)>,
+    paper: u8,
+    landscape: bool,
+    margins: [u16; 4],
+    gridlines: bool,
+    row_breaks: Vec<u32>,
+    column_breaks: Vec<u32>,
+}
+impl From<&cellweave_core::PrintSettings> for PrintRecord {
+    fn from(p: &cellweave_core::PrintSettings) -> Self {
+        Self {
+            area: p
+                .area
+                .map(|r| (r.first().to_string(), r.last().to_string())),
+            paper: p.paper,
+            landscape: p.landscape,
+            margins: p.margins,
+            gridlines: p.gridlines,
+            row_breaks: p.row_breaks.clone(),
+            column_breaks: p.column_breaks.clone(),
+        }
+    }
+}
+impl PrintRecord {
+    fn decode(self) -> Result<cellweave_core::PrintSettings, WorkbookError> {
+        let area = self
+            .area
+            .map(|(a, b)| {
+                Ok(cellweave_core::CellRange::new(
+                    Address::parse(&a).ok_or(WorkbookError::Address)?,
+                    Address::parse(&b).ok_or(WorkbookError::Address)?,
+                ))
+            })
+            .transpose()?;
+        let p = cellweave_core::PrintSettings {
+            area,
+            paper: self.paper,
+            landscape: self.landscape,
+            margins: self.margins,
+            gridlines: self.gridlines,
+            row_breaks: self.row_breaks,
+            column_breaks: self.column_breaks,
+        };
+        p.validate().map_err(|_| WorkbookError::Format)?;
+        Ok(p)
+    }
+}
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct V3SheetInput {
@@ -146,6 +196,8 @@ struct V3SheetInput {
     filter: Option<(String, String, u32, String)>,
     #[serde(default)]
     advanced_filter: Option<AdvancedFilterRecord>,
+    #[serde(default)]
+    print: Option<PrintRecord>,
     #[serde(default)]
     frozen: (u32, u32),
     #[serde(default)]
@@ -321,6 +373,8 @@ struct V3SheetOutput<'a> {
     filter: Option<(String, String, u32, String)>,
     #[serde(skip_serializing_if = "Option::is_none")]
     advanced_filter: Option<AdvancedFilterRecord>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    print: Option<PrintRecord>,
     frozen: (u32, u32),
     charts: Vec<(String, String, u8, String)>,
 }
@@ -332,6 +386,7 @@ fn decode_presentation(source: V3SheetInput) -> Result<(SheetId, String, Sheet),
         + source.validations.len()
         + usize::from(source.filter.is_some() || source.advanced_filter.is_some())
         + usize::from(source.frozen != (0, 0))
+        + usize::from(source.print.is_some())
         + source.charts.len()
         > MAX_PRESENTATION_ITEMS
     {
@@ -407,6 +462,11 @@ fn decode_presentation(source: V3SheetInput) -> Result<(SheetId, String, Sheet),
             .set_filter(Some(rule))
             .map_err(|_| WorkbookError::Format)?;
     }
+    if let Some(p) = source.print {
+        sheet
+            .set_print_settings(Some(p.decode()?))
+            .map_err(|_| WorkbookError::Format)?;
+    }
     sheet
         .set_frozen(source.frozen.0, source.frozen.1)
         .map_err(|_| WorkbookError::Format)?;
@@ -443,8 +503,9 @@ fn encode_v3(book: &Workbook) -> Result<String, WorkbookError> {
             || book.tables().next().is_some()
             || book.pivots().next().is_some()
             || book.sheets().any(|(_, _, s)| {
-                s.filter()
-                    .is_some_and(|f| f.clauses().len() != 1 || f.clauses()[0].1 != 0)
+                s.print_settings().is_some()
+                    || s.filter()
+                        .is_some_and(|f| f.clauses().len() != 1 || f.clauses()[0].1 != 0)
             }) {
             4
         } else {
@@ -527,6 +588,7 @@ fn encode_v3(book: &Workbook) -> Result<String, WorkbookError> {
                             f.clauses().to_vec(),
                         )
                     }),
+                print: sheet.print_settings().map(PrintRecord::from),
                 frozen: sheet.frozen(),
                 charts: sheet
                     .charts()
@@ -1259,5 +1321,56 @@ mod advanced_filter_tests {
         let mut doc: serde_json::Value = serde_json::from_str(&json).unwrap();
         doc["sheets"][0]["advanced_filter"][2][0][1] = 9.into();
         assert!(decode_workbook(&doc.to_string()).is_err());
+    }
+}
+
+#[cfg(test)]
+mod print_codec_tests {
+    use super::*;
+    use cellweave_core::{CellRange, PrintSettings};
+    #[test]
+    fn print_settings_are_version_four_and_checked() {
+        let a = |s| Address::parse(s).unwrap();
+        let mut book = Workbook::default();
+        let id = book.first_sheet();
+        let p = PrintSettings {
+            area: Some(CellRange::new(a("B2"), a("D9"))),
+            paper: 2,
+            landscape: true,
+            gridlines: false,
+            margins: [200, 400, 500, 600],
+            row_breaks: vec![4],
+            column_breaks: vec![2],
+        };
+        book.set_print_settings(id, Some(p.clone())).unwrap();
+        let text = encode_workbook(&book).unwrap();
+        assert_eq!(
+            decode_workbook(&text)
+                .unwrap()
+                .sheet(id)
+                .unwrap()
+                .print_settings(),
+            Some(&p)
+        );
+        let mut doc: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(doc["version"], 4);
+        doc["sheets"][0]["print"]["area"][0] = "bad".into();
+        assert!(decode_workbook(&doc.to_string()).is_err());
+        doc["sheets"][0]["print"]["area"][0] = "B2".into();
+        doc["sheets"][0]["print"]["area"][1] = "bad".into();
+        assert!(decode_workbook(&doc.to_string()).is_err());
+        doc["sheets"][0]["print"]["area"] = serde_json::Value::Null;
+        doc["sheets"][0]["print"]["paper"] = 9.into();
+        assert!(decode_workbook(&doc.to_string()).is_err());
+        let no_area = PrintSettings { area: None, ..p };
+        book.set_print_settings(id, Some(no_area.clone())).unwrap();
+        assert_eq!(
+            decode_workbook(&encode_workbook(&book).unwrap())
+                .unwrap()
+                .sheet(id)
+                .unwrap()
+                .print_settings(),
+            Some(&no_area)
+        );
     }
 }
