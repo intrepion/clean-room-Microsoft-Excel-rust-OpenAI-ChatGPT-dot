@@ -462,3 +462,203 @@ fn axis_edits_shrink_ranges_at_either_endpoint_and_reject_overflow() {
         Err(WorkbookEditError::MissingSheet)
     );
 }
+
+#[test]
+fn style_and_geometry_are_sparse_undoable_and_follow_axes() {
+    use cellweave_core::{
+        Address, Axis, CellStyle, DEFAULT_COLUMN_WIDTH, Workbook, WorkbookEditError,
+    };
+    let a = |s| Address::parse(s).unwrap();
+    let mut book = Workbook::default();
+    let id = book.first_sheet();
+    book.set(id, a("A1"), "5").unwrap();
+    book.set(id, a("B1"), "=A1*2").unwrap();
+    assert_eq!(book.value(id, a("B1")).to_string(), "10");
+    let count = book.calculations();
+    book.format_range(id, a("A1"), a("B2"), 8, 1).unwrap();
+    book.format_range(id, a("B2"), a("A1"), 8, 8).unwrap();
+    book.format_range(id, a("A1"), a("A1"), 9, 1).unwrap();
+    assert_eq!(book.sheet(id).unwrap().style(a("A1")).words()[0], 8);
+    assert_eq!(book.sheet(id).unwrap().style(a("B2")).words()[0], 9);
+    assert_eq!(book.value(id, a("B1")).to_string(), "10");
+    assert_eq!(book.calculations(), count);
+    book.resize_column(id, 0, 256).unwrap();
+    assert_eq!(book.sheet(id).unwrap().column_width(0), 256);
+    assert_eq!(
+        book.sheet(id).unwrap().column_width(1),
+        DEFAULT_COLUMN_WIDTH
+    );
+    assert_eq!(
+        book.sheet(id).unwrap().column_widths().collect::<Vec<_>>(),
+        vec![(0, 256)]
+    );
+    assert_eq!(
+        book.format_range(id, a("A1"), a("B2"), 8, 3),
+        Err(WorkbookEditError::Limit)
+    );
+    assert_eq!(
+        book.format_range(id, a("A1"), a("B2"), 2, 100),
+        Err(WorkbookEditError::Limit)
+    );
+    assert_eq!(
+        book.format_range(id, a("A1"), a("XFD1048576"), 8, 1),
+        Err(WorkbookEditError::Limit)
+    );
+    assert_eq!(
+        book.format_range(999, a("A1"), a("B2"), 0, 0),
+        Err(WorkbookEditError::MissingSheet)
+    );
+    assert_eq!(
+        book.resize_column(999, 0, 100),
+        Err(WorkbookEditError::MissingSheet)
+    );
+    assert_eq!(book.resize_column(id, 0, 10), Err(WorkbookEditError::Limit));
+    book.edit_axis(id, Axis::Column, 0, true).unwrap();
+    assert_eq!(book.sheet(id).unwrap().style(a("C2")).words()[0], 9);
+    assert_eq!(book.sheet(id).unwrap().column_width(1), 256);
+    book.edit_axis(id, Axis::Row, 0, true).unwrap();
+    assert_eq!(book.sheet(id).unwrap().style(a("C3")).words()[0], 9);
+    book.undo().unwrap();
+    book.undo().unwrap();
+    assert_eq!(book.sheet(id).unwrap().style(a("B2")).words()[0], 9);
+    book.format_range(id, a("A1"), a("B2"), 7, 0).unwrap();
+    assert_eq!(book.sheet(id).unwrap().styles().count(), 0);
+    book.resize_column(id, 0, DEFAULT_COLUMN_WIDTH).unwrap();
+    assert!(!book.sheet(id).unwrap().has_presentation());
+    book.undo().unwrap();
+    book.undo().unwrap();
+    assert_ne!(book.sheet(id).unwrap().style(a("B2")), CellStyle::default());
+    book.redo().unwrap();
+    book.redo().unwrap();
+    assert!(!book.sheet(id).unwrap().has_presentation());
+}
+
+#[test]
+fn style_numbers_dates_and_limits() {
+    use cellweave_core::{
+        Address, Axis, CellError, CellStyle, MAX_PRESENTATION_ITEMS, Sheet, Value, Workbook,
+        WorkbookEditError,
+    };
+    let plain = CellStyle::default();
+    assert_eq!(plain.display(&Value::Number(1.25)), "1.25");
+    assert_eq!(
+        plain
+            .with_field(6, 1)
+            .unwrap()
+            .display(&Value::Number(1.25)),
+        "1.25"
+    );
+    assert_eq!(
+        plain.with_field(6, 2).unwrap().display(&Value::Number(1.2)),
+        "$1.20"
+    );
+    assert_eq!(
+        plain
+            .with_field(6, 3)
+            .unwrap()
+            .display(&Value::Number(0.25)),
+        "25.00%"
+    );
+    let date = plain.with_field(6, 4).unwrap();
+    for (serial, label) in [
+        (1.0, "1900-01-01"),
+        (32.0, "1900-02-01"),
+        (59.0, "1900-02-28"),
+        (60.0, "1900-02-29"),
+        (61.0, "1900-03-01"),
+        (25569.0, "1970-01-01"),
+        (2958465.0, "9999-12-31"),
+        (0.0, "0"),
+    ] {
+        assert_eq!(date.display(&Value::Number(serial)), label);
+    }
+    assert_eq!(date.display(&Value::Text("25569".into())), "25569");
+    assert_eq!(date.display(&Value::Error(CellError::Ref)), "#REF!");
+    for (field, value) in [
+        (0, 32),
+        (1, 3),
+        (2, 7),
+        (2, 33),
+        (3, 0x1000000),
+        (4, 0x1000001),
+        (5, 4),
+        (6, 5),
+        (7, 0),
+    ] {
+        assert!(plain.with_field(field, value).is_none());
+    }
+    let style = plain.with_field(0, 1).unwrap();
+    let mut sheet = Sheet::default();
+    for r in 0..MAX_PRESENTATION_ITEMS {
+        sheet
+            .set_style(Address::new(r as u32, 0).unwrap(), style)
+            .unwrap();
+    }
+    assert!(
+        sheet
+            .set_style(
+                Address::new(MAX_PRESENTATION_ITEMS as u32, 0).unwrap(),
+                style
+            )
+            .is_err()
+    );
+    assert!(sheet.set_column_width(0, 100).is_err());
+    sheet.set_style(Address::new(0, 0).unwrap(), plain).unwrap();
+    sheet.set_column_width(0, 100).unwrap();
+    assert!(
+        Workbook::from_sheets(vec![
+            (1, "One".into(), sheet.clone()),
+            (2, "Two".into(), sheet)
+        ])
+        .is_err()
+    );
+    let mut book = Workbook::default();
+    let id = book.first_sheet();
+    let end = Address::parse("XFD1048576").unwrap();
+    book.format_range(id, end, end, 8, 1).unwrap();
+    assert_eq!(
+        book.edit_axis(id, Axis::Row, 0, true),
+        Err(WorkbookEditError::Limit)
+    );
+    book.edit_axis(id, Axis::Row, 1048575, false).unwrap();
+    book.resize_column(id, 16383, 200).unwrap();
+    assert_eq!(
+        book.edit_axis(id, Axis::Column, 0, true),
+        Err(WorkbookEditError::Limit)
+    );
+    book.edit_axis(id, Axis::Column, 16383, false).unwrap();
+    assert!(!book.sheet(id).unwrap().has_presentation());
+}
+
+#[test]
+fn copied_styles_and_values_are_one_history_action() {
+    use cellweave_core::{Address, CellStyle, Workbook, WorkbookEditError};
+    let mut book = Workbook::default();
+    let id = book.first_sheet();
+    let other = book.add_sheet("Other").unwrap();
+    let a = Address::parse("A1").unwrap();
+    let b = Address::parse("B1").unwrap();
+    let yellow = CellStyle::default().with_field(4, 0xfcd34d).unwrap();
+    book.set_many_styled(id, &[(a, "5".into())], &[(a, yellow)])
+        .unwrap();
+    book.copy_range(id, a, a, other, b).unwrap();
+    assert_eq!(book.input(other, b), "5");
+    assert_eq!(book.sheet(other).unwrap().style(b), yellow);
+    book.undo().unwrap();
+    assert_eq!(book.input(other, b), "");
+    assert_eq!(book.sheet(other).unwrap().style(b), CellStyle::default());
+    book.redo().unwrap();
+    assert_eq!(
+        book.set_many_styled(
+            other,
+            &[(b, "X".repeat(16385))],
+            &[(b, CellStyle::default())]
+        ),
+        Err(WorkbookEditError::Limit)
+    );
+    assert_eq!(book.sheet(other).unwrap().style(b), yellow);
+    book.set_many_styled(other, &[], &[(b, CellStyle::default())])
+        .unwrap();
+    assert_eq!(book.input(other, b), "5");
+    assert_eq!(book.sheet(other).unwrap().style(b), CellStyle::default());
+}

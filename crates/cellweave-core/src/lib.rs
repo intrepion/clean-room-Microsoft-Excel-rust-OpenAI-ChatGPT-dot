@@ -1,8 +1,13 @@
 //! Sparse, deterministic worksheet calculation. No host APIs or dependencies.
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+mod presentation;
 mod references;
 mod workbook;
+pub use presentation::{
+    CellStyle, DEFAULT_BACKGROUND, DEFAULT_COLUMN_WIDTH, MAX_COLUMN_WIDTH, MAX_PRESENTATION_ITEMS,
+    MIN_COLUMN_WIDTH,
+};
 pub use references::{Axis, translate_formula};
 use workbook::BookData;
 pub use workbook::{
@@ -128,8 +133,41 @@ fn finite(n: f64) -> Result<f64, CellError> {
 pub struct Sheet {
     cells: BTreeMap<Address, String>,
     bytes: usize,
+    presentation: presentation::Presentation,
 }
 impl Sheet {
+    pub fn style(&self, address: Address) -> CellStyle {
+        self.presentation
+            .styles
+            .get(&address)
+            .copied()
+            .unwrap_or_default()
+    }
+    pub fn styles(&self) -> impl Iterator<Item = (Address, CellStyle)> + '_ {
+        self.presentation.styles.iter().map(|(&a, &s)| (a, s))
+    }
+    pub fn set_style(&mut self, address: Address, style: CellStyle) -> Result<(), CellError> {
+        self.presentation.set_style(address, style)
+    }
+    pub fn column_width(&self, column: u32) -> u16 {
+        self.presentation
+            .widths
+            .get(&column)
+            .copied()
+            .unwrap_or(DEFAULT_COLUMN_WIDTH)
+    }
+    pub fn column_widths(&self) -> impl Iterator<Item = (u32, u16)> + '_ {
+        self.presentation.widths.iter().map(|(&c, &w)| (c, w))
+    }
+    pub fn set_column_width(&mut self, column: u32, width: u16) -> Result<(), CellError> {
+        self.presentation.set_width(column, width)
+    }
+    pub fn row_heights(&self) -> BTreeMap<u32, u16> {
+        self.presentation.row_heights()
+    }
+    pub fn has_presentation(&self) -> bool {
+        self.presentation.len() != 0
+    }
     pub fn len(&self) -> usize {
         self.cells.len()
     }

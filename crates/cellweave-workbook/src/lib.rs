@@ -1,5 +1,5 @@
-//! Portable workbook interchange (v1 single sheet, v2 named worksheets).
-use cellweave_core::{Address, Sheet, SheetId, Workbook};
+//! Portable workbook interchange (v1 single sheet, v2 named worksheets, v3 presentation).
+use cellweave_core::{Address, CellStyle, MAX_PRESENTATION_ITEMS, Sheet, SheetId, Workbook};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeSet, fmt};
 
@@ -74,6 +74,9 @@ fn decode_cells(cells: Vec<(String, String)>) -> Result<Sheet, WorkbookError> {
 }
 
 pub fn encode(sheet: &Sheet) -> Result<String, WorkbookError> {
+    if sheet.has_presentation() {
+        return Err(WorkbookError::Version);
+    }
     let out = serde_json::to_string(&Output {
         version: 1,
         title: "Workbook",
@@ -114,6 +117,101 @@ struct V2SheetOutput<'a> {
     cells: Vec<(String, &'a str)>,
 }
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct V3Input {
+    version: u32,
+    #[serde(default)]
+    title: Option<String>,
+    sheets: Vec<V3SheetInput>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct V3SheetInput {
+    id: SheetId,
+    name: String,
+    cells: Vec<(String, String)>,
+    styles: Vec<(String, [u32; 7])>,
+    widths: Vec<(u32, u16)>,
+}
+#[derive(Serialize)]
+struct V3Output<'a> {
+    version: u32,
+    title: &'static str,
+    sheets: Vec<V3SheetOutput<'a>>,
+}
+#[derive(Serialize)]
+struct V3SheetOutput<'a> {
+    id: SheetId,
+    name: &'a str,
+    cells: Vec<(String, &'a str)>,
+    styles: Vec<(String, [u32; 7])>,
+    widths: Vec<(u32, u16)>,
+}
+fn decode_presentation(source: V3SheetInput) -> Result<(SheetId, String, Sheet), WorkbookError> {
+    if source.styles.len() + source.widths.len() > MAX_PRESENTATION_ITEMS {
+        return Err(WorkbookError::Limit);
+    }
+    let mut sheet = decode_cells(source.cells)?;
+    let mut seen = BTreeSet::new();
+    for (key, style) in source.styles {
+        let address = Address::parse(&key).ok_or(WorkbookError::Address)?;
+        if !seen.insert(address) {
+            return Err(WorkbookError::Duplicate);
+        }
+        let style = CellStyle::from_words(style).ok_or(WorkbookError::Format)?;
+        sheet
+            .set_style(address, style)
+            .map_err(|_| WorkbookError::Limit)?;
+    }
+    let mut seen_widths = BTreeSet::new();
+    for (column, width) in source.widths {
+        if !seen_widths.insert(column) {
+            return Err(WorkbookError::Duplicate);
+        }
+        sheet
+            .set_column_width(column, width)
+            .map_err(|_| WorkbookError::Format)?;
+    }
+    Ok((source.id, source.name, sheet))
+}
+fn decode_v3(json: &str) -> Result<Workbook, WorkbookError> {
+    let document: V3Input = serde_json::from_str(json).map_err(|_| WorkbookError::Format)?;
+    debug_assert_eq!(document.version, 3);
+    let _ = document.title;
+    if document.sheets.is_empty() || document.sheets.len() > cellweave_core::MAX_SHEETS {
+        return Err(WorkbookError::Limit);
+    }
+    let sheets = document
+        .sheets
+        .into_iter()
+        .map(decode_presentation)
+        .collect::<Result<Vec<_>, _>>()?;
+    Workbook::from_sheets(sheets).map_err(|e| match e {
+        cellweave_core::WorkbookEditError::Limit => WorkbookError::Limit,
+        _ => WorkbookError::Sheet,
+    })
+}
+fn encode_v3(book: &Workbook) -> Result<String, WorkbookError> {
+    serde_json::to_string(&V3Output {
+        version: 3,
+        title: "Workbook",
+        sheets: book
+            .sheets()
+            .map(|(id, name, sheet)| V3SheetOutput {
+                id,
+                name,
+                cells: sheet.cells().map(|(a, v)| (a.to_string(), v)).collect(),
+                styles: sheet
+                    .styles()
+                    .map(|(a, s)| (a.to_string(), s.words()))
+                    .collect(),
+                widths: sheet.column_widths().collect(),
+            })
+            .collect(),
+    })
+    .map_err(|_| WorkbookError::Format)
+}
+#[derive(Deserialize)]
 struct Version {
     version: u32,
 }
@@ -144,23 +242,28 @@ pub fn decode_workbook(json: &str) -> Result<Workbook, WorkbookError> {
                 _ => WorkbookError::Sheet,
             })
         }
+        3 => decode_v3(json),
         _ => Err(WorkbookError::Version),
     }
 }
 pub fn encode_workbook(book: &Workbook) -> Result<String, WorkbookError> {
-    let out = serde_json::to_string(&V2Output {
-        version: 2,
-        title: "Workbook",
-        sheets: book
-            .sheets()
-            .map(|(id, name, sheet)| V2SheetOutput {
-                id,
-                name,
-                cells: sheet.cells().map(|(a, v)| (a.to_string(), v)).collect(),
-            })
-            .collect(),
-    })
-    .map_err(|_| WorkbookError::Format)?;
+    let out = if book.sheets().any(|(_, _, s)| s.has_presentation()) {
+        encode_v3(book)?
+    } else {
+        serde_json::to_string(&V2Output {
+            version: 2,
+            title: "Workbook",
+            sheets: book
+                .sheets()
+                .map(|(id, name, sheet)| V2SheetOutput {
+                    id,
+                    name,
+                    cells: sheet.cells().map(|(a, v)| (a.to_string(), v)).collect(),
+                })
+                .collect(),
+        })
+        .map_err(|_| WorkbookError::Format)?
+    };
     if out.len() > MAX_WORKBOOK_BYTES {
         return Err(WorkbookError::Limit);
     }
@@ -294,5 +397,97 @@ mod size_tests {
             vec!["[\"A1\",\"x\"]"; 100001].join(",")
         );
         assert_eq!(decode(&raw).err(), Some(WorkbookError::Limit));
+    }
+}
+
+#[cfg(test)]
+mod v3_tests {
+    use super::*;
+    #[test]
+    fn presentation_v3_roundtrip_and_legacy_rejection() {
+        let a = Address::parse("A1").unwrap();
+        let mut book = Workbook::default();
+        let id = book.first_sheet();
+        assert!(encode_workbook(&book).unwrap().contains("\"version\":2"));
+        book.set(id, a, "=2*8").unwrap();
+        book.format_range(id, a, a, 6, 2).unwrap();
+        book.resize_column(id, 0, 220).unwrap();
+        let second = book.add_sheet("Demo").unwrap();
+        book.format_range(second, a, a, 8, 1).unwrap();
+        let encoded = encode_workbook(&book).unwrap();
+        assert!(encoded.contains("\"version\":3"));
+        let loaded = decode_workbook(&encoded).unwrap();
+        assert_eq!(loaded.sheet(id).unwrap().column_width(0), 220);
+        assert_eq!(
+            loaded
+                .sheet(id)
+                .unwrap()
+                .style(a)
+                .display(&loaded.value(id, a)),
+            "$16.00"
+        );
+        assert_eq!(loaded.sheet(second).unwrap().style(a).words()[0], 1);
+        assert_eq!(encode_workbook(&loaded).unwrap(), encoded);
+        assert_eq!(decode(&encoded).err(), Some(WorkbookError::Format)); // v3 has no top-level cells
+        assert_eq!(
+            encode(loaded.sheet(id).unwrap()).err(),
+            Some(WorkbookError::Version)
+        );
+    }
+    #[test]
+    fn v3_metadata_rejected_atomically() {
+        let good =
+            r#"{"version":3,"sheets":[{"id":1,"name":"A","cells":[],"styles":[],"widths":[]}]}"#;
+        assert!(decode_workbook(good).is_ok());
+        let bad = [
+            ("{}", WorkbookError::Format),
+            (r#"{"version":3,"sheets":[]}"#, WorkbookError::Limit),
+            (
+                r#"{"version":3,"sheets":[{"id":1,"name":"","cells":[],"styles":[],"widths":[]}]}"#,
+                WorkbookError::Sheet,
+            ),
+            (
+                r#"{"version":3,"sheets":[{"id":0,"name":"A","cells":[],"styles":[],"widths":[]}]}"#,
+                WorkbookError::Limit,
+            ),
+            (
+                r#"{"version":3,"sheets":[{"id":1,"name":"A","cells":[["Z0","x"]],"styles":[],"widths":[]}]}"#,
+                WorkbookError::Address,
+            ),
+            (
+                r#"{"version":3,"sheets":[{"id":1,"name":"A","cells":[],"styles":[["Z0",[0,0,14,0,0,0,0]]],"widths":[]}]}"#,
+                WorkbookError::Address,
+            ),
+            (
+                r#"{"version":3,"sheets":[{"id":1,"name":"A","cells":[],"styles":[["A1",[0,0,14,0,0,0,0]],["a1",[0,0,14,0,0,0,0]]],"widths":[]}]}"#,
+                WorkbookError::Duplicate,
+            ),
+            (
+                r#"{"version":3,"sheets":[{"id":1,"name":"A","cells":[],"styles":[["A1",[0,0,99,0,0,0,0]]],"widths":[]}]}"#,
+                WorkbookError::Format,
+            ),
+            (
+                r#"{"version":3,"sheets":[{"id":1,"name":"A","cells":[],"styles":[],"widths":[[0,120],[0,140]]}]}"#,
+                WorkbookError::Duplicate,
+            ),
+            (
+                r#"{"version":3,"sheets":[{"id":1,"name":"A","cells":[],"styles":[],"widths":[[16384,120]]}]}"#,
+                WorkbookError::Format,
+            ),
+        ];
+        for (text, error) in bad {
+            assert_eq!(decode_workbook(text).err(), Some(error), "{text}");
+        }
+        let oversized = good.replace(
+            "\"styles\":[]",
+            &format!(
+                "\"styles\":[{}]",
+                vec![r#"["A1",[0,0,14,0,0,0,0]]"#; MAX_PRESENTATION_ITEMS + 1].join(",")
+            ),
+        );
+        assert_eq!(
+            decode_workbook(&oversized).err(),
+            Some(WorkbookError::Limit)
+        );
     }
 }

@@ -54,12 +54,15 @@ impl BookData {
     fn count(&self) -> usize {
         self.sheets.iter().map(|s| s.sheet.len()).sum()
     }
+    fn presentation_count(&self) -> usize {
+        self.sheets.iter().map(|s| s.sheet.presentation.len()).sum()
+    }
     fn weight(&self) -> usize {
         self.bytes()
             + self
                 .sheets
                 .iter()
-                .map(|s| s.sheet.len() * 64 + s.name.len())
+                .map(|s| s.sheet.len() * 64 + s.name.len() + s.sheet.presentation.weight())
                 .sum::<usize>()
     }
 }
@@ -73,6 +76,12 @@ enum Change {
     Batch {
         sheet: SheetId,
         edits: Vec<(Address, String, String)>,
+        styles: Vec<(Address, super::CellStyle, super::CellStyle)>,
+    },
+    Presentation {
+        sheet: SheetId,
+        before: super::presentation::Presentation,
+        after: super::presentation::Presentation,
     },
     Structure {
         before: BookData,
@@ -83,12 +92,14 @@ impl Change {
     fn weight(&self) -> usize {
         match self {
             Self::Cell { before, after, .. } => 64 + before.len() + after.len(),
-            Self::Batch { edits, .. } => {
+            Self::Batch { edits, styles, .. } => {
                 128 + edits
                     .iter()
                     .map(|(_, before, after)| 96 + before.len() + after.len())
                     .sum::<usize>()
+                    + styles.len() * 96
             }
+            Self::Presentation { before, after, .. } => before.weight() + after.weight() + 128,
             Self::Structure { before, after } => before.weight() + after.weight() + 128,
         }
     }
@@ -193,7 +204,10 @@ impl Workbook {
                 .max(id.checked_add(1).ok_or(WorkbookEditError::Limit)?);
             data.sheets.push(NamedSheet { id, name, sheet });
         }
-        if data.bytes() > MAX_BOOK_INPUT || data.count() > MAX_BOOK_CELLS {
+        if data.bytes() > MAX_BOOK_INPUT
+            || data.count() > MAX_BOOK_CELLS
+            || data.presentation_count() > super::MAX_PRESENTATION_ITEMS
+        {
             return Err(WorkbookEditError::Limit);
         }
         Ok(Self::with_data(data))
@@ -315,8 +329,18 @@ impl Workbook {
         id: SheetId,
         inputs: &[(Address, String)],
     ) -> Result<(), WorkbookEditError> {
+        self.set_many_styled(id, inputs, &[])
+    }
+    /// One atomic clipboard/fill edit can change values and formatting together.
+    pub fn set_many_styled(
+        &mut self,
+        id: SheetId,
+        inputs: &[(Address, String)],
+        formats: &[(Address, super::CellStyle)],
+    ) -> Result<(), WorkbookEditError> {
         let sheet = self.sheet(id).ok_or(WorkbookEditError::MissingSheet)?;
-        if inputs.len() > MAX_BOOK_CELLS
+        if formats.len() > MAX_BOOK_CELLS
+            || inputs.len() > MAX_BOOK_CELLS
             || inputs
                 .iter()
                 .try_fold(0_usize, |sum, (_, input)| sum.checked_add(input.len()))
@@ -335,20 +359,35 @@ impl Workbook {
                 (before != after).then(|| (a, before.to_owned(), after.to_owned()))
             })
             .collect();
-        if edits.is_empty() {
+        let latest_styles: BTreeMap<_, _> = formats.iter().copied().collect();
+        let styles: Vec<_> = latest_styles
+            .into_iter()
+            .filter_map(|(a, after)| {
+                let before = sheet.style(a);
+                (before != after).then_some((a, before, after))
+            })
+            .collect();
+        if edits.is_empty() && styles.is_empty() {
             return Ok(());
         }
         let mut staged = sheet.clone();
-        let change = Change::Batch { sheet: id, edits };
+        let change = Change::Batch {
+            sheet: id,
+            edits,
+            styles,
+        };
         if change.weight() > MAX_HISTORY_BYTES {
             return Err(WorkbookEditError::Limit);
         }
-        let Change::Batch { edits, .. } = &change else {
+        let Change::Batch { edits, styles, .. } = &change else {
             unreachable!()
         };
         apply_batch(&mut staged, edits, true).map_err(|_| WorkbookEditError::Limit)?;
+        apply_batch_styles(&mut staged, styles, true).map_err(|_| WorkbookEditError::Limit)?;
         if self.data.bytes() - sheet.bytes + staged.bytes > MAX_BOOK_INPUT
             || self.data.count() - sheet.len() + staged.len() > MAX_BOOK_CELLS
+            || self.data.presentation_count() - sheet.presentation.len() + staged.presentation.len()
+                > super::MAX_PRESENTATION_ITEMS
         {
             return Err(WorkbookEditError::Limit);
         }
@@ -386,6 +425,7 @@ impl Workbook {
         let delta_row = target.row as i32 - top as i32;
         let delta_col = target.col as i32 - left as i32;
         let mut edits = Vec::with_capacity((rows * cols) as usize);
+        let mut formats = Vec::with_capacity((rows * cols) as usize);
         for r in 0..rows {
             for c in 0..cols {
                 let source = Address {
@@ -396,13 +436,14 @@ impl Workbook {
                     row: target.row + r,
                     col: target.col + c,
                 };
+                formats.push((dest, sheet.style(source)));
                 edits.push((
                     dest,
                     super::translate_formula(sheet.input(source), delta_row, delta_col),
                 ));
             }
         }
-        self.set_many(to, &edits)
+        self.set_many_styled(to, &edits, &formats)
     }
 
     /// Insert or delete a row or column, shifting occupied cells and rewriting
@@ -447,14 +488,117 @@ impl Workbook {
                 next.set(destination, &rewritten)
                     .map_err(|_| WorkbookEditError::Limit)?;
             }
+            next.presentation = if named.id == id {
+                previous
+                    .presentation
+                    .shifted(&edit)
+                    .map_err(|_| WorkbookEditError::Limit)?
+            } else {
+                previous.presentation.clone()
+            };
             named.sheet = next;
         }
         self.structure(after)
     }
 
+    fn presentation_edit(
+        &mut self,
+        id: SheetId,
+        after: super::presentation::Presentation,
+    ) -> Result<(), WorkbookEditError> {
+        let sheet = self.sheet(id).ok_or(WorkbookEditError::MissingSheet)?;
+        if sheet.presentation == after {
+            return Ok(());
+        }
+        if self.data.presentation_count() - sheet.presentation.len() + after.len()
+            > super::MAX_PRESENTATION_ITEMS
+        {
+            return Err(WorkbookEditError::Limit);
+        }
+        let before = sheet.presentation.clone();
+        let change = Change::Presentation {
+            sheet: id,
+            before,
+            after: after.clone(),
+        };
+        if change.weight() > MAX_HISTORY_BYTES {
+            return Err(WorkbookEditError::Limit);
+        }
+        self.data
+            .sheet_mut(id)
+            .expect("validated worksheet")
+            .presentation = after;
+        self.record(change);
+        Ok(())
+    }
+    /// Set one presentation field or reset selected cells atomically.
+    /// Field 7 is reset; otherwise values use CellStyle::words order.
+    pub fn format_range(
+        &mut self,
+        id: SheetId,
+        first: Address,
+        last: Address,
+        field: usize,
+        value: u32,
+    ) -> Result<(), WorkbookEditError> {
+        let sheet = self.sheet(id).ok_or(WorkbookEditError::MissingSheet)?;
+        if u64::from(first.row.abs_diff(last.row) + 1) * u64::from(first.col.abs_diff(last.col) + 1)
+            > super::MAX_PRESENTATION_ITEMS as u64
+        {
+            return Err(WorkbookEditError::Limit);
+        }
+        let mut after = sheet.presentation.clone();
+        for row in first.row.min(last.row)..=first.row.max(last.row) {
+            for col in first.col.min(last.col)..=first.col.max(last.col) {
+                let address = Address { row, col };
+                let style = if field == 7 {
+                    super::CellStyle::default()
+                } else if field == 8 || field == 9 {
+                    if value == 0 || value > 16 || !value.is_power_of_two() {
+                        return Err(WorkbookEditError::Limit);
+                    }
+                    let current = sheet.style(address);
+                    let flags = current.words()[0];
+                    current
+                        .with_field(
+                            0,
+                            if field == 8 {
+                                flags | value
+                            } else {
+                                flags & !value
+                            },
+                        )
+                        .ok_or(WorkbookEditError::Limit)?
+                } else {
+                    sheet
+                        .style(address)
+                        .with_field(field, value)
+                        .ok_or(WorkbookEditError::Limit)?
+                };
+                after
+                    .set_style(address, style)
+                    .map_err(|_| WorkbookEditError::Limit)?;
+            }
+        }
+        self.presentation_edit(id, after)
+    }
+    pub fn resize_column(
+        &mut self,
+        id: SheetId,
+        column: u32,
+        width: u16,
+    ) -> Result<(), WorkbookEditError> {
+        let sheet = self.sheet(id).ok_or(WorkbookEditError::MissingSheet)?;
+        let mut after = sheet.presentation.clone();
+        after
+            .set_width(column, width)
+            .map_err(|_| WorkbookEditError::Limit)?;
+        self.presentation_edit(id, after)
+    }
     fn structure(&mut self, after: BookData) -> Result<(), WorkbookEditError> {
         if after.bytes() > MAX_BOOK_INPUT
             || after.count() > MAX_BOOK_CELLS
+            || after.presentation_count() > super::MAX_PRESENTATION_ITEMS
             || self.data.weight() + after.weight() + 128 > MAX_HISTORY_BYTES
         {
             return Err(WorkbookEditError::Limit);
@@ -570,19 +714,39 @@ impl Workbook {
                     .expect("validated history cell");
                 self.cache.get_mut().invalidate(*cell);
             }
-            Change::Batch { sheet, edits } => {
+            Change::Batch {
+                sheet,
+                edits,
+                styles,
+            } => {
                 apply_batch(
                     self.data.sheet_mut(*sheet).expect("history sheet"),
                     edits,
                     redo,
                 )
                 .expect("validated history edits");
+                apply_batch_styles(
+                    self.data.sheet_mut(*sheet).expect("history sheet"),
+                    styles,
+                    redo,
+                )
+                .expect("validated history styles");
                 for (address, _, _) in edits {
                     self.cache.get_mut().invalidate(CellRef {
                         sheet: *sheet,
                         address: *address,
                     });
                 }
+            }
+            Change::Presentation {
+                sheet,
+                before,
+                after,
+            } => {
+                self.data
+                    .sheet_mut(*sheet)
+                    .expect("history sheet")
+                    .presentation = if redo { after.clone() } else { before.clone() };
             }
             Change::Structure { before, after } => {
                 self.data = if redo { after.clone() } else { before.clone() };
@@ -616,6 +780,20 @@ fn apply_batch(
     }
     for (address, before, after) in edits {
         sheet.set(*address, if forward { after } else { before })?;
+    }
+    Ok(())
+}
+
+fn apply_batch_styles(
+    sheet: &mut Sheet,
+    edits: &[(Address, super::CellStyle, super::CellStyle)],
+    forward: bool,
+) -> Result<(), CellError> {
+    for (address, _, _) in edits {
+        sheet.set_style(*address, super::CellStyle::default())?;
+    }
+    for (address, before, after) in edits {
+        sheet.set_style(*address, if forward { *after } else { *before })?;
     }
     Ok(())
 }

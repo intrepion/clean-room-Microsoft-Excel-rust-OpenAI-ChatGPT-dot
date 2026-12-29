@@ -51,6 +51,13 @@ pub extern "C" fn cw_get(row: u32, col: u32, raw: u32) -> *const u8 {
         s.output = Address::new(row, col).map_or_else(Vec::new, |a| {
             if raw == 1 {
                 s.book.input(s.active, a).as_bytes().to_vec()
+            } else if raw == 2 {
+                s.book
+                    .sheet(s.active)
+                    .expect("active sheet")
+                    .style(a)
+                    .display(&s.book.value(s.active, a))
+                    .into_bytes()
             } else {
                 s.book.value(s.active, a).to_string().into_bytes()
             }
@@ -558,5 +565,213 @@ mod axis_abi {
         assert_eq!(cw_edit_axis(2, 0, 1), 0);
         assert_eq!(cw_edit_axis(1, 0, 2), 0);
         assert_eq!(cw_edit_axis(0, u32::MAX, 0), 0);
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn cw_style(row: u32, col: u32) -> *const u8 {
+    STATE.with_borrow_mut(|s| {
+        s.output.clear();
+        let Some(address) = Address::new(row, col) else {
+            return std::ptr::null();
+        };
+        let style = s.book.sheet(s.active).expect("active sheet").style(address);
+        for word in style.words() {
+            s.output.extend_from_slice(&word.to_le_bytes());
+        }
+        s.output.as_ptr()
+    })
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn cw_format_range(
+    r1: u32,
+    c1: u32,
+    r2: u32,
+    c2: u32,
+    field: u32,
+    value: u32,
+) -> u32 {
+    let (Some(first), Some(last)) = (Address::new(r1, c1), Address::new(r2, c2)) else {
+        return 0;
+    };
+    STATE.with_borrow_mut(|s| {
+        u32::from(
+            s.book
+                .format_range(s.active, first, last, field as usize, value)
+                .is_ok(),
+        )
+    })
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn cw_column_widths() -> *const u8 {
+    STATE.with_borrow_mut(|s| {
+        s.output.clear();
+        for (col, width) in s
+            .book
+            .sheet(s.active)
+            .expect("active sheet")
+            .column_widths()
+        {
+            s.output.extend_from_slice(&col.to_le_bytes());
+            s.output.extend_from_slice(&u32::from(width).to_le_bytes());
+        }
+        s.output.as_ptr()
+    })
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn cw_resize_column(column: u32, width: u32) -> u32 {
+    let Ok(width) = u16::try_from(width) else {
+        return 0;
+    };
+    STATE.with_borrow_mut(|s| u32::from(s.book.resize_column(s.active, column, width).is_ok()))
+}
+#[cfg(test)]
+mod presentation_abi {
+    use super::*;
+    #[test]
+    fn persistent_styles_and_widths() {
+        cw_clear();
+        cw_input(2);
+        STATE.with_borrow_mut(|s| s.input.copy_from_slice(b"12"));
+        assert_eq!(cw_set(0, 0), 1);
+        assert_eq!(cw_format_range(0, 0, 0, 1, 6, 2), 1);
+        assert_eq!(cw_format_range(0, 0, 0, 1, 8, 1), 1);
+        assert_eq!(cw_format_range(0, 0, 0, 1, 8, 3), 0);
+        assert_eq!(cw_format_range(0, 0, u32::MAX, 0, 0, 0), 0);
+        cw_get(0, 0, 2);
+        STATE.with_borrow(|s| assert_eq!(s.output, b"$12.00"));
+        cw_get(0, 0, 0);
+        STATE.with_borrow(|s| assert_eq!(s.output, b"12"));
+        cw_style(0, 1);
+        STATE.with_borrow(|s| {
+            assert_eq!(s.output.len(), 28);
+            assert_eq!(s.output[0], 1);
+            assert_eq!(s.output[24], 2);
+        });
+        assert!(cw_style(u32::MAX, 0).is_null());
+        assert_eq!(cw_resize_column(0, 220), 1);
+        assert_eq!(cw_resize_column(0, u32::MAX), 0);
+        assert_eq!(cw_resize_column(16384, 200), 0);
+        cw_column_widths();
+        STATE.with_borrow(|s| assert_eq!(s.output, [0, 0, 0, 0, 220, 0, 0, 0]));
+        cw_book_export();
+        let saved = STATE.with_borrow(|s| s.output.clone());
+        cw_clear();
+        cw_input(saved.len());
+        STATE.with_borrow_mut(|s| s.input.copy_from_slice(&saved));
+        assert_eq!(cw_book_import(), 1);
+        cw_get(0, 0, 2);
+        STATE.with_borrow(|s| assert_eq!(s.output, b"$12.00"));
+        cw_column_widths();
+        STATE.with_borrow(|s| assert_eq!(s.output, [0, 0, 0, 0, 220, 0, 0, 0]));
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn cw_row_heights() -> *const u8 {
+    STATE.with_borrow_mut(|s| {
+        s.output.clear();
+        for (row, height) in s.book.sheet(s.active).expect("active sheet").row_heights() {
+            s.output.extend_from_slice(&row.to_le_bytes());
+            s.output.extend_from_slice(&u32::from(height).to_le_bytes());
+        }
+        s.output.as_ptr()
+    })
+}
+#[cfg(test)]
+mod row_geometry_abi {
+    use super::*;
+    #[test]
+    fn sparse_wrapping_heights() {
+        cw_clear();
+        assert_eq!(cw_format_range(0, 0, 0, 0, 8, 8), 1);
+        assert_eq!(cw_format_range(0, 1, 0, 1, 2, 32), 1);
+        assert_eq!(cw_format_range(1, 0, 1, 0, 2, 24), 1);
+        assert_eq!(cw_format_range(1, 0, 1, 0, 8, 8), 1);
+        assert_eq!(cw_format_range(1, 1, 1, 1, 8, 8), 1);
+        cw_row_heights();
+        STATE.with_borrow(|s| {
+            assert_eq!(s.output, [0, 0, 0, 0, 62, 0, 0, 0, 1, 0, 0, 0, 92, 0, 0, 0])
+        });
+    }
+}
+
+/// Styled edit records: row, column, UTF-8 length, seven style words, bytes.
+/// The full record stream is validated before a single atomic transaction.
+#[unsafe(no_mangle)]
+pub extern "C" fn cw_set_many_styled() -> u32 {
+    STATE.with_borrow_mut(|s| {
+        let mut data = s.input.as_slice();
+        let (mut edits, mut styles) = (Vec::new(), Vec::new());
+        while !data.is_empty() {
+            if edits.len() >= cellweave_core::MAX_BOOK_CELLS {
+                return 0;
+            }
+            let Some((header, tail)) = data.split_at_checked(40) else {
+                return 0;
+            };
+            let mut words = [0; 10];
+            for (word, bytes) in words.iter_mut().zip(header.as_chunks::<4>().0) {
+                *word = u32::from_le_bytes(*bytes);
+            }
+            let Some(address) = Address::new(words[0], words[1]) else {
+                return 0;
+            };
+            let Some(style) = cellweave_core::CellStyle::from_words(words[3..].try_into().unwrap())
+            else {
+                return 0;
+            };
+            let Some((text, rest)) = tail.split_at_checked(words[2] as usize) else {
+                return 0;
+            };
+            let Ok(text) = std::str::from_utf8(text) else {
+                return 0;
+            };
+            edits.push((address, text.to_owned()));
+            styles.push((address, style));
+            data = rest;
+        }
+        u32::from(s.book.set_many_styled(s.active, &edits, &styles).is_ok())
+    })
+}
+#[cfg(test)]
+mod styled_batch_abi {
+    use super::*;
+    #[test]
+    fn styled_batches_reject_truncation_invalid_style_and_addresses() {
+        cw_clear();
+        let mut words = [0, 0, 1, 1, 0, 14, 0, 0xffffff, 0, 0];
+        let set = |words: [u32; 10], text: &[u8]| {
+            let bytes: Vec<_> = words
+                .into_iter()
+                .flat_map(u32::to_le_bytes)
+                .chain(text.iter().copied())
+                .collect();
+            cw_input(bytes.len());
+            STATE.with_borrow_mut(|s| s.input = bytes);
+            cw_set_many_styled()
+        };
+        assert_eq!(set(words, b"8"), 1);
+        words[0] = u32::MAX;
+        assert_eq!(set(words, b"9"), 0);
+        words[0] = 0;
+        words[5] = 99;
+        assert_eq!(set(words, b"9"), 0);
+        words[5] = 14;
+        assert_eq!(set(words, b""), 0);
+        assert_eq!(set(words, b"\xff"), 0);
+        cw_input(39);
+        assert_eq!(cw_set_many_styled(), 0);
+        cw_input(0);
+        assert_eq!(cw_set_many_styled(), 1);
+        STATE.with_borrow_mut(|s| {
+            s.input = vec![0; 40 * (cellweave_core::MAX_BOOK_CELLS + 1)];
+            for header in s.input.as_chunks_mut::<40>().0 {
+                header[20] = 14;
+            }
+        });
+        assert_eq!(cw_set_many_styled(), 0);
+        cw_get(0, 0, 1);
+        STATE.with_borrow(|s| assert_eq!(s.output, b"8"));
     }
 }

@@ -218,3 +218,48 @@ test('insert and delete axes preserve cross-sheet formulas and support undo',asy
  await page.getByRole('button',{name:'Sheet1',exact:true}).click();await cell(page,0,1).click();await page.getByRole('button',{name:'Delete column',exact:true}).click();
  await page.getByRole('button',{name:'Analysis',exact:true}).click();await expect(cell(page,0,0)).toHaveText('#REF!');await page.getByRole('button',{name:'Undo',exact:true}).click();await expect(cell(page,0,0)).toHaveText('13');
 });
+
+test('range formatting and resized columns survive undo, worksheet changes and offline reload',async({page,context})=>{
+ await ready(page);await edit(page,0,0,'0.25');await edit(page,0,1,'=A1*2');
+ await cell(page,0,0).click();await page.keyboard.press('Shift+ArrowRight');
+ await page.getByRole('button',{name:'Bold',exact:false}).click();
+ await page.getByLabel('Number format').selectOption('3');
+ await expect(cell(page,0,0)).toHaveText('25.00%');await expect(cell(page,0,1)).toHaveText('50.00%');
+ await expect(cell(page,0,1)).toHaveCSS('font-weight','700');
+ await page.locator('#format-bg').fill('#fcd34d');
+ await expect(cell(page,0,0)).toHaveCSS('background-color','rgb(252, 211, 77)');
+ await page.getByLabel('Align').selectOption('2');await expect(cell(page,0,0)).toHaveCSS('text-align','center');
+ await cell(page,0,0).click();await expect(page.getByLabel('Cell input or formula')).toHaveValue('0.25');
+ await page.getByLabel('Column width').fill('220');await page.getByRole('button',{name:'Resize',exact:true}).click();
+ await expect(cell(page,0,0)).toHaveCSS('width','220px');
+ await page.getByRole('button',{name:'Undo',exact:true}).click();await expect(cell(page,0,0)).toHaveCSS('width','128px');
+ await page.getByRole('button',{name:'Redo',exact:true}).click();await expect(cell(page,0,0)).toHaveCSS('width','220px');
+ await page.getByLabel('Worksheet name').fill('Other');await page.getByRole('button',{name:'Add sheet'}).click();await expect(cell(page,0,0)).toHaveCSS('width','128px');
+ await page.getByRole('button',{name:'Sheet1',exact:true}).click();await expect(cell(page,0,0)).toHaveCSS('width','220px');await expect(cell(page,0,1)).toHaveText('50.00%');
+ await page.getByRole('button',{name:'Save locally'}).click();await expect(page.locator('#result')).toContainText('saved locally');
+ expect(await page.evaluate(()=>JSON.parse(localStorage.getItem('cellweave.workbook.v3')).version)).toBe(3);
+ await page.waitForFunction(async()=>!!navigator.serviceWorker?.controller);
+ await page.waitForFunction(()=>document.querySelector('#runtime').textContent.includes('Offline ready'));
+ await context.setOffline(true);await page.reload();await ready(page);
+ await expect(cell(page,0,0)).toHaveCSS('width','220px');await expect(cell(page,0,0)).toHaveCSS('background-color','rgb(252, 211, 77)');await expect(cell(page,0,1)).toHaveText('50.00%');
+});
+test('header resize and formatted far-away selection preserve bounded grid',async({page})=>{
+ await ready(page);const header=page.locator('th[data-column="0"]');const rect=await header.boundingBox();
+ await page.mouse.move(rect.x+rect.width-3,rect.y+rect.height/2);await page.mouse.down();await page.mouse.move(rect.x+rect.width+57,rect.y+rect.height/2,{steps:5});await page.mouse.up();
+ await expect(cell(page,0,0)).toHaveCSS('width','188px');
+ await page.getByLabel('Go to cell').fill('XFD1048576');await page.getByRole('button',{name:'Go',exact:true}).click();
+ await expect(cell(page,1048575,16383)).toBeVisible();
+ await page.getByLabel('Column width').fill('300');await page.getByRole('button',{name:'Resize',exact:true}).click();await expect(cell(page,1048575,16383)).toHaveCSS('width','300px');
+ await page.getByLabel('Go to cell').fill('A1');await page.getByRole('button',{name:'Go',exact:true}).click();await expect(cell(page,0,0)).toHaveCSS('width','188px');
+});
+
+test('styled clipboard and wrapping geometry are atomic with undo',async({page,context})=>{
+ await context.grantPermissions(['clipboard-read','clipboard-write']);
+ await ready(page);await edit(page,0,0,'Long text that should wrap into multiple lines');
+ await cell(page,0,0).click();await page.getByRole('button',{name:'Wrap',exact:true}).click();
+ await expect(cell(page,0,0)).toHaveCSS('height','62px');await expect(cell(page,0,0).locator('.cell-value')).toHaveCSS('white-space','pre-wrap');
+ await page.locator('#format-bg').fill('#fcd34d');await cell(page,0,0).click();await page.keyboard.press('Control+c');
+ await cell(page,1,0).click();await page.keyboard.press('Control+v');
+ await expect(cell(page,1,0)).toHaveText('Long text that should wrap into multiple lines');await expect(cell(page,1,0)).toHaveCSS('background-color','rgb(252, 211, 77)');await expect(cell(page,1,0)).toHaveCSS('height','62px');
+ await page.getByRole('button',{name:'Undo',exact:true}).click();await expect(cell(page,1,0)).toHaveText('');await expect(cell(page,1,0)).toHaveCSS('height','28px');
+});
