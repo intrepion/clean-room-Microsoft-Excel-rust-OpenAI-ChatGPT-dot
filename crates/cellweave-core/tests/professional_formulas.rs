@@ -494,3 +494,104 @@ fn working_day_calendar_with_holidays_and_bounds() {
         check(&mut s, formula, result);
     }
 }
+
+#[test]
+fn dated_returns_and_modern_match() {
+    let mut s = Sheet::default();
+    for (address, input) in [
+        ("A1", "-1000"),
+        ("A2", "400"),
+        ("A3", "700"),
+        ("B1", "=DATE(2025,1,1)"),
+        ("B2", "=DATE(2025,7,2)"),
+        ("B3", "=DATE(2026,1,1)"),
+        ("C1", "20"),
+        ("C2", "10"),
+        ("C3", "20"),
+        ("C4", "40"),
+        ("D1", "pear"),
+        ("D2", "apple"),
+        ("D3", "peach"),
+    ] {
+        s.set(addr(address), input).unwrap();
+    }
+    for (formula, expected) in [
+        ("=XNPV(0.1,A1:A3,B1:B3)", n(17.79846966377)),
+        ("=XIRR(A1:A3,B1:B3)", n(0.124176830749)),
+        ("=XNPV(XIRR(A1:A3,B1:B3),A1:A3,B1:B3)", n(0.)),
+        ("=IRR(A1:A3)", n(0.0602325267042627)),
+        ("=IRR(A2:A3)", e(CellError::Num)),
+        ("=XIRR(A1:A3,B1:B2)", e(CellError::Num)),
+        ("=XNPV(-1,A1:A3,B1:B3)", e(CellError::Num)),
+        ("=XMATCH(20,C1:C4)", n(1.)),
+        ("=XMATCH(20,C1:C4,0,-1)", n(3.)),
+        ("=XMATCH(25,C1:C4,-1)", n(1.)),
+        ("=XMATCH(25,C1:C4,1)", n(4.)),
+        ("=XMATCH(25,C1:C4)", e(CellError::NotAvailable)),
+        ("=XMATCH(20,C1:D3)", e(CellError::Value)),
+        ("=XMATCH(20,C1:C4,5)", e(CellError::Value)),
+        ("=XMATCH(\"pea*\",D1:D3,2,-1)", n(3.)),
+    ] {
+        check(&mut s, formula, expected);
+    }
+}
+
+#[test]
+fn return_and_xmatch_edge_cases() {
+    let mut s = Sheet::default();
+    for (address, input) in [
+        ("A1", "-100"),
+        ("A2", "110"),
+        ("A3", "text"),
+        ("B1", "=DATE(2025,1,1)"),
+        ("B2", "=DATE(2026,1,1)"),
+        ("B3", "0"),
+        ("C1", "10"),
+        ("C2", "20"),
+        ("C3", "30"),
+        ("D1", "30"),
+        ("D2", "20"),
+        ("D3", "10"),
+        ("E1", "apple"),
+        ("E2", "apricot"),
+        ("E3", "a*b"),
+        ("F1", "=1/0"),
+        ("F2", "1"),
+        ("G1", "-100"),
+        ("G2", "100"),
+        ("G3", "-100"),
+    ] {
+        s.set(addr(address), input).unwrap();
+    }
+    for (formula, expected) in [
+        ("=IRR(A1:A3)", n(0.1)),
+        ("=IRR(A1:A2,0.5)", n(0.1)),
+        ("=IRR(A1:A2,-1)", e(CellError::Num)),
+        ("=IRR()", e(CellError::Parse)),
+        ("=IRR(G1:G3)", e(CellError::Num)),
+        ("=IRR(F1:F2)", e(CellError::DivZero)),
+        ("=XIRR(A1:A2,B1:B2,0.8)", n(0.1)),
+        ("=XIRR(A1:A3,B1:B3)", e(CellError::Value)),
+        ("=XIRR(A1:A2,B2:B3)", e(CellError::Num)),
+        ("=XNPV(0,A1:A2,B1:B2)", n(10.)),
+        ("=XNPV(0,A1:A2,B1:B1)", e(CellError::Num)),
+        ("=XNPV(0,A1:A2,B1:B3)", e(CellError::Num)),
+        ("=XMATCH(20,C1:C3,0,2)", n(2.)),
+        ("=XMATCH(25,C1:C3,1,2)", n(3.)),
+        ("=XMATCH(25,C1:C3,-1,2)", n(2.)),
+        ("=XMATCH(25,D1:D3,1,-2)", n(1.)),
+        ("=XMATCH(25,D1:D3,-1,-2)", n(2.)),
+        ("=XMATCH(35,D1:D3,1,-2)", e(CellError::NotAvailable)),
+        ("=XMATCH(25,D1:D3,0,-2)", e(CellError::NotAvailable)),
+        ("=XMATCH(25,D1:D3,1,2)", e(CellError::Value)),
+        ("=XMATCH(20,C1:C3,0,3)", e(CellError::Value)),
+        ("=XMATCH(1,F1:F2)", e(CellError::DivZero)),
+        ("=XMATCH(\"ap\",E1:E3,2)", e(CellError::NotAvailable)),
+        ("=XMATCH(\"ap?le\",E1:E3,2)", n(1.)),
+        ("=XMATCH(\"a~*b\",E1:E3,2)", n(3.)),
+        ("=XMATCH(\"a*\",E1:E3,2,2)", e(CellError::Value)),
+        ("=XMATCH(1)", e(CellError::Parse)),
+    ] {
+        check(&mut s, formula, expected);
+    }
+}

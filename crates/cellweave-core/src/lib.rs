@@ -1184,7 +1184,10 @@ impl<'a> Parser<'a, '_, '_> {
                 address: range.first(),
             });
         }
-        if matches!(name.as_str(), "FILTER" | "SORT" | "UNIQUE" | "SEQUENCE") {
+        if matches!(
+            name.as_str(),
+            "FILTER" | "SORT" | "UNIQUE" | "SEQUENCE" | "TAKE" | "DROP" | "SORTBY"
+        ) {
             let args = self.arguments()?;
             return self.array_function(&name, &args);
         }
@@ -1221,6 +1224,7 @@ impl<'a> Parser<'a, '_, '_> {
                 | "MAXIFS"
                 | "INDEX"
                 | "MATCH"
+                | "XMATCH"
                 | "LET"
                 | "LEN"
                 | "UPPER"
@@ -1240,6 +1244,7 @@ impl<'a> Parser<'a, '_, '_> {
                 }
                 "INDEX" => self.index(&args),
                 "MATCH" => self.match_position(&args),
+                "XMATCH" => self.xmatch(&args),
                 "LET" => self.let_formula(&args),
                 _ => self.text_function(&name, &args),
             };

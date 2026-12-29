@@ -52,6 +52,9 @@ pub(super) fn supports(name: &str) -> bool {
             | "PV"
             | "FV"
             | "NPV"
+            | "IRR"
+            | "XIRR"
+            | "XNPV"
             | "VLOOKUP"
             | "HLOOKUP"
     )
@@ -149,6 +152,7 @@ impl Parser<'_, '_, '_> {
             "EDATE" | "EOMONTH" | "WEEKDAY" => self.calendar_extra(name, args),
             "WORKDAY" | "NETWORKDAYS" => self.working_days(name, args),
             "PMT" | "PV" | "FV" | "NPV" => self.financial(name, args),
+            "IRR" | "XIRR" | "XNPV" => self.return_formula(name, args),
             "VLOOKUP" | "HLOOKUP" => self.lookup_table(name, args),
             "AND" | "OR" => self.logical_group(name, args),
             "SUMPRODUCT" => self.sumproduct(args),
