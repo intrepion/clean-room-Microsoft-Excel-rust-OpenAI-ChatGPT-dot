@@ -734,7 +734,7 @@ impl Draw<'_> {
         let count = data.series.len().max(1) as f32;
         for (i, series) in data.series.iter().enumerate() {
             let ink = palette[i % palette.len()];
-            let mut previous = None;
+            let mut previous: Option<[f32; 2]> = None;
             for (j, value) in series.values.iter().enumerate() {
                 let Some(v) = value else {
                     previous = None;
@@ -779,10 +779,24 @@ impl Draw<'_> {
                             x.clamp(area.x + 2., area.x + area.w - 2.),
                             y.clamp(area.y + 2., area.y + area.h - 2.),
                         ];
-                        if kind == 2
-                            && let Some(last) = previous
-                        {
-                            self.segment(last, pt, ink);
+                        if let Some(last) = previous {
+                            if kind == 5 {
+                                let base = yy(0.);
+                                // Two triangles per adjacent pair; missing values break the area.
+                                let fill = ((ink & 0xfefefe) >> 1) + 0x7f7f7f;
+                                if (last[1] - base) * (pt[1] - base) < 0. {
+                                    let t = (base - last[1]) / (pt[1] - last[1]);
+                                    let cross = [last[0] + (pt[0] - last[0]) * t, base];
+                                    self.polygon([last, cross, [last[0], base]], fill);
+                                    self.polygon([cross, pt, [pt[0], base]], fill);
+                                } else {
+                                    self.polygon([last, pt, [pt[0], base]], fill);
+                                    self.polygon([last, [pt[0], base], [last[0], base]], fill);
+                                }
+                            }
+                            if matches!(kind, 2 | 5) {
+                                self.segment(last, pt, ink);
+                            }
                         }
                         self.rect(pt[0] - 2., pt[1] - 2., 4., 4., ink);
                         previous = Some(pt);

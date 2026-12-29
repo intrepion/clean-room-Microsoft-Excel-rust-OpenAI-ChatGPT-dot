@@ -34,7 +34,7 @@ sort/filter/freeze panes, find/replace, conditional fills, validation lists
 and chart creation/edit/removal. For advanced data tools, select data rows and use `sort-keys A asc, B desc` or `dedupe A,B`; select one literal-text column and use `split ,`, `split tab`, or `split space`. Select headers plus data for `filter-all A eq West | B ge 100`. Clear criteria with `unfilter`. The dialog lists command examples, and
 Ctrl/Cmd+F starts the find command. For example: select A1:C8, type
 `chart column Budget`, then use **Charts** to browse the live chart previews
-(Next/Enter advances; Escape closes). Native charts draw all five types in
+(Next/Enter advances; Escape closes). Native charts draw all six types (including single-series area) in
 raw wgpu. Source tables, formulas and presentation use the shared model.
 
 Known limits: the native interface is command-based for advanced tools, rather
@@ -76,3 +76,5 @@ Professional worksheet controls: `height 64`, `auto-height`, `hide-rows`,
 Use `table-sort Orders | B asc`, `table-filter Orders | A eq West`,
 or `table-unfilter Orders` to operate on a named table without selecting its
 range; headers and totals are preserved.
+
+Delimited file import auto-detects comma, tab, semicolon or pipe. The browser also offers a preview, explicit dialect selection and a literal-text option.

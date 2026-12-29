@@ -1284,7 +1284,8 @@ fn chart_limits_and_data_metadata_edge_cases() {
     let a = |s| Address::parse(s).unwrap();
     let r = |x, y| CellRange::new(a(x), a(y));
     for (range, kind, title) in [
-        (r("A1", "B2"), 5, "bad".into()),
+        (r("A1", "B2"), 6, "bad".into()),
+        (r("A1", "C2"), 5, "multi-series area".into()),
         (r("A1", "B2"), 0, "x".repeat(129)),
         (r("A1", "B2"), 0, "\0".into()),
         (r("A1", "B1"), 0, "row".into()),

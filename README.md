@@ -8,17 +8,17 @@ An original, clean-room spreadsheet application inspired by the general capabili
 
 - Offline-capable, keyboard-accessible browser worksheets with sparse addressing (A1 through XFD1048576), direct edits and a formula bar. The browser grid renders only the visible rows and columns; scroll normally or jump directly to an address without allocating the entire sheet.
 - Shared Rust formula engine: numbers, text, booleans, arithmetic, parentheses, references, SUM, AVERAGE, COUNT, MIN and MAX. Errors and circular references are represented as cell values.
-- Local save, portable formula-preserving workbook download, CSV import and values-only export, example spreadsheet.
+- Local save, portable formula-preserving workbook download, CSV/TSV/semicolon/pipe import with preview and literal text option, CSV values-only export, example spreadsheet.
 - Multiple named worksheets with stable identities, add/rename/reorder/delete, cross-sheet references and ranges, bounded undo/redo, and dependency-indexed incremental calculation in the browser and desktop.
 - Browser range selection, clipboard copy/cut/paste, drag fill, insert/delete axes, column resizing, merged cells, formatting and conditional fills, sort/filter/freeze panes, find/replace and validation dropdowns. The compact File/Edit/Format/Data ribbon keeps the sheet visible on phones; enter a range such as A1:B5 and use Edit for touch-friendly in-app clipboard operations.
 - Typed formulas with mixed/absolute references, comparisons, lazy IF, SUMIF/COUNTIF/SUMIFS/COUNTIFS, INDEX/MATCH, LET, exact XLOOKUP, text/date functions, scoped named ranges and autocomplete. [Professional formulas](docs/v05-milestone.md) cover math, statistics, logical/error handling, calendar, financial and vertical/horizontal lookup functions.
 - Dynamic array FILTER, SORT, UNIQUE and SEQUENCE, composable scalar and array formulas, spill ranges, collisions and references such as A1#. Spilled cells are calculated, not writable inputs.
 - Structured tables with editable totals, automatic adjacent row expansion, banded styling and named column/current-row references. Live pivot summaries group on one or two columns with five aggregation options, filters, chart previews and values-only worksheet snapshots.
-- Browser charts (column/bar/line/pie/scatter) update automatically from their source table; household budget and sales dashboard examples.
-- Bounded standard XLSX interchange for supported cells, formulas, worksheets, styles and charts; [exact compatibility limits](docs/xlsx.md). Native desktop uses the same XLSX codec, with range editing, internal clipboard, variable row/column geometry, frozen/filter views, worksheet commands and all five raw-wgpu chart previews. The web UI is still the leading client (system clipboard, UI controls, full font styling and autocomplete).
+- Browser charts (column/bar/line/pie/scatter/area) update automatically from their source table; household budget and sales dashboard examples, plus reusable annual cash flow and project tracker templates.
+- Bounded standard XLSX interchange for supported cells, formulas, worksheets, styles and charts; [exact compatibility limits](docs/xlsx.md). Native desktop uses the same XLSX codec, with range editing, internal clipboard, variable row/column geometry, frozen/filter views, worksheet commands and all six raw-wgpu chart previews. The web UI is still the leading client (system clipboard, UI controls, full font styling and autocomplete).
 - Original UI, no spreadsheet UI framework and no third-party calculation library.
 
-The browser and desktop open legacy v1 and v2 workbooks; v3 preserves sparse presentation metadata; v4 preserves named ranges, tables and pivot definitions; v5 adds sparse worksheet layout, numeric validation and richer conditional formatting. Legacy iOS/Android candidate clients remain single-sheet and reject newer formats rather than silently discard sheets. Macros and collaboration are not implemented. v0.5 is a development milestone; public downloadable releases remain at the previous version until v1.0. See [desktop](crates/cellweave-desktop/README.md), [iOS/iPadOS](ios/README.md) and [Android](android/README.md) build instructions.
+The browser and desktop open legacy v1 and v2 workbooks; v3 preserves sparse presentation metadata; v4 preserves named ranges, tables and pivot definitions; v5 adds sparse worksheet layout, numeric validation and richer conditional formatting. Legacy iOS/Android candidate clients remain single-sheet and reject newer formats rather than silently discard sheets. Macros and collaboration are not implemented. v0.6 is a development milestone; public downloadable releases remain at the previous version until v1.0. See [desktop](crates/cellweave-desktop/README.md), [iOS/iPadOS](ios/README.md) and [Android](android/README.md) build instructions.
 
 [Native release candidate and signing plan](docs/releases.md) · [GitHub Releases](https://github.com/intrepion/clean-room-Microsoft-Excel-rust-OpenAI-ChatGPT-dot/releases)
 
@@ -83,7 +83,7 @@ validation, explicit conditional scales and bars, grouped/hidden axes, and
 reproducible formula results are all exercised. The workbook is offline-cached
 and supports standard XLSX export. It is generated with
 `python3 scripts/generate-professional-example.py`; all figures are fictional.
-See [the v0.5 milestone notes](docs/v05-milestone.md) for compatibility limits.
+See [the v0.6 milestone notes](docs/v06-milestone.md) and [v0.5 notes](docs/v05-milestone.md) for compatibility limits.
 
 ### Northstar field supply (business analytics example)
 

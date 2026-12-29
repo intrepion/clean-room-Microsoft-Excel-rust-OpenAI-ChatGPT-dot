@@ -23,6 +23,8 @@ mutants=[
  ('axis_layout.rs','collapse_inversion','groups[i].collapsed = collapsed;','groups[i].collapsed = !collapsed;'),
  ('rich_conditions.rs','scale_reversal','let ratio = self.fraction(*n);','let ratio = 1. - self.fraction(*n);'),
  ('presentation.rs','numeric_minimum','n.is_finite() && n >= min && n <= max','n.is_finite() && n <= min && n <= max'),
+ ('lib.rs','delimited_literal_bypass','if text_only && !field.is_empty() {','if !text_only && !field.is_empty() {'),
+ ('lib.rs','delimited_dialect_inversion','width > best.0','width < best.0'),
  ('workbook.rs','sort_table_header','Address::new(table.range.first().row() + 1, table.range.first().col())','Address::new(table.range.first().row(), table.range.first().col())'),
 ]
 out=root/'target/mutation'

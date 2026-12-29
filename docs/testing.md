@@ -108,3 +108,27 @@ WASM 1914/1914 and 184/184; workbook 988/1004 and 76/82; desktop
   for all eight overview metrics match. No direct Excel GUI result is claimed.
 - Omarchy ARM64 native smoke digest unchanged; real offscreen GL data-bar
   crop changed repeatably, five chart types and formula repaint passed.
+
+### v0.6 workbook interchange and analysis
+
+- Native pivot tests independently validate supported caches, literal headers,
+  multiple pivots, cache record indexes, unsupported shapes and fallback
+  reports. The optional UNO verifier uses only a synthetic local workbook,
+  refreshes the editable DataPilot, then reimports it using the Rust codec.
+- Delimited parser/dialect tests cover multiline quoting, numeric/formula
+  literal preservation, bounded preview and invalid input without mutation.
+  Two deterministic mutation faults (dialect selection and literal mode)
+  must be killed by these tests.
+- Browser tests exercise all six chart types, native pivot XLSX round-trip
+  and changed source cells, view-only pivot sorting/percentage display,
+  import preview/cancel/undo, and both reusable templates offline.
+- Native release-mode GL offscreen rendering verifies distinct, repeatable
+  pixel hashes and data-dependent redraw for all six chart types. Hosted
+  candidate verification remains unchanged. No personal Mac or Windows
+  hardware is required for this development milestone.
+- To check a real prior deployment artifact instead of the synthetic
+  service-worker regression fixture, extract the trusted old Pages artifact
+  into a private directory, build the current web app at the same base,
+  and run `CELLWEAVE_BASE=/clean-room-Microsoft-Excel-rust-OpenAI-ChatGPT-dot/ node tools/verify-upgrade.mjs OLD_DIST dist` from `web/`.
+  This runs an isolated local server, saves a workbook in v0.5, changes the
+  served artifact to v0.6 and checks the saved formulas through offline reload.

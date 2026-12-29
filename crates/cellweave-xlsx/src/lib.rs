@@ -4,6 +4,7 @@ use cellweave_core::{Address, CellStyle, MAX_SHEETS, Sheet, Workbook};
 mod charts;
 mod dynamic;
 mod names;
+mod pivots;
 mod sheet_options;
 mod styles;
 mod tables;
@@ -377,6 +378,7 @@ fn parse_sheet(
     styles: &[Option<CellStyle>],
     dxfs: &[Option<u32>],
     dynamic_metadata: bool,
+    pivot_output: &[cellweave_core::CellRange],
 ) -> Result<Sheet> {
     if root.name != "worksheet" {
         return Err(XlsxError::Xml);
@@ -397,11 +399,13 @@ fn parse_sheet(
                 .unwrap_or("0")
                 .parse::<usize>()
                 .map_err(|_| XlsxError::Xml)?;
-            let style = styles
-                .get(style)
-                .copied()
-                .flatten()
-                .ok_or(XlsxError::Unsupported)?;
+            let style = match *styles.get(style).ok_or(XlsxError::Unsupported)? {
+                Some(style) => style,
+                None if pivot_output.iter().any(|range| range.contains(address)) => {
+                    CellStyle::default()
+                }
+                None => return Err(XlsxError::Unsupported),
+            };
             sheet
                 .set_style(address, style)
                 .map_err(|_| XlsxError::Workbook)?;
@@ -506,10 +510,9 @@ pub fn decode_xlsx(bytes: &[u8]) -> Result<Workbook> {
     } else {
         false
     };
-    let mut sheets = Vec::new();
-    let mut table_specs = Vec::new();
+    let mut sheet_parts = Vec::new();
     for node in workbook.require("sheets")?.named("sheet") {
-        if sheets.len() >= MAX_SHEETS {
+        if sheet_parts.len() >= MAX_SHEETS {
             return Err(XlsxError::Limit);
         }
         let name = node.attr("name").ok_or(XlsxError::Xml)?;
@@ -524,23 +527,59 @@ pub fn decode_xlsx(bytes: &[u8]) -> Result<Workbook> {
         if kind != &format!("{REL}/worksheet") {
             return Err(XlsxError::Unsupported);
         }
+        sheet_parts.push((
+            (sheet_parts.len() + 1) as u32,
+            name.to_owned(),
+            target.to_owned(),
+        ));
+    }
+    let imported = pivots::read(&package, &workbook, &rels, &sheet_parts)?;
+    let mut sheets = Vec::new();
+    let mut table_specs = Vec::new();
+    for (sheet_id, name, target) in &sheet_parts {
         let root = package.xml(target)?;
-        let mut sheet = parse_sheet(&root, &shared, &styles, &dxfs, dynamic_metadata)?;
+        let locations = imported
+            .iter()
+            .filter(|p| p.report == *sheet_id)
+            .map(|p| p.location)
+            .collect::<Vec<_>>();
+        let mut sheet = parse_sheet(&root, &shared, &styles, &dxfs, dynamic_metadata, &locations)?;
         charts::read(&package, target, &root, name, &mut sheet)?;
-        let sheet_id = (sheets.len() + 1) as u32;
         tables::read(
             &package,
             target,
             &root,
-            sheet_id,
+            *sheet_id,
             &mut sheet,
             &mut table_specs,
         )?;
-        sheets.push((sheet_id, name.to_owned(), sheet));
+        sheets.push((*sheet_id, name.clone(), sheet));
+    }
+    let mut pivot_specs = Vec::new();
+    for mut p in imported {
+        let source = &sheets
+            .iter()
+            .find(|(id, _, _)| *id == p.spec.sheet)
+            .ok_or(XlsxError::Workbook)?
+            .2;
+        let first = p.spec.range.first();
+        if p.headers.iter().enumerate().any(|(i, h)| {
+            let raw = source
+                .input(Address::new(first.row(), first.col() + i as u32).expect("validated width"));
+            raw.strip_prefix('\'').unwrap_or(raw) != h
+        }) {
+            continue;
+        }
+        p.spec.table = table_specs
+            .iter()
+            .find(|t| t.sheet == p.spec.sheet && t.range == p.spec.range)
+            .map(|t| t.name.clone());
+        pivot_specs.push(p.spec);
     }
     let names = names::read(&workbook, &sheets)?;
     names::read_print_areas(&workbook, &mut sheets)?;
-    Workbook::from_sheets_with_metadata(sheets, names, table_specs).map_err(|_| XlsxError::Workbook)
+    Workbook::from_sheets_with_analytics(sheets, names, table_specs, pivot_specs)
+        .map_err(|_| XlsxError::Workbook)
 }
 fn xml_text(text: &str) -> Result<String> {
     if text
@@ -569,11 +608,11 @@ fn add_part(
     zip.write_all(text.as_bytes())
         .map_err(|_| XlsxError::Package)
 }
-/// Excel-native pivot caches are not emitted; export a separate ordinary
-/// worksheet and chart for each live Cellweave analysis without altering it.
+/// Export supported worksheet-based pivots as editable native reports. Other
+/// pivot layouts keep the existing separate values-only report and chart.
 pub fn encode_xlsx(book: &Workbook) -> Result<Vec<u8>> {
     if book.pivots().next().is_none() {
-        return encode_plain_xlsx(book);
+        return encode_plain_xlsx(book, &[]);
     }
     let mut sheets: Vec<_> = book
         .sheets()
@@ -585,6 +624,7 @@ pub fn encode_xlsx(book: &Workbook) -> Result<Vec<u8>> {
         .max()
         .ok_or(XlsxError::Workbook)?;
     let mut serial = 0;
+    let mut native = Vec::new();
     for p in book.pivots() {
         if sheets.len() >= MAX_SHEETS {
             return Err(XlsxError::Limit);
@@ -600,6 +640,12 @@ pub fn encode_xlsx(book: &Workbook) -> Result<Vec<u8>> {
                 break candidate;
             }
         };
+        if let Some(plan) = pivots::NativePivot::prepare(book, p, next) {
+            let sheet = plan.snapshot(book)?;
+            sheets.push((next, name, sheet));
+            native.push(plan);
+            continue;
+        }
         let data = book.pivot_data(&p.name).map_err(|_| XlsxError::Workbook)?;
         let mut sheet = Sheet::default();
         for (r, row) in data.snapshot_rows().into_iter().enumerate() {
@@ -630,9 +676,9 @@ pub fn encode_xlsx(book: &Workbook) -> Result<Vec<u8>> {
         book.tables().cloned().collect(),
     )
     .map_err(|_| XlsxError::Limit)?;
-    encode_plain_xlsx(&export)
+    encode_plain_xlsx(&export, &native)
 }
-fn encode_plain_xlsx(book: &Workbook) -> Result<Vec<u8>> {
+fn encode_plain_xlsx(book: &Workbook, native: &[pivots::NativePivot]) -> Result<Vec<u8>> {
     use fmt::Write as _;
     let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
     let mut total = 0;
@@ -643,6 +689,7 @@ fn encode_plain_xlsx(book: &Workbook) -> Result<Vec<u8>> {
         r#"<workbook xmlns="{NS}" xmlns:r="{REL}"><bookViews><workbookView/></bookViews><sheets>"#
     );
     let mut rels = format!(r#"<Relationships xmlns="{PKG_REL}">"#);
+    let mut caches = String::new();
     let styles = styles::write_styles(book)?;
     types.push_str(r#"<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>"#);
     write!(
@@ -678,7 +725,7 @@ fn encode_plain_xlsx(book: &Workbook) -> Result<Vec<u8>> {
         + 5
         + book.tables().count() * 2
         + usize::from(has_dynamic);
-    if count > MAX_PARTS {
+    if count + native.len() * 5 > MAX_PARTS {
         return Err(XlsxError::Limit);
     }
     let mut serial = 0;
@@ -877,6 +924,15 @@ fn encode_plain_xlsx(book: &Workbook) -> Result<Vec<u8>> {
             &mut xml,
             &mut sheet_rels,
         )?;
+        for (index, pivot) in native.iter().enumerate().filter(|(_, p)| p.report() == id) {
+            pivot.write(
+                (&mut zip, &mut total, &mut types),
+                &mut rels,
+                &mut caches,
+                &mut sheet_rels,
+                index + 1,
+            )?;
+        }
         if !sheet_rels.is_empty() {
             add_part(
                 &mut zip,
@@ -896,7 +952,11 @@ fn encode_plain_xlsx(book: &Workbook) -> Result<Vec<u8>> {
     types.push_str("</Types>");
     wb.push_str("</sheets>");
     names::write(&mut wb, book)?;
-    wb.push_str(r#"<calcPr fullCalcOnLoad="1" forceFullCalc="1"/></workbook>"#);
+    wb.push_str(r#"<calcPr fullCalcOnLoad="1" forceFullCalc="1"/>"#);
+    if !caches.is_empty() {
+        write!(wb, "<pivotCaches>{caches}</pivotCaches>").unwrap();
+    }
+    wb.push_str("</workbook>");
     rels.push_str("</Relationships>");
     add_part(&mut zip, "[Content_Types].xml", &types, &mut total)?;
     add_part(
@@ -1176,7 +1236,7 @@ mod tests {
         }
     }
     #[test]
-    fn rich_workbook_roundtrip_and_five_chart_types() {
+    fn rich_workbook_roundtrip_and_six_chart_types() {
         use cellweave_core::{CellRange, ChartSpec, ConditionalRule, FilterRule, ValidationRule};
         let mut sheet = Sheet::default();
         for (pos, v) in [
@@ -1240,11 +1300,11 @@ mod tests {
                 FilterRule::new(CellRange::new(a("A1"), a("C3")), 0, "1".into()).unwrap(),
             ))
             .unwrap();
-        for kind in 0..5 {
+        for kind in 0..6 {
             sheet
                 .add_chart(
                     ChartSpec::new(
-                        CellRange::new(a("A1"), a("C3")),
+                        CellRange::new(a("A1"), a(if kind == 5 { "B3" } else { "C3" })),
                         kind,
                         format!("Chart {kind} & 猫"),
                     )
@@ -1285,7 +1345,7 @@ mod tests {
             t.charts().collect::<Vec<_>>()
         );
         assert_eq!(loaded.hidden_rows(1).unwrap(), vec![2]);
-        for i in 0..5 {
+        for i in 0..6 {
             assert_eq!(
                 book.chart_data(1, i).unwrap(),
                 loaded.chart_data(1, i).unwrap()
@@ -1459,7 +1519,7 @@ mod pivot_export_tests {
             column_group: None,
             value: 1,
             aggregate: 0,
-            filter: None,
+            filter: Some((0, "West".into())),
             table: None,
         })
         .unwrap();

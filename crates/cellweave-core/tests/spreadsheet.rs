@@ -493,3 +493,32 @@ fn let_lexical_scope_and_dependency_tracking() {
         assert_eq!(value(&s, "B1"), Value::Error(error), "{formula}");
     }
 }
+
+#[test]
+fn delimited_dialects_preview_and_literal_import() {
+    use cellweave_core::{delimited_preview, detect_delimiter};
+    for separator in [',', '\t', ';', '|'] {
+        let text = format!(
+            "Name{separator}Amount\r\n\"A{separator}B\"{separator}001\r\n\"line\n2\"{separator}=1+2\r\n"
+        );
+        assert_eq!(detect_delimiter(&text), separator);
+        let preview = delimited_preview(&text, separator).unwrap();
+        assert_eq!(preview[1], [format!("A{separator}B"), "001".into()]);
+        assert_eq!(preview[2], ["line\n2", "=1+2"]);
+        let typed = Sheet::from_delimited(&text, separator, false).unwrap();
+        assert_eq!(value(&typed, "B3"), Value::Number(3.));
+        let literal = Sheet::from_delimited(&text, separator, true).unwrap();
+        assert_eq!(value(&literal, "B2"), Value::Text("001".into()));
+        assert_eq!(value(&literal, "B3"), Value::Text("=1+2".into()));
+    }
+    assert_eq!(detect_delimiter("one\ntwo"), ',');
+    assert_eq!(detect_delimiter("a;b;c\nx;y"), ',');
+    assert!(delimited_preview("\"bad", ';').is_err());
+    assert!(delimited_preview("x", ':').is_err());
+    let input = ("a,".repeat(9) + "c\n").repeat(9);
+    let rows = delimited_preview(&input, ',').unwrap();
+    assert_eq!(rows.len(), 8);
+    assert!(rows.iter().all(|r| r.len() == 8));
+    assert!(Sheet::from_delimited("a;\"bad", ';', true).is_err());
+    assert!(Sheet::from_delimited("a;", ';', true).is_ok());
+}
