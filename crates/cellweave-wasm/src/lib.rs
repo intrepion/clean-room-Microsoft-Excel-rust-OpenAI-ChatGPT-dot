@@ -1359,3 +1359,94 @@ mod xlsx_abi {
         });
     }
 }
+
+#[unsafe(no_mangle)]
+pub extern "C" fn cw_define_name(r1: u32, c1: u32, r2: u32, c2: u32, scope: u32) -> u32 {
+    STATE.with_borrow_mut(|s| {
+        let (Some(a), Some(b)) = (Address::new(r1, c1), Address::new(r2, c2)) else {
+            return 0;
+        };
+        let Ok(name) = std::str::from_utf8(&s.input) else {
+            return 0;
+        };
+        u32::from(
+            s.book
+                .define_name(
+                    name,
+                    (scope != 0).then_some(scope),
+                    s.active,
+                    cellweave_core::CellRange::new(a, b),
+                )
+                .is_ok(),
+        )
+    })
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn cw_remove_name(scope: u32) -> u32 {
+    STATE.with_borrow_mut(|s| {
+        let Ok(name) = std::str::from_utf8(&s.input) else {
+            return 0;
+        };
+        u32::from(
+            s.book
+                .remove_name(name, (scope != 0).then_some(scope))
+                .is_ok(),
+        )
+    })
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn cw_names() -> *const u8 {
+    STATE.with_borrow_mut(|s| {
+        s.output.clear();
+        for name in s.book.named_ranges() {
+            let record = format!(
+                "{}\t{}\t{}\t{}\t{}\n",
+                name.name,
+                name.scope.unwrap_or(0),
+                name.sheet,
+                name.range.first(),
+                name.range.last()
+            );
+            s.output.extend_from_slice(record.as_bytes());
+        }
+        s.output.as_ptr()
+    })
+}
+
+#[cfg(test)]
+mod name_tests {
+    use super::*;
+    fn input(data: &[u8]) {
+        cw_input(data.len());
+        STATE.with_borrow_mut(|s| s.input.copy_from_slice(data));
+    }
+    #[test]
+    fn name_host_buffers_and_validation() {
+        cw_clear();
+        input(b"4");
+        assert_eq!(cw_set(0, 0), 1);
+        input(b"Revenue");
+        assert_eq!(cw_define_name(0, 0, 0, 0, 0), 1);
+        assert_eq!(cw_define_name(0, 0, 0, 0, 1), 1);
+        assert_eq!(cw_define_name(0, 0, 0, 0, 999), 0);
+        assert_eq!(cw_define_name(u32::MAX, 0, 0, 0, 0), 0);
+        assert_eq!(cw_define_name(0, 0, 0, u32::MAX, 0), 0);
+        cw_names();
+        STATE.with_borrow(|s| {
+            assert_eq!(s.output, b"Revenue\t0\t1\tA1\tA1\nRevenue\t1\t1\tA1\tA1\n")
+        });
+        input(b"=Revenue*2");
+        assert_eq!(cw_set(0, 1), 1);
+        cw_get(0, 1, 0);
+        STATE.with_borrow(|s| assert_eq!(s.output, b"8"));
+        input(b"Revenue");
+        assert_eq!(cw_remove_name(1), 1);
+        assert_eq!(cw_remove_name(1), 0);
+        assert_eq!(cw_remove_name(0), 1);
+        cw_names();
+        assert_eq!(cw_output_len(), 0);
+        input(&[255]);
+        assert_eq!(cw_define_name(0, 0, 0, 0, 0), 0);
+        assert_eq!(cw_remove_name(0), 0);
+    }
+}

@@ -1358,3 +1358,105 @@ fn chart_limits_and_data_metadata_edge_cases() {
     book.edit_axis(id, Axis::Row, 19, false).unwrap();
     assert_eq!(book.sheet(id).unwrap().validations().count(), 0);
 }
+
+#[test]
+fn advanced_formulas_recalculate_after_cross_sheet_changes() {
+    let mut book = Workbook::default();
+    let sheet = book.first_sheet();
+    let sales = book.add_sheet("Transactions").unwrap();
+    let a = |s| Address::parse(s).unwrap();
+    book.set(sales, a("A1"), "West").unwrap();
+    book.set(sales, a("A2"), "East").unwrap();
+    book.set(sales, a("B1"), "4").unwrap();
+    book.set(sales, a("B2"), "6").unwrap();
+    book.set(
+        sheet,
+        a("A1"),
+        "=LET(revenue,SUMIFS(Transactions!B1:B2,Transactions!A1:A2,\"West\"),revenue*2)",
+    )
+    .unwrap();
+    book.set(
+        sheet,
+        a("A2"),
+        "=INDEX(Transactions!B1:B2,MATCH(\"East\",Transactions!A1:A2,0))",
+    )
+    .unwrap();
+    assert_eq!(book.value(sheet, a("A1")), Value::Number(8.));
+    assert_eq!(book.value(sheet, a("A2")), Value::Number(6.));
+    book.set(sales, a("A2"), "West").unwrap();
+    assert_eq!(book.value(sheet, a("A1")), Value::Number(20.));
+    assert_eq!(
+        book.value(sheet, a("A2")),
+        Value::Error(CellError::NotAvailable)
+    );
+    book.undo().unwrap();
+    assert_eq!(book.value(sheet, a("A1")), Value::Number(8.));
+    assert_eq!(book.value(sheet, a("A2")), Value::Number(6.));
+}
+
+#[test]
+fn named_ranges_scope_dependency_history_and_structural_edits() {
+    let mut book = Workbook::default();
+    let first = book.first_sheet();
+    let data = book.add_sheet("Data").unwrap();
+    let a = |s| Address::parse(s).unwrap();
+    let region = |x, y| cellweave_core::CellRange::new(a(x), a(y));
+    book.set(data, a("A1"), "10").unwrap();
+    book.set(data, a("A2"), "20").unwrap();
+    book.define_name("Revenue", None, data, region("A1", "A2"))
+        .unwrap();
+    book.define_name("UnitPrice", None, data, region("A1", "A1"))
+        .unwrap();
+    book.define_name("Revenue", Some(data), data, region("A2", "A2"))
+        .unwrap();
+    book.set(first, a("A1"), "=SUM(revenue)+UnitPrice").unwrap();
+    book.set(data, a("B1"), "=SUM(Revenue)").unwrap();
+    book.set(first, a("A2"), "=INDEX(Revenue,2)").unwrap();
+    assert_eq!(book.value(first, a("A1")), Value::Number(40.));
+    assert_eq!(book.value(data, a("B1")), Value::Number(20.));
+    assert_eq!(book.value(first, a("A2")), Value::Number(20.));
+    book.set(data, a("A2"), "30").unwrap();
+    assert_eq!(book.value(first, a("A1")), Value::Number(50.));
+    assert_eq!(book.value(data, a("B1")), Value::Number(30.));
+    book.edit_axis(data, cellweave_core::Axis::Row, 1, true)
+        .unwrap();
+    assert_eq!(book.value(first, a("A1")), Value::Number(50.));
+    assert_eq!(book.value(first, a("A2")), Value::Number(0.));
+    book.undo().unwrap();
+    assert_eq!(book.value(first, a("A2")), Value::Number(30.));
+    let names: Vec<_> = book.named_ranges().collect();
+    assert_eq!(names.len(), 3);
+    book.remove_name("revenue", None).unwrap();
+    assert_eq!(book.value(first, a("A1")), Value::Error(CellError::Ref));
+    book.undo().unwrap();
+    assert_eq!(book.value(first, a("A1")), Value::Number(50.));
+    book.rename_sheet(data, "Sales").unwrap();
+    assert_eq!(book.value(first, a("A1")), Value::Number(50.));
+    book.move_range(data, region("A1", "A2"), first, a("C1"))
+        .unwrap();
+    assert_eq!(book.value(first, a("A1")), Value::Number(50.));
+    assert_eq!(book.value(data, a("B1")), Value::Number(30.));
+    book.undo().unwrap();
+    book.delete_sheet(data).unwrap();
+    assert_eq!(book.named_ranges().count(), 0);
+    assert_eq!(book.value(first, a("A1")), Value::Error(CellError::Ref));
+    book.undo().unwrap();
+    assert_eq!(book.value(first, a("A1")), Value::Number(50.));
+    assert!(
+        book.define_name("B1", None, first, region("A1", "A1"))
+            .is_err()
+    );
+    assert!(
+        book.define_name("Bad Scope", None, first, region("A1", "A1"))
+            .is_err()
+    );
+    assert!(
+        book.define_name("Revenue", Some(999), first, region("A1", "A1"))
+            .is_err()
+    );
+    assert!(
+        book.define_name("Revenue", None, 999, region("A1", "A1"))
+            .is_err()
+    );
+    assert!(book.remove_name("missing", None).is_err());
+}

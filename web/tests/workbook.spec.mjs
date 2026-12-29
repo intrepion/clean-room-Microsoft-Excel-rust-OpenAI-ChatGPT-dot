@@ -426,3 +426,26 @@ test('touch-friendly address range and edit ribbon copy, cut, paste and clear wi
    await page.getByLabel('Go to cell').fill('A1:XFD1048576');await page.getByRole('button',{name:'Go',exact:true}).tap();await expect(page.locator('#result')).toContainText('Range exceeds');
  }finally{await page.close();}
 });
+
+test('advanced formulas and named ranges persist across save, reload and XLSX interchange',async({page})=>{
+ await ready(page);await edit(page,0,0,'West');await edit(page,1,0,'East');await edit(page,0,1,'4');await edit(page,1,1,'6');
+ await page.getByLabel('Go to cell').fill('B1:B2');await page.getByRole('button',{name:'Go',exact:true}).click();
+ await ribbon(page,'Data');await page.getByRole('button',{name:'Name manager',exact:true}).click();
+ await page.getByLabel('Range name').fill('Revenue');await page.getByRole('button',{name:'Define name',exact:true}).click();
+ await expect(page.getByRole('dialog').getByText('Defined Revenue.')).toBeVisible();
+ await page.getByRole('button',{name:'Close',exact:true}).click();
+ await edit(page,0,2,'=LET(total,SUM(Revenue),total*2)');await expect(cell(page,0,2)).toHaveText('20');
+ await edit(page,1,2,'=SUMIFS(Revenue,A1:A2,"West")');await expect(cell(page,1,2)).toHaveText('4');
+ await edit(page,2,2,'=INDEX(Revenue,MATCH("East",A1:A2,0))');await expect(cell(page,2,2)).toHaveText('6');
+ await page.getByRole('button',{name:'Save locally'}).click();await page.reload();await ready(page);
+ await expect(cell(page,0,2)).toHaveText('20');
+ await ribbon(page,'File');
+ const [download]=await Promise.all([page.waitForEvent('download'),page.getByRole('button',{name:'Download XLSX',exact:true}).click()]);
+ const path=await download.path();await page.locator('#xlsx-import').setInputFiles(path);
+ await expect(cell(page,0,2)).toHaveText('20');await expect(cell(page,2,2)).toHaveText('6');
+ await ribbon(page,'Data');await page.getByRole('button',{name:'Name manager',exact:true}).click();
+ await expect(page.getByRole('dialog').getByText('Sheet1!B1:B2',{exact:true})).toBeVisible();
+ await page.getByRole('button',{name:'Delete Revenue',exact:true}).click();await page.getByRole('button',{name:'Close',exact:true}).click();
+ await expect(cell(page,0,2)).toHaveText('#REF!');
+ await page.getByRole('button',{name:'Undo',exact:true}).click();await expect(cell(page,0,2)).toHaveText('20');
+});

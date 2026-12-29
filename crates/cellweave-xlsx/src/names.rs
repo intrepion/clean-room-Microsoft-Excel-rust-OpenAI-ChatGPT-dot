@@ -1,0 +1,191 @@
+//! OOXML workbook-level and local defined names for rectangular absolute ranges.
+use super::{Address, Node, Result, Sheet, Workbook, XlsxError, xml_text};
+use cellweave_core::{CellRange, MAX_NAMES, NamedRange, SheetId};
+use std::fmt::Write;
+
+fn absolute_address(text: &str) -> Option<Address> {
+    let (col, row) = text.strip_prefix('$')?.split_once('$')?;
+    Address::parse(&format!("{col}{row}"))
+}
+fn qualified_range(
+    text: &str,
+    sheets: &[(SheetId, String, Sheet)],
+) -> Result<(SheetId, CellRange)> {
+    let (sheet, range) = text.trim().rsplit_once('!').ok_or(XlsxError::Unsupported)?;
+    let name = if let Some(quoted) = sheet.strip_prefix('\'') {
+        let inner = quoted.strip_suffix('\'').ok_or(XlsxError::Unsupported)?;
+        let decoded = inner.replace("''", "'");
+        if decoded.replace('\'', "''") != inner {
+            return Err(XlsxError::Unsupported);
+        }
+        decoded
+    } else {
+        sheet.to_owned()
+    };
+    let (id, _, _) = sheets
+        .iter()
+        .find(|(_, s, _)| s.eq_ignore_ascii_case(&name))
+        .ok_or(XlsxError::Workbook)?;
+    let (first, last) = range.split_once(':').unwrap_or((range, range));
+    let first = absolute_address(first).ok_or(XlsxError::Unsupported)?;
+    let last = absolute_address(last).ok_or(XlsxError::Unsupported)?;
+    Ok((*id, CellRange::new(first, last)))
+}
+
+pub(super) fn read(
+    workbook: &Node,
+    sheets: &[(SheetId, String, Sheet)],
+) -> Result<Vec<NamedRange>> {
+    let mut names = Vec::new();
+    if let Some(container) = workbook.child("definedNames") {
+        for item in container.named("definedName") {
+            let name = item.attr("name").ok_or(XlsxError::Xml)?;
+            // Built-in print/filter names have dedicated sheet options and are
+            // not exposed as ordinary formula names.
+            if name.starts_with("_xlnm.") {
+                continue;
+            }
+            if names.len() >= MAX_NAMES {
+                return Err(XlsxError::Limit);
+            }
+            let scope = item
+                .attr("localSheetId")
+                .map(|s| {
+                    let index = s.parse::<usize>().map_err(|_| XlsxError::Xml)?;
+                    sheets
+                        .get(index)
+                        .map(|(id, _, _)| *id)
+                        .ok_or(XlsxError::Workbook)
+                })
+                .transpose()?;
+            let (sheet, range) = qualified_range(&item.text, sheets)?;
+            names.push(NamedRange {
+                name: name.to_owned(),
+                scope,
+                sheet,
+                range,
+            });
+        }
+    }
+    Ok(names)
+}
+fn absolute(a: Address) -> String {
+    let text = a.to_string();
+    let split = text.bytes().take_while(u8::is_ascii_alphabetic).count();
+    format!("${}${}", &text[..split], &text[split..])
+}
+pub(super) fn write(xml: &mut String, book: &Workbook) -> Result<()> {
+    if book.named_ranges().next().is_none() {
+        return Ok(());
+    }
+    xml.push_str("<definedNames>");
+    for name in book.named_ranges() {
+        write!(xml, r#"<definedName name="{}""#, xml_text(&name.name)?).unwrap();
+        if let Some(scope) = name.scope {
+            let index = book
+                .sheets()
+                .position(|(id, _, _)| id == scope)
+                .expect("validated scope");
+            write!(xml, r#" localSheetId="{index}""#).unwrap();
+        }
+        let (_, sheet, _) = book
+            .sheets()
+            .find(|(id, _, _)| *id == name.sheet)
+            .expect("validated name target");
+        let mut reference = format!(
+            "'{}'!{}",
+            sheet.replace('\'', "''"),
+            absolute(name.range.first())
+        );
+        if name.range.first() != name.range.last() {
+            write!(reference, ":{}", absolute(name.range.last())).unwrap();
+        }
+        write!(xml, ">{}</definedName>", xml_text(&reference)?).unwrap();
+    }
+    xml.push_str("</definedNames>");
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{decode_xlsx, encode_xlsx, parse_xml};
+    #[test]
+    fn names_are_independently_parseable_and_preserve_scope() {
+        let mut book = Workbook::default();
+        let first = book.first_sheet();
+        let target = book.add_sheet("O'Brien").unwrap();
+        let a = |s| Address::parse(s).unwrap();
+        book.set(target, a("B2"), "5").unwrap();
+        book.set(target, a("B3"), "7").unwrap();
+        book.define_name("Revenue", None, target, CellRange::new(a("B2"), a("B3")))
+            .unwrap();
+        book.define_name(
+            "Revenue",
+            Some(target),
+            target,
+            CellRange::new(a("B2"), a("B2")),
+        )
+        .unwrap();
+        book.set(first, a("A1"), "=SUM(Revenue)").unwrap();
+        book.set(target, a("A1"), "=Revenue").unwrap();
+        let bytes = encode_xlsx(&book).unwrap();
+        let reopened = decode_xlsx(&bytes).unwrap();
+        assert_eq!(reopened.named_ranges().count(), 2);
+        assert_eq!(reopened.value(first, a("A1")).to_string(), "12");
+        assert_eq!(reopened.value(target, a("A1")).to_string(), "5");
+        let sheets = vec![(target, "O'Brien".into(), Sheet::default())];
+        let (id, range) = qualified_range("'O''Brien'!$B$2:$B$3", &sheets).unwrap();
+        assert_eq!(id, target);
+        assert_eq!(range, CellRange::new(a("B2"), a("B3")));
+        for (text, expected) in [
+            ("SUM(A1:A2)", XlsxError::Unsupported),
+            ("'O''Brien!$A$1", XlsxError::Unsupported),
+            ("'O'Brien'!$A$1", XlsxError::Unsupported),
+            ("Other!$A$1", XlsxError::Workbook),
+            ("'O''Brien'!A1", XlsxError::Unsupported),
+            ("'O''Brien'!$A$1:B2", XlsxError::Unsupported),
+        ] {
+            assert_eq!(
+                qualified_range(text, &sheets).err(),
+                Some(expected),
+                "{text}"
+            );
+        }
+        for (xml, expected) in [
+            (
+                r#"<workbook><definedNames><definedName>bad</definedName></definedNames></workbook>"#,
+                XlsxError::Xml,
+            ),
+            (
+                r#"<workbook><definedNames><definedName name="x" localSheetId="bad">x</definedName></definedNames></workbook>"#,
+                XlsxError::Xml,
+            ),
+            (
+                r#"<workbook><definedNames><definedName name="x" localSheetId="1">x</definedName></definedNames></workbook>"#,
+                XlsxError::Workbook,
+            ),
+        ] {
+            assert_eq!(
+                read(&parse_xml(xml).unwrap(), &sheets).err(),
+                Some(expected)
+            );
+        }
+        let builtins=parse_xml(r#"<workbook><definedNames><definedName name="_xlnm._FilterDatabase">x</definedName></definedNames></workbook>"#).unwrap();
+        assert!(read(&builtins, &sheets).unwrap().is_empty());
+        let mut xml = String::from("<workbook><definedNames>");
+        for _ in 0..=MAX_NAMES {
+            xml.push_str(r#"<definedName name="x">'O''Brien'!$A$1</definedName>"#);
+        }
+        xml.push_str("</definedNames></workbook>");
+        assert_eq!(
+            read(&parse_xml(&xml).unwrap(), &sheets).err(),
+            Some(XlsxError::Limit)
+        );
+        assert!(
+            read(&parse_xml("<workbook/>").unwrap(), &sheets)
+                .unwrap()
+                .is_empty()
+        );
+    }
+}

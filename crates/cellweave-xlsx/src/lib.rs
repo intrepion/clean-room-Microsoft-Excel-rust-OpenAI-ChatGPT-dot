@@ -2,6 +2,7 @@
 //! extraction, network access, macro execution, or external entity resolution.
 use cellweave_core::{Address, CellStyle, MAX_SHEETS, Sheet, Workbook};
 mod charts;
+mod names;
 mod sheet_options;
 mod styles;
 use quick_xml::{Reader, events::Event};
@@ -314,7 +315,9 @@ fn translate_functions(formula: &str, export: bool) -> String {
                 token.strip_prefix("_xlfn.").unwrap_or(token)
             };
             if function
-                && (plain.eq_ignore_ascii_case("XLOOKUP") || plain.eq_ignore_ascii_case("CONCAT"))
+                && (plain.eq_ignore_ascii_case("XLOOKUP")
+                    || plain.eq_ignore_ascii_case("CONCAT")
+                    || plain.eq_ignore_ascii_case("LET"))
             {
                 if export {
                     out.push_str("_xlfn.");
@@ -476,7 +479,8 @@ pub fn decode_xlsx(bytes: &[u8]) -> Result<Workbook> {
         charts::read(&package, target, &root, name, &mut sheet)?;
         sheets.push(((sheets.len() + 1) as u32, name.to_owned(), sheet));
     }
-    Workbook::from_sheets(sheets).map_err(|_| XlsxError::Workbook)
+    let names = names::read(&workbook, &sheets)?;
+    Workbook::from_sheets_and_names(sheets, names).map_err(|_| XlsxError::Workbook)
 }
 fn xml_text(text: &str) -> Result<String> {
     if text
@@ -655,7 +659,9 @@ pub fn encode_xlsx(book: &Workbook) -> Result<Vec<u8>> {
         )?;
     }
     types.push_str("</Types>");
-    wb.push_str(r#"</sheets><calcPr fullCalcOnLoad="1" forceFullCalc="1"/></workbook>"#);
+    wb.push_str("</sheets>");
+    names::write(&mut wb, book)?;
+    wb.push_str(r#"<calcPr fullCalcOnLoad="1" forceFullCalc="1"/></workbook>"#);
     rels.push_str("</Relationships>");
     add_part(&mut zip, "[Content_Types].xml", &types, &mut total)?;
     add_part(
