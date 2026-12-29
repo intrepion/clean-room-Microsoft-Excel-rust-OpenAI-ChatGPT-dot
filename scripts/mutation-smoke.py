@@ -3,10 +3,14 @@ import pathlib, shutil, subprocess, tempfile
 
 root=pathlib.Path(__file__).resolve().parents[1]
 mutants=[
- ('lib.rs','addition','v = finite(v + self.term()?)?;', 'v = finite(v - self.term()?)?;'),
+ ('lib.rs','addition','v = Value::Number(finite(v.number()? + self.term()?.number()?)?);', 'v = Value::Number(finite(v.number()? - self.term()?.number()?)?);'),
  ('lib.rs','cycle','return Err(CellError::Cycle);','return Err(CellError::Ref);'),
  ('lib.rs','sum','"SUM" => Ok(aggregate.sum),','"SUM" => Ok(0.),'),
  ('workbook.rs','stale_cache','self.cache.get_mut().invalidate(cell);','self.cache.get_mut().invalidate(CellRef {sheet:0,address:cell.address});'),
+ ('lib.rs','conditional_branch','self.evaluate_arg(args[0])?.number()? != 0.', 'self.evaluate_arg(args[0])?.number()? == 0.'),
+ ('lib.rs','criteria_inversion','if !criteria.matches(&value) {','if criteria.matches(&value) {'),
+ ('lib.rs','lookup_mismatch','compare_values(&needle, &value).is_eq()', 'compare_values(&needle, &value).is_ne()'),
+ ('references.rs','cut_reference_offset','self.source.translate(address, self.target),','address,'),
  ('lib.rs','wrong_worksheet','let sheet = self.ctx.source.resolve(&name).ok_or(CellError::Ref)?;','let sheet = default;'),
 ]
 out=root/'target/mutation'

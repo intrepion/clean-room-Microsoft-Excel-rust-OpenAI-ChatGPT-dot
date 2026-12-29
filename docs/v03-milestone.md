@@ -87,3 +87,23 @@ Whole referenced ranges move; a cut that would split a range into a disjoint
 union is explicitly rejected without changing the workbook. Coverage
 2212/2257 lines, 601/640 branches; WASM 849/849 and 78/78. Four targeted real
 browser tests passed; all five mutation faults killed. No PR merge/release yet.
+
+## Checkpoint (Dec 28, 6:43 PM PST)
+
+Shared formulas now return typed numbers, booleans and text, support comparison
+operators and concatenation, and evaluate IF lazily (only chosen dependencies).
+SUMIF/COUNTIF support numeric/text criteria and comparison operators;
+XLOOKUP supports exact one-dimensional lookup with optional not-found result.
+LEN/UPPER/LOWER/TRIM/LEFT/RIGHT/MID/CONCAT and DATE/YEAR/MONTH/DAY/DAYS
+use bounded deterministic operations. Date serials follow the 1900 system,
+including the historic serial-60 convention. Function suggestions appear
+during formula input and accept with Tab. Scope is not full Excel formula
+parity: wildcard criteria, approximate lookup, macros and volatile functions
+are not implemented. Reworked the original arithmetic mutation without
+weakening it; added four mutations for conditional branch, criteria, lookup,
+cut-reference offset (9/9 killed). Workspace tests and clippy passed; core
+2620/2674 lines, 722/774 branches. Both browser roots 26/26.
+Release benchmark: 64 vs 131072 recalculations, unchanged digest
+273d84c39ced23ef; 5.49–5.69 ms incremental vs 86.28–87.69 ms cold.
+Next: sort/filter/freeze panes/find-replace/validation, then XLSX/chart/demo
+work, desktop model/UI parity where practical. No release or merge yet.

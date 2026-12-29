@@ -238,3 +238,153 @@ fn generated_address_roundtrips_and_arithmetic_properties() {
         assert_eq!(value(&sheet, "B1"), Value::Number(6.));
     }
 }
+
+#[test]
+fn typed_expressions_and_lazy_if() {
+    use cellweave_core::{Address, CellError, Sheet, Value};
+    let mut sheet = Sheet::default();
+    let a = |s| Address::parse(s).unwrap();
+    sheet.set(a("A1"), "Hello").unwrap();
+    sheet.set(a("A2"), "TRUE").unwrap();
+    for (r, formula, expected) in [
+        (1, "=A1", Value::Text("Hello".into())),
+        (2, "=A2", Value::Bool(true)),
+        (3, "=\"a\"\"b\"&A1", Value::Text("a\"bHello".into())),
+        (4, "=2+3*4=14", Value::Bool(true)),
+        (5, "=\"HELLO\"=A1", Value::Bool(true)),
+        (6, "=3<>4", Value::Bool(true)),
+        (7, "=2<=2", Value::Bool(true)),
+        (8, "=4>=5", Value::Bool(false)),
+        (9, "=3>2", Value::Bool(true)),
+        (10, "=1<2", Value::Bool(true)),
+        (11, "=IF(2>1,\"yes\",1/0)", Value::Text("yes".into())),
+        (12, "=IF(FALSE,1/0,8)", Value::Number(8.)),
+        (13, "=IF(TRUE,IF(0,1/0,3),99)", Value::Number(3.)),
+        (14, "=IF(0,1)", Value::Bool(false)),
+        (15, "=IF(\"bad\",1,2)", Value::Error(CellError::Value)),
+        (16, "=IF(TRUE)", Value::Error(CellError::Parse)),
+        (17, "=\"unterminated", Value::Error(CellError::Parse)),
+        (18, "=\"abc\"+2", Value::Error(CellError::Value)),
+        (19, "=IF(FALSE,7,)", Value::Error(CellError::Parse)),
+        (20, "=A9", Value::Number(0.)),
+        (21, "=\"A\"&2+3", Value::Text("A5".into())),
+        (22, "=TRUE+FALSE", Value::Number(1.)),
+        (23, "=IF(TRUE,7,BOGUS())", Value::Number(7.)),
+        (24, "=IF(TRUE,\"x,y(z)\",1/0)", Value::Text("x,y(z)".into())),
+    ] {
+        let cell = Address::new(r - 1, 1).unwrap();
+        sheet.set(cell, formula).unwrap();
+        assert_eq!(sheet.value(cell), expected, "{formula}");
+    }
+}
+
+#[test]
+fn criteria_lookup_and_text_functions() {
+    use cellweave_core::{Address, CellError, Sheet, Value};
+    let mut s = Sheet::default();
+    let a = |text| Address::parse(text).unwrap();
+    for (name, raw) in [
+        ("A1", "Fruit"),
+        ("A2", "fruit"),
+        ("A3", "Veg"),
+        ("B1", "2"),
+        ("B2", "3"),
+        ("B3", "5"),
+        ("C1", "red"),
+        ("C2", "green"),
+        ("C3", "blue"),
+    ] {
+        s.set(a(name), raw).unwrap();
+    }
+    for (i, (f, v)) in [
+        ("=SUMIF(A1:A3,\"FRUIT\",B1:B3)", Value::Number(5.)),
+        ("=SUMIF(B1:B3,\">2\")", Value::Number(8.)),
+        ("=COUNTIF(B1:B3,\"<=3\")", Value::Number(2.)),
+        ("=COUNTIF(B1:B3,\"<>2\")", Value::Number(2.)),
+        ("=COUNTIF(B1:B3,\">=3\")", Value::Number(2.)),
+        ("=COUNTIF(B1:B3,\"<3\")", Value::Number(1.)),
+        ("=COUNTIF(B1:B3,\"=2\")", Value::Number(1.)),
+        ("=COUNTIF(B1:B3,\"3\")", Value::Number(1.)),
+        ("=COUNTIF(A1:A3,\">fruit\")", Value::Number(1.)),
+        ("=COUNTIF(A1:A3,\"fruit\")", Value::Number(2.)),
+        ("=COUNTIF(B1:B3,3)", Value::Number(1.)),
+        ("=SUMIF(A1:A3,\"fruit\")", Value::Number(0.)),
+        (
+            "=SUMIF(A1:A3,\"fruit\",B1:B2)",
+            Value::Error(CellError::Value),
+        ),
+        ("=COUNTIF(A1)", Value::Error(CellError::Parse)),
+        ("=COUNTIF(A1,A2,A3)", Value::Error(CellError::Parse)),
+        ("=COUNTIF(A1+1,1)", Value::Error(CellError::Ref)),
+        ("=COUNTIF(A1:XFD1048576,1)", Value::Error(CellError::Limit)),
+        ("=XLOOKUP(\"FRUIT\",A1:A3,C1:C3)", Value::Text("red".into())),
+        (
+            "=XLOOKUP(\"missing\",A1:A3,C1:C3,\"none\")",
+            Value::Text("none".into()),
+        ),
+        (
+            "=XLOOKUP(\"missing\",A1:A3,C1:C3)",
+            Value::Error(CellError::NotAvailable),
+        ),
+        (
+            "=XLOOKUP(\"fruit\",A1:A3,C1:C3,1/0)",
+            Value::Text("red".into()),
+        ),
+        ("=XLOOKUP(1,A1:A3)", Value::Error(CellError::Parse)),
+        ("=XLOOKUP(1,A1:B2,B1:C2)", Value::Error(CellError::Value)),
+        ("=XLOOKUP(1,A1:A3,C1:C2)", Value::Error(CellError::Value)),
+        ("=LEN(\"é猫\")", Value::Number(2.)),
+        ("=UPPER(\"hello\")", Value::Text("HELLO".into())),
+        ("=LOWER(\"HELLO\")", Value::Text("hello".into())),
+        ("=TRIM(\"  a   b  \")", Value::Text("a b".into())),
+        ("=LEFT(\"abc\")", Value::Text("a".into())),
+        ("=LEFT(\"abc\",2)", Value::Text("ab".into())),
+        ("=RIGHT(\"abc\",2)", Value::Text("bc".into())),
+        ("=MID(\"abc\",2,2)", Value::Text("bc".into())),
+        ("=MID(\"abc\",0,2)", Value::Error(CellError::Value)),
+        ("=LEFT(\"abc\",-1)", Value::Error(CellError::Value)),
+        ("=LEFT(\"abc\",100)", Value::Text("abc".into())),
+        ("=CONCAT(\"x\",A1,3)", Value::Text("xFruit3".into())),
+        ("=CONCAT()", Value::Error(CellError::Parse)),
+        ("=LEN(1,2)", Value::Error(CellError::Parse)),
+        ("=A1>0", Value::Bool(true)),
+        ("=0<A1", Value::Bool(true)),
+        ("=D100=\"\"", Value::Bool(true)),
+        ("=\"\"=D100", Value::Bool(true)),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let cell = Address::new(i as u32, 3).unwrap();
+        s.set(cell, f).unwrap();
+        assert_eq!(s.value(cell), v, "{f}");
+    }
+}
+
+#[test]
+fn date_formula_serials_and_validation() {
+    use cellweave_core::{Address, CellError, Sheet, Value};
+    let mut s = Sheet::default();
+    let a = Address::parse("A1").unwrap();
+    for (formula, expected) in [
+        ("=DATE(1970,1,1)", Value::Number(25569.)),
+        ("=DATE(1900,1,1)", Value::Number(1.)),
+        ("=DATE(1900,2,29)", Value::Number(60.)),
+        ("=DATE(1900,3,1)", Value::Number(61.)),
+        ("=DATE(2024,13,1)=DATE(2025,1,1)", Value::Bool(true)),
+        ("=DATE(2024,3,0)=DATE(2024,2,29)", Value::Bool(true)),
+        ("=YEAR(DATE(24,1,1))", Value::Number(1924.)),
+        ("=MONTH(DATE(2024,12,1))", Value::Number(12.)),
+        ("=DAY(DATE(2024,2,29))", Value::Number(29.)),
+        ("=DAYS(DATE(2024,3,1),DATE(2024,2,28))", Value::Number(2.)),
+        ("=DATE(10000,1,1)", Value::Error(CellError::Num)),
+        ("=DATE(2024,999999,1)", Value::Error(CellError::Num)),
+        ("=DATE(2024,1,99999999)", Value::Error(CellError::Num)),
+        ("=YEAR(0)", Value::Error(CellError::Num)),
+        ("=DAYS(1,0)", Value::Error(CellError::Num)),
+        ("=DATE(2024,1)", Value::Error(CellError::Parse)),
+    ] {
+        s.set(a, formula).unwrap();
+        assert_eq!(s.value(a), expected, "{formula}");
+    }
+}

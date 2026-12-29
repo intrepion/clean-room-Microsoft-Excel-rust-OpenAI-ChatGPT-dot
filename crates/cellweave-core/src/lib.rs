@@ -82,6 +82,7 @@ pub enum CellError {
     Value,
     Limit,
     Num,
+    NotAvailable,
 }
 impl fmt::Display for CellError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -94,6 +95,7 @@ impl fmt::Display for CellError {
             Self::Value => "#VALUE!",
             Self::Limit => "#LIMIT!",
             Self::Num => "#NUM!",
+            Self::NotAvailable => "#N/A",
         })
     }
 }
@@ -308,7 +310,11 @@ impl Evaluation<'_> {
                 ctx: self,
             };
             match p.expr() {
-                Ok(v) if p.remainder.trim().is_empty() => Ok(Value::Number(v)),
+                Ok(v) if p.remainder.trim().is_empty() => Ok(if matches!(v, Value::Blank) {
+                    Value::Number(0.)
+                } else {
+                    v
+                }),
                 Ok(_) => Err(CellError::Parse),
                 Err(e) => Err(e),
             }
@@ -333,12 +339,86 @@ impl Evaluation<'_> {
         Ok(value)
     }
 }
+fn super_date_serial(year: f64, month: f64, day: f64) -> Result<Value, CellError> {
+    presentation::date_serial(
+        year.trunc() as i64,
+        month.trunc() as i64,
+        day.trunc() as i64,
+    )
+    .map(Value::Number)
+    .ok_or(CellError::Num)
+}
+fn text_count(value: Value) -> Result<usize, CellError> {
+    let n = value.number()?;
+    if n < 0. {
+        return Err(CellError::Value);
+    }
+    Ok(n.min(MAX_INPUT as f64).trunc() as usize)
+}
+struct Criteria {
+    op: &'static str,
+    value: Value,
+}
+impl From<Value> for Criteria {
+    fn from(value: Value) -> Self {
+        if let Value::Text(text) = &value {
+            for op in ["<>", "<=", ">=", "=", "<", ">"] {
+                if let Some(rest) = text.strip_prefix(op) {
+                    let value = rest
+                        .parse::<f64>()
+                        .ok()
+                        .filter(|n| n.is_finite())
+                        .map_or_else(|| Value::Text(rest.to_owned()), Value::Number);
+                    return Self { op, value };
+                }
+            }
+            if let Ok(n) = text.parse::<f64>()
+                && n.is_finite()
+            {
+                return Self {
+                    op: "=",
+                    value: Value::Number(n),
+                };
+            }
+        }
+        Self { op: "=", value }
+    }
+}
+impl Criteria {
+    fn matches(&self, value: &Value) -> bool {
+        let order = compare_values(value, &self.value);
+        match self.op {
+            "<>" => order.is_ne(),
+            "<=" => order.is_le(),
+            ">=" => order.is_ge(),
+            "<" => order.is_lt(),
+            ">" => order.is_gt(),
+            _ => order.is_eq(),
+        }
+    }
+}
+fn compare_values(a: &Value, b: &Value) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    match (a, b) {
+        (Value::Text(a), Value::Text(b)) => a.to_ascii_lowercase().cmp(&b.to_ascii_lowercase()),
+        (Value::Blank, Value::Text(b)) => "".cmp(b.as_str()),
+        (Value::Text(a), Value::Blank) => a.as_str().cmp(""),
+        (Value::Text(_), _) => Ordering::Greater,
+        (_, Value::Text(_)) => Ordering::Less,
+        _ => a
+            .clone()
+            .number()
+            .unwrap_or(0.)
+            .partial_cmp(&b.clone().number().unwrap_or(0.))
+            .unwrap_or(Ordering::Equal),
+    }
+}
 struct Parser<'a, 's, 'e> {
     remainder: &'a str,
     sheet: SheetId,
     ctx: &'e mut Evaluation<'s>,
 }
-impl Parser<'_, '_, '_> {
+impl<'a> Parser<'a, '_, '_> {
     fn take(&mut self, c: char) -> bool {
         self.remainder = self.remainder.trim_start();
         if let Some(rest) = self.remainder.strip_prefix(c) {
@@ -348,35 +428,79 @@ impl Parser<'_, '_, '_> {
             false
         }
     }
-    fn expr(&mut self) -> Result<f64, CellError> {
+    fn operator(&mut self, token: &str) -> bool {
+        self.remainder = self.remainder.trim_start();
+        if let Some(rest) = self.remainder.strip_prefix(token) {
+            self.remainder = rest;
+            true
+        } else {
+            false
+        }
+    }
+    fn expr(&mut self) -> Result<Value, CellError> {
+        let mut v = self.concat()?;
+        loop {
+            let op = ["<>", "<=", ">=", "=", "<", ">"]
+                .into_iter()
+                .find(|token| self.operator(token));
+            let Some(op) = op else {
+                return Ok(v);
+            };
+            let rhs = self.concat()?;
+            let ordering = compare_values(&v, &rhs);
+            v = Value::Bool(match op {
+                "<>" => ordering.is_ne(),
+                "=" => ordering.is_eq(),
+                "<=" => ordering.is_le(),
+                ">=" => ordering.is_ge(),
+                "<" => ordering.is_lt(),
+                _ => ordering.is_gt(),
+            });
+        }
+    }
+    fn concat(&mut self) -> Result<Value, CellError> {
+        let mut v = self.sum()?;
+        while self.take('&') {
+            let rhs = self.sum()?;
+            let mut text = v.to_string();
+            let rhs = rhs.to_string();
+            if text.len() + rhs.len() > MAX_INPUT {
+                return Err(CellError::Limit);
+            }
+            text.push_str(&rhs);
+            v = Value::Text(text);
+        }
+        Ok(v)
+    }
+    fn sum(&mut self) -> Result<Value, CellError> {
         let mut v = self.term()?;
         loop {
             if self.take('+') {
-                v = finite(v + self.term()?)?;
+                v = Value::Number(finite(v.number()? + self.term()?.number()?)?);
             } else if self.take('-') {
-                v = finite(v - self.term()?)?;
+                v = Value::Number(finite(v.number()? - self.term()?.number()?)?);
             } else {
                 return Ok(v);
             }
         }
     }
-    fn term(&mut self) -> Result<f64, CellError> {
+    fn term(&mut self) -> Result<Value, CellError> {
         let mut v = self.atom()?;
         loop {
             if self.take('*') {
-                v = finite(v * self.atom()?)?;
+                v = Value::Number(finite(v.number()? * self.atom()?.number()?)?);
             } else if self.take('/') {
-                let rhs = self.atom()?;
+                let rhs = self.atom()?.number()?;
                 if rhs == 0. {
                     return Err(CellError::DivZero);
                 }
-                v = finite(v / rhs)?;
+                v = Value::Number(finite(v.number()? / rhs)?);
             } else {
                 return Ok(v);
             }
         }
     }
-    fn atom(&mut self) -> Result<f64, CellError> {
+    fn atom(&mut self) -> Result<Value, CellError> {
         self.ctx.charge(1)?;
         if self.ctx.depth >= MAX_DEPTH {
             return Err(CellError::Limit);
@@ -397,12 +521,12 @@ impl Parser<'_, '_, '_> {
         self.remainder = rest;
         name
     }
-    fn atom_inner(&mut self) -> Result<f64, CellError> {
+    fn atom_inner(&mut self) -> Result<Value, CellError> {
         if self.take('+') {
-            return self.atom();
+            return self.atom()?.number().map(Value::Number);
         }
         if self.take('-') {
-            return finite(-self.atom()?);
+            return finite(-self.atom()?.number()?).map(Value::Number);
         }
         if self.take('(') {
             let v = self.expr()?;
@@ -416,6 +540,9 @@ impl Parser<'_, '_, '_> {
         if self.remainder.starts_with("#REF!") {
             return Err(CellError::Ref);
         }
+        if self.remainder.starts_with('"') {
+            return self.string_literal().map(Value::Text);
+        }
         if self.remainder.starts_with('\'')
             || self
                 .remainder
@@ -427,12 +554,20 @@ impl Parser<'_, '_, '_> {
             if !self.remainder.starts_with('\'') {
                 let name = self.ident().to_owned();
                 if self.take('(') {
-                    return self.aggregate(&name);
+                    return self.function(&name);
+                }
+                if !self.remainder.starts_with('!') {
+                    if name.eq_ignore_ascii_case("TRUE") {
+                        return Ok(Value::Bool(true));
+                    }
+                    if name.eq_ignore_ascii_case("FALSE") {
+                        return Ok(Value::Bool(false));
+                    }
                 }
             }
             self.remainder = original;
             let reference = self.reference(self.sheet)?.ok_or(CellError::Ref)?;
-            return self.ctx.cell(reference)?.number();
+            return self.ctx.cell(reference);
         }
         let count = self
             .remainder
@@ -444,7 +579,7 @@ impl Parser<'_, '_, '_> {
         }
         let (num, rest) = self.remainder.split_at(count);
         self.remainder = rest;
-        finite(num.parse().map_err(|_| CellError::Parse)?)
+        finite(num.parse().map_err(|_| CellError::Parse)?).map(Value::Number)
     }
     // A qualified reference can use a bare identifier or a quoted sheet name.
     // Two consecutive apostrophes encode a literal apostrophe in a quoted name.
@@ -497,6 +632,341 @@ impl Parser<'_, '_, '_> {
         self.remainder = rest;
         Some(references::parse(token)?.address)
     }
+    fn string_literal(&mut self) -> Result<String, CellError> {
+        let rest = &self.remainder[1..];
+        let mut result = String::new();
+        let mut chars = rest.char_indices().peekable();
+        while let Some((i, ch)) = chars.next() {
+            if ch == '"' {
+                if chars.peek().is_some_and(|(_, c)| *c == '"') {
+                    chars.next();
+                    result.push('"');
+                } else {
+                    self.remainder = &rest[i + 1..];
+                    return Ok(result);
+                }
+            } else {
+                result.push(ch);
+            }
+        }
+        Err(CellError::Parse)
+    }
+    // Split function arguments without evaluating them. Quotes and nested
+    // parentheses are honored, so IF only visits dependencies in its chosen arm.
+    fn arguments(&mut self) -> Result<Vec<&'a str>, CellError> {
+        let source = self.remainder;
+        self.ctx.charge(source.len())?;
+        let mut depth = 0_usize;
+        let mut quote = None;
+        let mut start = 0;
+        let mut args = Vec::new();
+        let mut chars = source.char_indices().peekable();
+        while let Some((i, ch)) = chars.next() {
+            if let Some(q) = quote {
+                if ch == q {
+                    if chars.peek().is_some_and(|(_, next)| *next == q) {
+                        chars.next();
+                    } else {
+                        quote = None;
+                    }
+                }
+                continue;
+            }
+            match ch {
+                '"' | '\'' => quote = Some(ch),
+                '(' => {
+                    depth += 1;
+                    if depth > MAX_DEPTH {
+                        return Err(CellError::Limit);
+                    }
+                }
+                ')' if depth == 0 => {
+                    let last = source[start..i].trim();
+                    if !last.is_empty() || !args.is_empty() {
+                        if last.is_empty() {
+                            return Err(CellError::Parse);
+                        }
+                        args.push(last);
+                    }
+                    self.remainder = &source[i + 1..];
+                    return Ok(args);
+                }
+                ')' => depth -= 1,
+                ',' if depth == 0 => {
+                    let arg = source[start..i].trim();
+                    if arg.is_empty() || args.len() >= 256 {
+                        return Err(CellError::Parse);
+                    }
+                    args.push(arg);
+                    start = i + 1;
+                }
+                _ => {}
+            }
+        }
+        Err(CellError::Parse)
+    }
+    fn evaluate_arg(&mut self, arg: &str) -> Result<Value, CellError> {
+        let mut parser = Parser {
+            remainder: arg,
+            sheet: self.sheet,
+            ctx: self.ctx,
+        };
+        let value = parser.expr()?;
+        if parser.remainder.trim().is_empty() {
+            Ok(value)
+        } else {
+            Err(CellError::Parse)
+        }
+    }
+    fn function(&mut self, name: &str) -> Result<Value, CellError> {
+        let name = name.to_ascii_uppercase();
+        if matches!(name.as_str(), "SUM" | "AVERAGE" | "MIN" | "MAX" | "COUNT") {
+            return self.aggregate(&name).map(Value::Number);
+        }
+        if name == "IF" {
+            // Keep argument slices borrowed from the formula, not from the
+            // mutable parser. Evaluation of the chosen branch shares its budget.
+            let args = self.arguments()?;
+            if !(2..=3).contains(&args.len()) {
+                return Err(CellError::Parse);
+            }
+            if self.evaluate_arg(args[0])?.number()? != 0. {
+                return self.evaluate_arg(args[1]);
+            }
+            return if let Some(other) = args.get(2) {
+                self.evaluate_arg(other)
+            } else {
+                Ok(Value::Bool(false))
+            };
+        }
+        if matches!(name.as_str(), "DATE" | "YEAR" | "MONTH" | "DAY" | "DAYS") {
+            let args = self.arguments()?;
+            return self.date_function(&name, &args);
+        }
+        if matches!(
+            name.as_str(),
+            "SUMIF"
+                | "COUNTIF"
+                | "XLOOKUP"
+                | "LEN"
+                | "UPPER"
+                | "LOWER"
+                | "TRIM"
+                | "LEFT"
+                | "RIGHT"
+                | "MID"
+                | "CONCAT"
+        ) {
+            let args = self.arguments()?;
+            return match name.as_str() {
+                "SUMIF" | "COUNTIF" => self.criteria_function(&name, &args),
+                "XLOOKUP" => self.xlookup(&args),
+                _ => self.text_function(&name, &args),
+            };
+        }
+        Err(CellError::Name)
+    }
+    fn reference_range(&mut self, arg: &str) -> Result<(SheetId, CellRange), CellError> {
+        let mut parser = Parser {
+            remainder: arg,
+            sheet: self.sheet,
+            ctx: self.ctx,
+        };
+        let first = parser.reference(parser.sheet)?.ok_or(CellError::Ref)?;
+        let last = if parser.take(':') {
+            parser.reference(first.sheet)?.ok_or(CellError::Ref)?
+        } else {
+            first
+        };
+        if first.sheet != last.sheet || !parser.remainder.trim().is_empty() {
+            return Err(CellError::Ref);
+        }
+        let range = CellRange::new(first.address, last.address);
+        if range.area() > MAX_WORK as u64 {
+            return Err(CellError::Limit);
+        }
+        parser.ctx.charge(range.area() as usize)?;
+        Ok((first.sheet, range))
+    }
+    fn criteria_function(&mut self, name: &str, args: &[&str]) -> Result<Value, CellError> {
+        let sum = name == "SUMIF";
+        if args.len() < 2 || args.len() > if sum { 3 } else { 2 } {
+            return Err(CellError::Parse);
+        }
+        let (source, range) = self.reference_range(args[0])?;
+        let criteria = Criteria::from(self.evaluate_arg(args[1])?);
+        let (target, values) = if sum && args.len() == 3 {
+            self.reference_range(args[2])?
+        } else {
+            (source, range)
+        };
+        let (rows, cols) = (
+            range.last().row - range.first().row + 1,
+            range.last().col - range.first().col + 1,
+        );
+        if values.last().row - values.first().row + 1 != rows
+            || values.last().col - values.first().col + 1 != cols
+        {
+            return Err(CellError::Value);
+        }
+        let mut total = 0.;
+        for r in 0..rows {
+            for c in 0..cols {
+                let address = Address {
+                    row: range.first().row + r,
+                    col: range.first().col + c,
+                };
+                let value = self.ctx.cell(CellRef {
+                    sheet: source,
+                    address,
+                })?;
+                if !criteria.matches(&value) {
+                    continue;
+                }
+                if sum {
+                    let address = Address {
+                        row: values.first().row + r,
+                        col: values.first().col + c,
+                    };
+                    if let Value::Number(n) = self.ctx.cell(CellRef {
+                        sheet: target,
+                        address,
+                    })? {
+                        total = finite(total + n)?;
+                    }
+                } else {
+                    total += 1.;
+                }
+            }
+        }
+        Ok(Value::Number(total))
+    }
+    fn xlookup(&mut self, args: &[&str]) -> Result<Value, CellError> {
+        if !(3..=4).contains(&args.len()) {
+            return Err(CellError::Parse);
+        }
+        let needle = self.evaluate_arg(args[0])?;
+        let (source, range) = self.reference_range(args[1])?;
+        let (target, values) = self.reference_range(args[2])?;
+        let rows = range.last().row - range.first().row + 1;
+        let cols = range.last().col - range.first().col + 1;
+        if (rows > 1 && cols > 1)
+            || values.last().row - values.first().row + 1 != rows
+            || values.last().col - values.first().col + 1 != cols
+        {
+            return Err(CellError::Value);
+        }
+        for r in 0..rows {
+            for c in 0..cols {
+                let address = Address {
+                    row: range.first().row + r,
+                    col: range.first().col + c,
+                };
+                let value = self.ctx.cell(CellRef {
+                    sheet: source,
+                    address,
+                })?;
+                if compare_values(&needle, &value).is_eq() {
+                    let address = Address {
+                        row: values.first().row + r,
+                        col: values.first().col + c,
+                    };
+                    return self.ctx.cell(CellRef {
+                        sheet: target,
+                        address,
+                    });
+                }
+            }
+        }
+        if let Some(other) = args.get(3) {
+            self.evaluate_arg(other)
+        } else {
+            Err(CellError::NotAvailable)
+        }
+    }
+    fn date_function(&mut self, name: &str, args: &[&str]) -> Result<Value, CellError> {
+        let count = match name {
+            "DATE" => 3,
+            "DAYS" => 2,
+            _ => 1,
+        };
+        if args.len() != count {
+            return Err(CellError::Parse);
+        }
+        let first = self.evaluate_arg(args[0])?.number()?;
+        if name == "DATE" {
+            let month = self.evaluate_arg(args[1])?.number()?;
+            let day = self.evaluate_arg(args[2])?.number()?;
+            return super_date_serial(first, month, day);
+        }
+        let (year, month, day) = presentation::date_parts(first).ok_or(CellError::Num)?;
+        let number = match name {
+            "YEAR" => year as f64,
+            "MONTH" => month as f64,
+            "DAY" => day as f64,
+            _ => {
+                let other = self.evaluate_arg(args[1])?.number()?;
+                presentation::date_parts(other).ok_or(CellError::Num)?;
+                first.floor() - other.floor()
+            }
+        };
+        Ok(Value::Number(number))
+    }
+    fn text_function(&mut self, name: &str, args: &[&str]) -> Result<Value, CellError> {
+        let valid = match name {
+            "LEFT" | "RIGHT" => (1..=2).contains(&args.len()),
+            "MID" => args.len() == 3,
+            "CONCAT" => !args.is_empty(),
+            _ => args.len() == 1,
+        };
+        if !valid {
+            return Err(CellError::Parse);
+        }
+        let text = self.evaluate_arg(args[0])?.to_string();
+        let result = match name {
+            "LEN" => return Ok(Value::Number(text.chars().count() as f64)),
+            "UPPER" => text.to_uppercase(),
+            "LOWER" => text.to_lowercase(),
+            "TRIM" => text.split_ascii_whitespace().collect::<Vec<_>>().join(" "),
+            "LEFT" | "RIGHT" => {
+                let n = if args.len() == 2 {
+                    text_count(self.evaluate_arg(args[1])?)?
+                } else {
+                    1
+                };
+                if name == "LEFT" {
+                    text.chars().take(n).collect()
+                } else {
+                    text.chars()
+                        .skip(text.chars().count().saturating_sub(n))
+                        .collect()
+                }
+            }
+            "MID" => {
+                let start = text_count(self.evaluate_arg(args[1])?)?
+                    .checked_sub(1)
+                    .ok_or(CellError::Value)?;
+                let n = text_count(self.evaluate_arg(args[2])?)?;
+                text.chars().skip(start).take(n).collect()
+            }
+            _ => {
+                let mut result = text;
+                for arg in &args[1..] {
+                    let next = self.evaluate_arg(arg)?.to_string();
+                    if result.len() + next.len() > MAX_INPUT {
+                        return Err(CellError::Limit);
+                    }
+                    result.push_str(&next);
+                }
+                result
+            }
+        };
+        if result.len() > MAX_INPUT {
+            Err(CellError::Limit)
+        } else {
+            Ok(Value::Text(result))
+        }
+    }
     fn aggregate(&mut self, name: &str) -> Result<f64, CellError> {
         let name = name.to_ascii_uppercase();
         if !matches!(name.as_str(), "SUM" | "AVERAGE" | "MIN" | "MAX" | "COUNT") {
@@ -539,11 +1009,11 @@ impl Parser<'_, '_, '_> {
                         add_aggregate(&mut aggregate, self.ctx.cell(start)?)?;
                     } else {
                         self.remainder = original;
-                        aggregate.add(self.expr()?)?;
+                        aggregate.add(self.expr()?.number()?)?;
                     }
                 } else {
                     self.remainder = original;
-                    aggregate.add(self.expr()?)?;
+                    aggregate.add(self.expr()?.number()?)?;
                 }
                 if self.take(')') {
                     break;
