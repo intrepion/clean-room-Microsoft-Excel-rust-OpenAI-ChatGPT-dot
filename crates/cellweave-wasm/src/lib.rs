@@ -2066,3 +2066,117 @@ mod print_abi {
         assert!(!cw_print_plan().is_null());
     }
 }
+
+#[unsafe(no_mangle)]
+pub extern "C" fn cw_format_ranges(field: u32, value: u32) -> u32 {
+    STATE.with_borrow_mut(|s| {
+        let (records, rest) = s.input.as_chunks::<16>();
+        if !rest.is_empty() || records.len() > 16 {
+            return 0;
+        }
+        let mut ranges = Vec::new();
+        for record in records {
+            let mut words = [0; 4];
+            for (v, bytes) in words.iter_mut().zip(record.as_chunks::<4>().0) {
+                *v = u32::from_le_bytes(*bytes);
+            }
+            let [r1, c1, r2, c2] = words;
+            let (Some(a), Some(b)) = (Address::new(r1, c1), Address::new(r2, c2)) else {
+                return 0;
+            };
+            ranges.push(cellweave_core::CellRange::new(a, b));
+        }
+        u32::from(
+            s.book
+                .format_ranges(s.active, &ranges, field as usize, value)
+                .is_ok(),
+        )
+    })
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn cw_styles_only() -> u32 {
+    STATE.with_borrow_mut(|s| {
+        let (records, rest) = s.input.as_chunks::<36>();
+        if !rest.is_empty() || records.len() > cellweave_core::MAX_PRESENTATION_ITEMS {
+            return 0;
+        }
+        let mut styles = Vec::new();
+        for record in records {
+            let mut words = [0u32; 9];
+            for (v, bytes) in words.iter_mut().zip(record.as_chunks::<4>().0) {
+                *v = u32::from_le_bytes(*bytes);
+            }
+            let Some(address) = Address::new(words[0], words[1]) else {
+                return 0;
+            };
+            let Some(style) = cellweave_core::CellStyle::from_words(words[2..].try_into().unwrap())
+            else {
+                return 0;
+            };
+            styles.push((address, style));
+        }
+        u32::from(s.book.set_many_styled(s.active, &[], &styles).is_ok())
+    })
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn cw_value_kind(row: u32, col: u32) -> u32 {
+    STATE.with_borrow(|s| {
+        let Some(a) = Address::new(row, col) else {
+            return u32::MAX;
+        };
+        match s.book.value(s.active, a) {
+            cellweave_core::Value::Blank => 0,
+            cellweave_core::Value::Number(_) => 1,
+            cellweave_core::Value::Text(_) => 2,
+            cellweave_core::Value::Bool(_) => 3,
+            _ => 4,
+        }
+    })
+}
+
+#[cfg(test)]
+mod multi_abi {
+    use super::*;
+    fn input(raw: &[u8]) {
+        cw_input(raw.len());
+        STATE.with_borrow_mut(|s| s.input.copy_from_slice(raw));
+    }
+    fn words(raw: &[u32]) {
+        input(&raw.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<_>>())
+    }
+    #[test]
+    fn disjoint_format_and_value_kinds() {
+        cw_clear();
+        for (i, raw) in ["3", "'003", "TRUE", "=1/0", ""].into_iter().enumerate() {
+            input(raw.as_bytes());
+            assert_eq!(cw_set(0, i as u32), 1);
+        }
+        for (i, kind) in [1, 2, 3, 4, 0].into_iter().enumerate() {
+            assert_eq!(cw_value_kind(0, i as u32), kind);
+        }
+        assert_eq!(cw_value_kind(u32::MAX, 0), u32::MAX);
+        words(&[0, 0, 0, 0, 0, 2, 0, 2]);
+        assert_eq!(cw_format_ranges(8, 1), 1);
+        assert_eq!(cw_undo(), 1);
+        words(&[0, 0, 0, 0]);
+        assert_eq!(cw_format_ranges(8, 3), 0);
+        words(&[u32::MAX, 0, 0, 0]);
+        assert_eq!(cw_format_ranges(8, 1), 0);
+        input(&[0; 15]);
+        assert_eq!(cw_format_ranges(8, 1), 0);
+        input(&[0; 16 * 17]);
+        assert_eq!(cw_format_ranges(8, 1), 0);
+        words(&[0, 0, 2, 0, 14, 0, 0xffffff, 0, 0]);
+        assert_eq!(cw_styles_only(), 1);
+        cw_get(0, 0, 1);
+        STATE.with_borrow(|s| assert_eq!(s.output, b"3"));
+        words(&[0, 0, 2, 0, 100, 0, 0xffffff, 0, 0]);
+        assert_eq!(cw_styles_only(), 0);
+        words(&[u32::MAX, 0, 0, 0, 14, 0, 0xffffff, 0, 0]);
+        assert_eq!(cw_styles_only(), 0);
+        input(&[0; 35]);
+        assert_eq!(cw_styles_only(), 0);
+        input(&vec![0; 36 * (cellweave_core::MAX_PRESENTATION_ITEMS + 1)]);
+        assert_eq!(cw_styles_only(), 0);
+    }
+}

@@ -546,3 +546,20 @@ test('print layout previews physical pages and exports PDF with persisted XLSX s
  const dl=page.waitForEvent('download');await page.getByRole('button',{name:'Download XLSX'}).click();await page.locator('#xlsx-import').setInputFiles(await (await dl).path());await page.getByRole('button',{name:'Page layout / print'}).click();await expect(page.getByLabel('Column breaks before')).toHaveValue('B');await expect(page.getByLabel('Orientation')).toHaveValue('1');
  await page.getByLabel('Print area').fill('A1:XFD1048576');await page.getByRole('button',{name:'Apply and preview'}).click();await expect(page.locator('#print-status')).toContainText('exceeds');await page.getByRole('button',{name:'Reset layout'}).click();await expect(page.getByLabel('Print area')).toHaveValue('');
 });
+
+test('disjoint selections format and clear atomically, and paste special retains chosen properties',async({page})=>{
+ await ready(page);await edit(page,0,0,'2');await edit(page,0,1,'=A1*2');await edit(page,1,0,'="001"');await edit(page,1,1,'=TRUE');
+ // Ctrl-click adds a separate rectangle. Formatting is one shared transaction.
+ await cell(page,0,0).click();await cell(page,1,1).click({modifiers:['Control']});await expect(page.locator('#selection')).toContainText('2 ranges');
+ await expect(cell(page,0,0)).toHaveAttribute('aria-selected','true');await expect(cell(page,0,1)).toHaveAttribute('aria-selected','false');await expect(cell(page,1,1)).toHaveAttribute('aria-selected','true');
+ await ribbon(page,'Format');await page.getByRole('button',{name:'Bold',exact:true}).click();await expect(cell(page,0,0)).toHaveCSS('font-weight','700');await expect(cell(page,1,1)).toHaveCSS('font-weight','700');
+ await page.getByRole('button',{name:'Undo',exact:true}).click();await expect(cell(page,0,0)).toHaveCSS('font-weight','400');await expect(cell(page,1,1)).toHaveCSS('font-weight','400');
+ const range=async(value)=>{await page.getByLabel('Go to cell').fill(value);await page.getByRole('button',{name:'Go',exact:true}).click();};
+ await range('A1,B2');await ribbon(page,'Edit');await page.getByRole('button',{name:'Clear contents'}).click();await expect(cell(page,0,0)).toHaveText('');await expect(cell(page,1,1)).toHaveText('');await page.getByRole('button',{name:'Undo',exact:true}).click();await expect(cell(page,0,0)).toHaveText('2');await expect(cell(page,1,1)).toHaveText('TRUE');
+ await range('A1:B2');await ribbon(page,'Format');await page.getByRole('button',{name:'Bold',exact:true}).click();await ribbon(page,'Edit');await page.getByRole('button',{name:'Copy range',exact:true}).click();
+ const special=async(value,option)=>{await range(value);await ribbon(page,'Edit');await page.getByRole('button',{name:'Paste special',exact:true}).click();await page.getByLabel('Paste option').selectOption(option);await page.getByRole('button',{name:'Paste selected option'}).click();};
+ await special('D1','values');await expect(cell(page,0,4)).toHaveText('4');await cell(page,1,3).click();await expect(page.getByLabel('Cell input or formula')).toHaveValue("'001");await expect(cell(page,1,4)).toHaveText('TRUE');await expect(cell(page,0,3)).toHaveCSS('font-weight','400');
+ await special('D1','formats');await expect(cell(page,0,3)).toHaveCSS('font-weight','700');await expect(cell(page,0,4)).toHaveText('4');
+ await special('D4','formulas');await expect(cell(page,3,4)).toHaveText('4');await cell(page,3,4).click();await expect(page.getByLabel('Cell input or formula')).toHaveValue('=D4*2');await expect(cell(page,3,3)).toHaveCSS('font-weight','400');
+ await special('A5','transpose-values');await expect(cell(page,4,1)).toHaveText('001');await expect(cell(page,5,0)).toHaveText('4');
+});

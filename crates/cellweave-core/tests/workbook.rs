@@ -2275,3 +2275,41 @@ fn lexical_formula_audit_ranges_and_cross_sheet_dependents() {
             .is_err()
     );
 }
+
+#[test]
+fn disjoint_formatting_is_one_transaction_and_no_inputs_change() {
+    use cellweave_core::{CellRange, CellStyle};
+    let mut w = Workbook::default();
+    let id = w.first_sheet();
+    let r = |a1, b| CellRange::new(a(a1), a(b));
+    w.set(id, a("A1"), "7").unwrap();
+    w.set(id, a("C1"), "=A1*2").unwrap();
+    w.format_ranges(id, &[r("A1", "A2"), r("C1", "C2"), r("A1", "A1")], 8, 1)
+        .unwrap();
+    for addr in ["A1", "A2", "C1", "C2"] {
+        assert_eq!(w.sheet(id).unwrap().style(a(addr)).words()[0], 1);
+    }
+    assert_eq!(w.sheet(id).unwrap().style(a("B1")), CellStyle::default());
+    assert_eq!(w.value(id, a("C1")).to_string(), "14");
+    w.undo().unwrap();
+    assert_eq!(w.sheet(id).unwrap().style(a("A1")), CellStyle::default());
+    assert_eq!(w.sheet(id).unwrap().style(a("C1")), CellStyle::default());
+    w.redo().unwrap();
+    for ranges in [vec![], vec![r("A1", "XFD1048576")], vec![r("A1", "B1"); 17]] {
+        assert!(w.format_ranges(id, &ranges, 8, 1).is_err());
+    }
+    assert!(w.format_ranges(999, &[r("A1", "A1")], 8, 1).is_err());
+    assert!(
+        w.format_ranges(id, &[r("B1", "B1"), r("C1", "C1")], 8, 3)
+            .is_err()
+    );
+    assert_eq!(w.sheet(id).unwrap().style(a("B1")), CellStyle::default());
+    w.set_many_styled(
+        id,
+        &[],
+        &[(a("B1"), CellStyle::default().with_field(0, 2).unwrap())],
+    )
+    .unwrap();
+    assert_eq!(w.input(id, a("B1")), "");
+    assert_eq!(w.sheet(id).unwrap().style(a("B1")).words()[0], 2);
+}

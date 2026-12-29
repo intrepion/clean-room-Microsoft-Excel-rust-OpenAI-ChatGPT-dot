@@ -28,7 +28,7 @@ const base = import.meta.env.BASE_URL;
 </section>
 
 <section id="ribbon-edit" class="toolbar ribbon-panel" role="tabpanel" aria-labelledby="ribbon-edit-tab" hidden>
-  <button id="copy-range" title="Copy selection within Cellweave" disabled>Copy range</button><button id="cut-range" title="Move selection on paste" disabled>Cut range</button><button id="paste-range" title="Paste the last copied or cut Cellweave range" disabled>Paste copied range</button><button id="clear-range" disabled>Clear contents</button>
+  <button id="copy-range" title="Copy selection within Cellweave" disabled>Copy range</button><button id="cut-range" title="Move selection on paste" disabled>Cut range</button><button id="paste-range" title="Paste the last copied or cut Cellweave range" disabled>Paste copied range</button><button id="paste-special" disabled>Paste special</button><button id="clear-range" disabled>Clear contents</button>
   <button id="fill-down" disabled>Fill down</button><button id="fill-right" disabled>Fill right</button><button id="insert-row" disabled>Insert row</button><button id="delete-row" disabled>Delete row</button><button id="insert-col" disabled>Insert column</button><button id="delete-col" disabled>Delete column</button>
 </section>
 <section id="ribbon-format" class="format-tools ribbon-panel" role="tabpanel" aria-labelledby="ribbon-format-tab" hidden>
@@ -103,6 +103,11 @@ const base = import.meta.env.BASE_URL;
   </fieldset>
   <p id="advanced-data-status" role="status"></p><form method="dialog"><button>Close</button></form>
 </dialog>
+<dialog id="paste-dialog" aria-labelledby="paste-title"><h2 id="paste-title">Paste special</h2>
+  <p>Paste the last copied Cellweave rectangle into the current selection. Choose which parts to retain.</p>
+  <div class="print-form"><label>Paste option <select id="paste-option" aria-label="Paste option"><option value="values">Values only</option><option value="formulas">Formulas and inputs only</option><option value="formats">Formats only</option><option value="transpose">Transpose inputs and formats</option><option value="transpose-values">Transpose values only</option></select></label><button id="paste-apply" class="primary" type="button">Paste selected option</button></div>
+  <p id="paste-status" role="status"></p><form method="dialog"><button>Cancel</button></form>
+</dialog>
 <dialog id="print-dialog" aria-labelledby="print-title">
   <h2 id="print-title">Page layout and print</h2>
   <p>Set the print area or leave it empty to include the used worksheet. Page breaks start a new page before a row or column. Layout settings are saved with your workbook.</p>
@@ -123,7 +128,7 @@ const base = import.meta.env.BASE_URL;
   <small>Preview supports up to 20,000 cells / 128 pages. Print or choose Save as PDF in your browser's print dialog. Charts, repeating headers and merged cells that cross page boundaries are not yet laid out in print.</small>
 </dialog>
 <section class="formula-row" aria-label="Formula bar">
-  <label>Go to cell <input id="address" value="A1" maxlength="24" title="Cell or range, for example A1:B5" disabled></label><button id="go" disabled>Go</button>
+  <label>Go to cell <input id="address" value="A1" maxlength="512" title="Cell or ranges, for example A1:B5,D2:D4" disabled></label><button id="go" disabled>Go</button>
   <label class="formula">fx <input id="formula" aria-label="Cell input or formula" placeholder="Type a value or =SUM(A1:A4)" maxlength="16384" disabled></label>
   <button id="apply" class="primary" disabled>Apply</button><label id="validation-picker" hidden>Allowed value <select id="validation-choice" disabled></select></label>
   <div id="formula-audit" hidden><output id="formula-hint" aria-live="polite"></output><div id="formula-refs" aria-label="Formula references"></div></div>
@@ -192,6 +197,7 @@ type Engine={
   cw_pivot_define:()=>number;cw_pivots:()=>number;cw_pivot_snapshot:()=>number;cw_pivot_action:(mode:number,r:number,c:number)=>number;
   cw_define_table:(r1:number,c1:number,r2:number,c2:number)=>number;cw_table_edit:(mode:number)=>number;cw_tables:()=>number;
   cw_define_name:(r1:number,c1:number,r2:number,c2:number,scope:number)=>number;cw_remove_name:(scope:number)=>number;cw_names:()=>number;
+  cw_format_ranges:(field:number,value:number)=>number;cw_styles_only:()=>number;cw_value_kind:(r:number,c:number)=>number;
   cw_print_settings:()=>number;cw_print_configure:(mode:number)=>number;cw_print_plan:()=>number;
   cw_formula_refs:(r:number,c:number)=>number;cw_dependents:(r:number,c:number)=>number;
   cw_data_tool:(r1:number,c1:number,r2:number,c2:number,kind:number)=>number;
@@ -220,8 +226,8 @@ let engine:Engine, row=0,col=0,dirty=false,anchorRow=0,anchorCol=0;
 const RANGE_MAX=100000;
 type Edit=[number,number,string,number[]?];
 type Range={top:number,left:number,bottom:number,right:number};
-type Copied={sheet:number,range:Range,values:string[][],styles:number[][][],merges:Range[],text:string,token:string,cut:boolean};
-let copied:Copied|null=null,merges:Range[]=[];
+type Copied={sheet:number,range:Range,values:string[][],calculated:string[][],styles:number[][][],merges:Range[],text:string,token:string,cut:boolean};
+let copied:Copied|null=null,merges:Range[]=[],extraRanges:Range[]=[];
 function intersects(a:Range,b:Range){return a.top<=b.bottom&&a.bottom>=b.top&&a.left<=b.right&&a.right>=b.left;}
 function union(a:Range,b:Range):Range{return {top:Math.min(a.top,b.top),left:Math.min(a.left,b.left),bottom:Math.max(a.bottom,b.bottom),right:Math.max(a.right,b.right)};}
 function sameRange(a:Range,b:Range){return a.top===b.top&&a.left===b.left&&a.bottom===b.bottom&&a.right===b.right;}
@@ -232,6 +238,12 @@ function selectedRange():Range{
   for(let changed=true;changed;){changed=false;for(const merge of merges)if(intersects(merge,range)){const next=union(range,merge);if(!sameRange(next,range)){range=next;changed=true;}}}
   return range;
 }
+function selectedRanges(){const primary=selectedRange();return [...extraRanges.filter((r,i)=>!sameRange(r,primary)&&extraRanges.findIndex(v=>sameRange(v,r))===i),primary];}
+function singleRange(){if(selectedRanges().length>1)throw Error('This operation requires one contiguous range. Choose a single range first.');return selectedRange();}
+function rangeArea(r:Range){return (r.bottom-r.top+1)*(r.right-r.left+1);}
+function checkSelection(ranges:Range[]){if(ranges.length>16||ranges.reduce((n,r)=>n+rangeArea(r),0)>RANGE_MAX)throw Error('Selection exceeds 16 ranges or 100,000 cells.');for(const r of ranges)checkRange(r);}
+function selectedCells(fn:(r:number,c:number)=>void){const ranges=selectedRanges();checkSelection(ranges);const seen=new Set<number>();for(const range of ranges)everyCell(range,(r,c)=>{const key=r*MAX_COLS+c;if(!seen.has(key)){seen.add(key);fn(r,c);}});}
+function wireWords(records:number[][]){const width=records[0]?.length??0,bytes=new Uint8Array(records.length*width*4),v=new DataView(bytes.buffer);records.forEach((r,i)=>r.forEach((n,j)=>v.setUint32((i*width+j)*4,n,true)));inputBytes(bytes);}
 function readMerges(){const bytes=output(engine.cw_merges()),view=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength),ranges:Range[]=[];
   for(let i=0;i+16<=bytes.length;i+=16)ranges.push({top:view.getUint32(i,true),left:view.getUint32(i+4,true),bottom:view.getUint32(i+8,true),right:view.getUint32(i+12,true)});return ranges;
 }
@@ -267,10 +279,14 @@ function readTsv(text:string){
   return rows;
 }
 function capture(cut=false){
-  const range=selectedRange();checkRange(range);const values:string[][]=[],styles:number[][][]=[];
-  for(let r=range.top;r<=range.bottom;r++){const line:string[]=[],formats:number[][]=[];for(let c=range.left;c<=range.right;c++){line.push(cell(r,c,true));formats.push(styleWords(r,c));}values.push(line);styles.push(formats);}
+  const range=singleRange();checkRange(range);const values:string[][]=[],calculated:string[][]=[],styles:number[][][]=[];let bytes=0;
+  for(let r=range.top;r<=range.bottom;r++){const line:string[]=[],calc:string[]=[],formats:number[][]=[];for(let c=range.left;c<=range.right;c++){
+    line.push(cell(r,c,true));formats.push(styleWords(r,c));
+    const kind=engine.cw_value_kind(r,c),v=cell(r,c,false),literal=(kind===2||kind===4)?"'"+v:v;
+    bytes+=encoder.encode(literal).length;if(bytes>FILE_MAX)throw Error('Copied values exceed edit limit.');calc.push(literal);
+  }values.push(line);calculated.push(calc);styles.push(formats);}
   const text=tsv(values);if(encoder.encode(text).length>FILE_MAX)throw Error('Clipboard exceeds edit limit.');
-  copied={sheet:engine.cw_sheet_active(),range,values,styles,merges:merges.filter(m=>intersects(m,range)),text,token:crypto.randomUUID(),cut};return copied;
+  copied={sheet:engine.cw_sheet_active(),range,values,calculated,styles,merges:merges.filter(m=>intersects(m,range)),text,token:crypto.randomUUID(),cut};return copied;
 }
 function copiedStillValid(source:Copied){
   const active=engine.cw_sheet_active();
@@ -287,7 +303,7 @@ function copiedStillValid(source:Copied){
 }
 function paste(text:string,token:string){
   const source=copied&&token===copied.token&&text===copied.text?copied:null;
-  const values=source?.values??readTsv(text);const target=selectedRange();const r0=target.top,c0=target.left;
+  const values=source?.values??readTsv(text);const target=singleRange();const r0=target.top,c0=target.left;
   const width=values.reduce((max,v)=>Math.max(max,v.length),0);const dest={top:r0,left:c0,bottom:r0+values.length-1,right:c0+width-1};checkRange(dest);
   if(source&&copiedStillValid(source)){
     const range=source.range,code=engine.cw_transfer(source.sheet,range.top,range.left,range.bottom,range.right,r0,c0,source.cut?1:0);
@@ -304,7 +320,23 @@ function paste(text:string,token:string){
   }
   render();select(r0,c0,true);select(dest.bottom,dest.right,true,true);report('Pasted '+label(r0,c0)+':'+label(dest.bottom,dest.right));
 }
-function clearRange(){const edits:Edit[]=[];everyCell(selectedRange(),(r,c)=>edits.push([r,c,'']));batch(edits);renderValues();select(row,col,true,true);}
+function pasteSpecial(option:string){
+  if(!copied||copied.cut)throw Error('Copy a range first; special paste does not move cut cells.');
+  const source=copied,target=singleRange();if(source.merges.length)throw Error('Use regular paste for merged cells.');
+  const transpose=option.startsWith('transpose'),onlyValues=option==='values'||option==='transpose-values',onlyFormats=option==='formats';
+  const height=source.values.length,width=source.values[0].length,rows=transpose?width:height,cols=transpose?height:width;
+  const dest={top:target.top,left:target.left,bottom:target.top+rows-1,right:target.left+cols-1};checkRange(dest);
+  if(merges.some(m=>intersects(m,dest)))throw Error('Special paste cannot overwrite a merged region.');
+  const edits:Edit[]=[],formats:number[][]=[];
+  for(let r=0;r<rows;r++)for(let c=0;c<cols;c++){
+    const rr=transpose?c:r,cc=transpose?r:c,dr=dest.top+r,dc=dest.left+c,style=source.styles[rr][cc];
+    if(onlyFormats)formats.push([dr,dc,...style]);else{const value=onlyValues?source.calculated[rr][cc]:translate(source.values[rr][cc],dr-source.range.top-rr,dc-source.range.left-cc);edits.push([dr,dc,value,option==='transpose'?style:undefined]);}
+  }
+  if(onlyFormats){wireWords(formats);if(!engine.cw_styles_only())throw Error('Invalid formatting range or limit.');dirty=true;updateHistory();}
+  else batch(edits);
+  byId<HTMLDialogElement>('paste-dialog').close();render();select(dest.top,dest.left);select(dest.bottom,dest.right,true,true);report('Pasted '+option.replaceAll('-',' ')+' into '+rangeText(dest)+'.');
+}
+function clearRange(){const edits:Edit[]=[];selectedCells((r,c)=>edits.push([r,c,'']));batch(edits);renderValues();select(row,col,true,true);}
 function fill(source:Range,dest:Range){
   checkRange(source);checkRange(dest);
   if(merges.some(m=>intersects(m,dest)))throw Error("Unmerge the fill range first.");
@@ -317,7 +349,7 @@ function fill(source:Range,dest:Range){
   });
   if(edits.length)batch(edits);render();select(dest.top,dest.left,true);select(dest.bottom,dest.right,true,true);report('Filled range.');
 }
-function fillButton(axis:'row'|'col'){try{const dest=selectedRange();const source={...dest};if(axis==='row')source.bottom=source.top;else source.right=source.left;fill(source,dest);}catch(err){report(String(err));}}
+function fillButton(axis:'row'|'col'){try{const dest=singleRange();const source={...dest};if(axis==='row')source.bottom=source.top;else source.right=source.left;fill(source,dest);}catch(err){report(String(err));}}
 function isGridTarget(target:EventTarget|null){return target===viewport||target instanceof HTMLTableCellElement&&grid.contains(target);}
 
 function column(c:number){let name='';for(c++;c>0;c=Math.floor((c-1)/26))name=String.fromCharCode(65+(c-1)%26)+name;return name;}
@@ -402,7 +434,7 @@ function updateFormatting(){
   byId<HTMLInputElement>('column-width').value=String(widthPixels[col]);
 }
 function formatting(field:number,value:number){
-  try{const range=selectedRange();if(!engine.cw_format_range(range.top,range.left,range.bottom,range.right,field,value))throw Error('Formatting exceeds worksheet limits.');dirty=true;render();updateFormatting();updateHistory();report('Formatting updated.');}catch(err){report(String(err));}
+  try{const ranges=selectedRanges();checkSelection(ranges);wireWords(ranges.map(r=>[r.top,r.left,r.bottom,r.right]));if(!engine.cw_format_ranges(field,value))throw Error('Formatting exceeds worksheet limits.');dirty=true;render();updateFormatting();updateHistory();report('Formatting updated.');}catch(err){report(String(err));}
 }
 function resize(c:number,width:number){
   try{if(!Number.isInteger(width)||width<40||width>800||!engine.cw_resize_column(c,width))throw Error('Column width must be 40–800 pixels.');dirty=true;render();select(row,col,true,true);updateHistory();report('Column '+column(c)+' resized.');}catch(err){report(String(err));}
@@ -508,15 +540,17 @@ function traceDependents(){
 }
 function paintSelection(focus=false){
   let target:HTMLTableCellElement|undefined;
-  const range=selectedRange(),hasMerge=merges.some(m=>intersects(m,range));
+  const range=selectedRange(),ranges=selectedRanges(),hasMerge=ranges.length>1||merges.some(m=>intersects(m,range));
   for(const td of grid.querySelectorAll<HTMLTableCellElement>('td[data-r]')){
     const r=Number(td.dataset.r),c=Number(td.dataset.c),active=r===row&&c===col;
-    td.tabIndex=active?0:-1;td.setAttribute('aria-selected',String(r>=range.top&&r<=range.bottom&&c>=range.left&&c<=range.right));td.toggleAttribute('data-active',active);td.toggleAttribute('data-fill-handle',!hasMerge&&r===range.bottom&&c===range.right);if(active)target=td;
+    td.tabIndex=active?0:-1;td.setAttribute('aria-selected',String(ranges.some(x=>r>=x.top&&r<=x.bottom&&c>=x.left&&c<=x.right)));td.toggleAttribute('data-active',active);td.toggleAttribute('data-fill-handle',!hasMerge&&r===range.bottom&&c===range.right);if(active)target=td;
   }
   paintReferences();
   if(focus)(target??viewport).focus({preventScroll:true});
 }
-function select(r:number,c:number,focus=false,extend=false){
+function select(r:number,c:number,focus=false,extend=false,add=false){
+  if(add){const previous=selectedRange();const next=[...extraRanges,previous];if(next.length>=16){report('Selection limit: 16 ranges.');return;}extraRanges=next;}
+  else if(!extend)extraRanges=[];
   row=visibleRow(Math.max(0,Math.min(MAX_ROWS-1,r)));col=Math.max(0,Math.min(MAX_COLS-1,c));
   const merged=mergedAt(row,col);if(merged){row=merged.top;col=merged.left;}
   if(!extend){anchorRow=row;anchorCol=col;}
@@ -524,7 +558,7 @@ function select(r:number,c:number,focus=false,extend=false){
   if(!g.rowList.includes(row))viewport.scrollTop=rowScroll(row);
   if(!g.colList.includes(col))viewport.scrollLeft=Math.max(0,colOffsets[col]-colOffsets[g.frozen.cols]);
   render(false);paintSelection(focus);
-  address.value=label(row,col);const range=selectedRange();selection.textContent=range.top===range.bottom&&range.left===range.right?address.value:label(range.top,range.left)+':'+label(range.bottom,range.right);formula.value=cell(row,col,true);const child=spillChild(row,col);formula.readOnly=Boolean(child);formula.placeholder=child?'Spill from '+label(child.top,child.left):'Type a value or =SUM(A1:A4)';hideSuggestions();updateFormulaAudit();updateFormatting();updateDataSelection();if(chartSelection<0)byId<HTMLInputElement>('chart-range').value=rangeText(range);
+  address.value=label(row,col);const range=selectedRange(),ranges=selectedRanges();selection.textContent=range.top===range.bottom&&range.left===range.right?address.value:rangeText(range);if(ranges.length>1){address.value=ranges.map(rangeText).join(', ');selection.textContent=ranges.length+' ranges · '+address.value;}formula.value=cell(row,col,true);const child=spillChild(row,col);formula.readOnly=Boolean(child);formula.placeholder=child?'Spill from '+label(child.top,child.left):'Type a value or =SUM(A1:A4)';hideSuggestions();updateFormulaAudit();updateFormatting();updateDataSelection();if(chartSelection<0)byId<HTMLInputElement>('chart-range').value=rangeText(range);
 }
 let chartSheet=-1,chartSelection=-1,chartSnapshots:ChartSnapshot[]=[];
 function rangeText(range:Range){return label(range.top,range.left)+':'+label(range.bottom,range.right);}
@@ -591,14 +625,17 @@ function renderValues(){if(engine.cw_filter_active()){render();return;}loadSpill
 function apply(){try{set(row,col,formula.value);renderValues();select(row,col,true);report('Updated '+label(row,col));}catch(e){report(String(e));}}
 function goto(){
   try{
-    const parts=address.value.trim().split(':');
-    if(parts.length===1){select(...parseAddress(parts[0].trim()),true);return;}
-    if(parts.length!==2)throw Error('Enter a cell or range such as A1:B5.');
-    const [r1,c1]=parseAddress(parts[0].trim()),[r2,c2]=parseAddress(parts[1].trim());
-    const range={top:Math.min(r1,r2),left:Math.min(c1,c2),bottom:Math.max(r1,r2),right:Math.max(c1,c2)};
-    checkRange(range);
-    if(hiddenRows.has(range.top)||hiddenRows.has(range.bottom))throw Error('Range endpoint is hidden by the filter.');
-    select(range.top,range.left);select(range.bottom,range.right,true,true);report('Selected '+rangeText(range)+'.');
+    const ranges=address.value.trim().split(',').map(text=>{
+      const parts=text.trim().split(':');if(parts.length>2)throw Error('Enter cells or ranges such as A1:B5,D2:D4.');
+      const [r1,c1]=parseAddress(parts[0].trim()),[r2,c2]=parseAddress((parts[1]??parts[0]).trim());
+      let range={top:Math.min(r1,r2),left:Math.min(c1,c2),bottom:Math.max(r1,r2),right:Math.max(c1,c2)};
+      for(let changed=true;changed;){changed=false;for(const m of merges)if(intersects(m,range)){const next=union(range,m);if(!sameRange(next,range)){range=next;changed=true;}}}
+      if(hiddenRows.has(range.top)||hiddenRows.has(range.bottom))throw Error('Range endpoint is hidden by the filter.');return range;
+    });checkSelection(ranges);
+    const last=ranges[ranges.length-1];select(last.top,last.left,ranges.length===1&&rangeArea(last)===1);
+    extraRanges=ranges.slice(0,-1);select(last.bottom,last.right,true,true);
+    if(ranges.length===1&&rangeArea(last)===1)return;
+    report('Selected '+ranges.map(rangeText).join(', ')+'.');
   }catch(e){report(String(e));}
 }
 function save(){try{const data=workbook(),version=JSON.parse(data).version;if(version===4){localStorage.setItem(advancedStorage,data);}else if(version===3){localStorage.setItem(styledStorage,data);localStorage.removeItem(advancedStorage);}else{localStorage.setItem(storage,data);localStorage.removeItem(styledStorage);localStorage.removeItem(advancedStorage);}dirty=false;report('Workbook saved locally.');}catch(e){report('Could not save locally: '+String(e));}}
@@ -787,7 +824,7 @@ function renderPivots(){
 function wirePivots(){
   byId('pivot-workspace').addEventListener('toggle',()=>{renderPivots();fillPivot(pivotSpecs.find(p=>p.name===selectedPivot));});
   byId('pivot-selected').addEventListener('change',()=>{selectedPivot=byId<HTMLSelectElement>('pivot-selected').value;fillPivot(pivotSpecs.find(p=>p.name===selectedPivot));if(selectedPivot)renderPivots();else{byId('pivot-result').replaceChildren();byId('pivot-chart').replaceChildren();}});
-  byId('pivot-use-selection').addEventListener('click',()=>{const r=selectedRange();byId<HTMLSelectElement>('pivot-sheet').value=String(engine.cw_sheet_active());pivotInput('range').value=rangeText(r);pivotInput('row').value=column(r.left);pivotInput('value').value=column(r.right);});
+  byId('pivot-use-selection').addEventListener('click',()=>{try{const r=singleRange();byId<HTMLSelectElement>('pivot-sheet').value=String(engine.cw_sheet_active());pivotInput('range').value=rangeText(r);pivotInput('row').value=column(r.left);pivotInput('value').value=column(r.right);}catch(err){byId('pivot-status').textContent=String(err);}});
   byId('pivot-save').addEventListener('click',()=>{try{
     const parts=pivotInput('range').value.trim().split(':');if(parts.length!==2)throw Error('Enter a source range with headers.');
     const left=Math.min(parseAddress(parts[0])[1],parseAddress(parts[1])[1]);
@@ -804,13 +841,13 @@ function wire(){
   wirePivots();
   byId('table-manager').addEventListener('click',()=>{updateTableManager();byId('table-status').textContent='';byId<HTMLDialogElement>('tables-dialog').showModal();});
   byId('table-add').addEventListener('click',()=>{try{
-    const r=selectedRange(),name=byId<HTMLInputElement>('table-input').value.trim();input(name);
+    const r=singleRange(),name=byId<HTMLInputElement>('table-input').value.trim();input(name);
     if(!engine.cw_define_table(r.top,r.left,r.bottom,r.right))throw Error('Invalid name, headers, overlapping table or range.');
     dirty=true;render();updateHistory();updateTableManager();byId('table-status').textContent='Created '+name+'.';
   }catch(e){byId('table-status').textContent=String(e);}});
   byId('name-manager').addEventListener('click',()=>{updateNameManager();byId('name-status').textContent='';byId<HTMLDialogElement>('names-dialog').showModal();});
   byId('name-add').addEventListener('click',()=>{try{
-    const r=selectedRange(),scope=byId<HTMLSelectElement>('name-scope').value==='local'?engine.cw_sheet_active():0;
+    const r=singleRange(),scope=byId<HTMLSelectElement>('name-scope').value==='local'?engine.cw_sheet_active():0;
     const name=byId<HTMLInputElement>('name-input').value.trim();input(name);
     if(!engine.cw_define_name(r.top,r.left,r.bottom,r.right,scope))throw Error('Enter a valid name (not a cell address) within workbook limits.');
     dirty=true;render();updateHistory();updateNameManager();byId('name-status').textContent='Defined '+name+'.';
@@ -833,12 +870,12 @@ function wire(){
     });
   });
   byId('chart-selected').addEventListener('change',()=>setChartEditor(Number(byId<HTMLSelectElement>('chart-selected').value)));
-  byId('chart-use-selection').addEventListener('click',()=>{byId<HTMLInputElement>('chart-range').value=rangeText(selectedRange());});
+  byId('chart-use-selection').addEventListener('click',()=>{try{byId<HTMLInputElement>('chart-range').value=rangeText(singleRange());}catch(err){report(String(err));}});
   byId('chart-add').addEventListener('click',()=>chartSave(false));byId('chart-update').addEventListener('click',()=>chartSave(true));
   byId('chart-remove').addEventListener('click',()=>{if(chartSelection>=0&&engine.cw_chart_remove(chartSelection)){dirty=true;setChartEditor(-1);renderCharts();updateHistory();report('Chart removed.');}});
 
   byId('page-setup').addEventListener('click',showPrintSettings);
-  byId('print-selection').addEventListener('click',()=>{printInput('area').value=rangeText(selectedRange());});
+  byId('print-selection').addEventListener('click',()=>{try{printInput('area').value=rangeText(singleRange());}catch(err){byId('print-status').textContent=String(err);}});
   byId('print-preview').addEventListener('click',configurePrint);
   byId('print-reset').addEventListener('click',()=>{if(engine.cw_print_configure(0)){dirty=true;updateHistory();printDialog.close();closePrint();showPrintSettings();}});
   byId('print-now').addEventListener('click',()=>window.print());
@@ -853,7 +890,7 @@ function wire(){
   const parseColumn=(v:string)=>parseAddress(v.trim()+'1')[1];
   const runData=(kind:number,payload:()=>string,success:(count:number)=>string)=>{
     try{
-      const r=selectedRange(),top=r.top+Number(kind!==3&&byId<HTMLInputElement>('advanced-header').checked);
+      const r=singleRange(),top=r.top+Number(kind!==3&&byId<HTMLInputElement>('advanced-header').checked);
       if(top>r.bottom)throw Error('Select at least one data row.');
       input(payload());
       const count=engine.cw_data_tool(top,r.left,r.bottom,r.right,kind)>>>0;
@@ -871,12 +908,12 @@ function wire(){
     const m=line.match(/^\s*([a-z]{1,3})\s*(>=|<=|<>|=|>|<)(.*)$/i);if(!m)throw Error('Use criteria such as A=West or B>=100.');
     return [parseColumn(m[1]),['=','>','>=','<','<=','<>'].indexOf(m[2]),m[3].trim()].join('\0');
   }).join('\0'),()=> 'Advanced filter applied.'));
-  for(const descending of [false,true])byId(descending?'sort-desc':'sort-asc').addEventListener('click',()=>{try{const r=selectedRange(),first=r.top+Number(byId<HTMLInputElement>('data-header').checked);if(first>r.bottom)throw Error('Select at least one data row below the header.');if(!engine.cw_sort(first,r.left,r.bottom,r.right,keyColumn(),Number(descending)))throw Error('Invalid sort range, merged cells, validation or work limit.');dataResult('Rows sorted.');}catch(err){report(String(err));}});
-  for(const apply of [true,false])byId(apply?'filter-apply':'filter-clear').addEventListener('click',()=>{try{const r=selectedRange();input(byId<HTMLInputElement>('data-filter').value);if(!engine.cw_filter(r.top,r.left,r.bottom,r.right,apply?keyColumn():0,Number(apply)))throw Error('Invalid filter range, merged row or work limit.');dataResult(apply?'Filter applied.':'Filter cleared.');}catch(err){report(String(err));}});
+  for(const descending of [false,true])byId(descending?'sort-desc':'sort-asc').addEventListener('click',()=>{try{const r=singleRange(),first=r.top+Number(byId<HTMLInputElement>('data-header').checked);if(first>r.bottom)throw Error('Select at least one data row below the header.');if(!engine.cw_sort(first,r.left,r.bottom,r.right,keyColumn(),Number(descending)))throw Error('Invalid sort range, merged cells, validation or work limit.');dataResult('Rows sorted.');}catch(err){report(String(err));}});
+  for(const apply of [true,false])byId(apply?'filter-apply':'filter-clear').addEventListener('click',()=>{try{const r=singleRange();input(byId<HTMLInputElement>('data-filter').value);if(!engine.cw_filter(r.top,r.left,r.bottom,r.right,apply?keyColumn():0,Number(apply)))throw Error('Invalid filter range, merged row or work limit.');dataResult(apply?'Filter applied.':'Filter cleared.');}catch(err){report(String(err));}});
   for(const apply of [true,false])byId(apply?'freeze-apply':'freeze-clear').addEventListener('click',()=>{try{if(!engine.cw_freeze(apply?row:0,apply?col:0))throw Error('Freeze at most 16 rows and 8 columns, outside merged rectangles.');dataResult(apply?'Panes frozen.':'Panes unfrozen.');}catch(err){report(String(err));}});
   byId('find-next').addEventListener('click',()=>{try{input(byId<HTMLInputElement>('data-find').value);const ptr=engine.cw_find(row,col,Number(byId<HTMLInputElement>('find-case').checked));if(!ptr)throw Error('Enter text to find.');const found=decoder.decode(output(ptr));if(!found){report('No match.');return;}const [r,c]=parseAddress(found);if(hiddenRows.has(r)){report('Match '+found+' is hidden by the current filter.');return;}select(r,c,true);report('Found '+found+'.');}catch(err){report(String(err));}});
   byId('replace-all').addEventListener('click',()=>{try{input(byId<HTMLInputElement>('data-find').value+'\0'+byId<HTMLInputElement>('data-replace').value);const count=engine.cw_replace(Number(byId<HTMLInputElement>('find-case').checked))>>>0;if(count===0xffffffff)throw Error('Invalid replacement or validation/size limit.');dataResult('Replaced in '+count+' cell(s).');}catch(err){report(String(err));}});
-  for(const add of [true,false])byId(add?'validation-add':'validation-clear').addEventListener('click',()=>{try{const r=selectedRange(),choices=byId<HTMLInputElement>('validation-list').value.split(',').map(s=>s.trim());input(choices.join('\n'));if(!engine.cw_validation(r.top,r.left,r.bottom,r.right,Number(add)))throw Error('Validation conflicts with existing contents or another list.');dataResult(add?'Dropdown added.':'Intersecting validation lists cleared.');}catch(err){report(String(err));}});
+  for(const add of [true,false])byId(add?'validation-add':'validation-clear').addEventListener('click',()=>{try{const r=singleRange(),choices=byId<HTMLInputElement>('validation-list').value.split(',').map(s=>s.trim());input(choices.join('\n'));if(!engine.cw_validation(r.top,r.left,r.bottom,r.right,Number(add)))throw Error('Validation conflicts with existing contents or another list.');dataResult(add?'Dropdown added.':'Intersecting validation lists cleared.');}catch(err){report(String(err));}});
   byId('validation-choice').addEventListener('change',()=>{try{set(row,col,byId<HTMLSelectElement>('validation-choice').value);dataResult('Validated cell updated.');}catch(err){report(String(err));}});
 
   let resizing:{col:number,x:number,width:number}|null=null;
@@ -892,20 +929,20 @@ function wire(){
   for(const [id,field] of [['font',1],['size',2],['align',5],['number',6]] as const)byId('format-'+id).addEventListener('change',()=>formatting(field,Number(byId<HTMLInputElement>('format-'+id).value)));
   for(const [id,field] of [['text',3],['bg',4]] as const)byId('format-'+id).addEventListener('change',()=>formatting(field,parseInt(byId<HTMLInputElement>('format-'+id).value.slice(1),16)));
   for(const merge of [true,false])byId(merge?'merge-cells':'unmerge-cells').addEventListener('click',()=>{
-    try{const range=selectedRange();if(!engine.cw_merge(range.top,range.left,range.bottom,range.right,merge?1:0))throw Error('Cannot merge: select multiple cells with no existing overlap or data outside the top-left cell.');
+    try{const range=singleRange();if(!engine.cw_merge(range.top,range.left,range.bottom,range.right,merge?1:0))throw Error('Cannot merge: select multiple cells with no existing overlap or data outside the top-left cell.');
       dirty=true;render();select(row,col,true);updateHistory();report(merge?'Cells merged.':'Cells unmerged.');
     }catch(err){report(String(err));}
   });
   byId('format-clear').addEventListener('click',()=>formatting(7,0));byId('format-no-fill').addEventListener('click',()=>formatting(4,0x1000000));
   for(const add of [true,false])byId(add?'condition-add':'condition-clear').addEventListener('click',()=>{
-    try{const r=selectedRange(),op=Number(byId<HTMLSelectElement>('condition-op').value),threshold=byId<HTMLInputElement>('condition-threshold').valueAsNumber,bg=parseInt(byId<HTMLInputElement>('condition-color').value.slice(1),16);
+    try{const r=singleRange(),op=Number(byId<HTMLSelectElement>('condition-op').value),threshold=byId<HTMLInputElement>('condition-threshold').valueAsNumber,bg=parseInt(byId<HTMLInputElement>('condition-color').value.slice(1),16);
       if(!(add?engine.cw_condition(r.top,r.left,r.bottom,r.right,op,threshold,bg):engine.cw_conditions_clear(r.top,r.left,r.bottom,r.right)))throw Error('Invalid conditional rule or worksheet limit.');
       dirty=true;renderValues();updateHistory();report(add?'Conditional rule added.':'Intersecting rules cleared.');
     }catch(err){report(String(err));}
   });
   byId('resize-column').addEventListener('click',()=>resize(col,Number(byId<HTMLInputElement>('column-width').value)));
   let dragging=false,fillSource:Range|null=null;
-  grid.addEventListener('pointerdown',e=>{const td=(e.target as HTMLElement).closest<HTMLTableCellElement>('td[data-r]');if(td&&e.button===0&&e.pointerType==='mouse'){e.preventDefault();dragging=true;const bounds=td.getBoundingClientRect();if(td.hasAttribute('data-fill-handle')&&bounds.right-e.clientX<=10&&bounds.bottom-e.clientY<=10){fillSource=selectedRange();}else{select(Number(td.dataset.r),Number(td.dataset.c),true,e.shiftKey);}}});
+  grid.addEventListener('pointerdown',e=>{const td=(e.target as HTMLElement).closest<HTMLTableCellElement>('td[data-r]');if(td&&e.button===0&&e.pointerType==='mouse'){e.preventDefault();dragging=true;const bounds=td.getBoundingClientRect();if(td.hasAttribute('data-fill-handle')&&bounds.right-e.clientX<=10&&bounds.bottom-e.clientY<=10){fillSource=selectedRange();}else{select(Number(td.dataset.r),Number(td.dataset.c),true,e.shiftKey,e.ctrlKey||e.metaKey);}}});
   grid.addEventListener('pointermove',e=>{if(!dragging||!(e.buttons&1))return;const td=(e.target as HTMLElement).closest<HTMLTableCellElement>('td[data-r]');if(td){const r=Number(td.dataset.r),c=Number(td.dataset.c);if(fillSource){const range=fillSource;anchorRow=range.top;anchorCol=range.left;select(Math.max(range.bottom,r),Math.max(range.right,c),true,true);}else select(r,c,true,true);}});
   window.addEventListener('pointerup',()=>{if(fillSource){const source=fillSource;fillSource=null;try{fill(source,selectedRange());}catch(err){report(String(err));}}dragging=false;});window.addEventListener('pointercancel',()=>{dragging=false;fillSource=null;});
   grid.addEventListener('click',e=>{const td=(e.target as HTMLElement).closest<HTMLTableCellElement>('td[data-r]');if(td&&e.detail===0)select(Number(td.dataset.r),Number(td.dataset.c),true,e.shiftKey);});
@@ -944,8 +981,12 @@ function wire(){
   byId('sheet-rename').addEventListener('click',()=>sheetChange(()=>{input(sheetName.value);return engine.cw_sheet_rename();},'Renamed worksheet.'));
   byId('sheet-delete').addEventListener('click',()=>{if(confirm('Delete this worksheet? Undo can restore it.'))sheetChange(engine.cw_sheet_delete,'Deleted worksheet.');});
   for(const [id,offset] of [['sheet-left',-1],['sheet-right',1]] as const)byId(id).addEventListener('click',()=>sheetChange(()=>engine.cw_sheet_move(sheetNames().findIndex(s=>s.id===engine.cw_sheet_active())+offset),'Moved worksheet.'));
-  for(const [id,axis,insert] of [['insert-row',0,1],['delete-row',0,0],['insert-col',1,1],['delete-col',1,0]] as const)byId(id).addEventListener('click',()=>{try{const index=axis===0?selectedRange().top:selectedRange().left;if(!engine.cw_edit_axis(axis,index,insert))throw Error('Worksheet edit exceeds a workbook limit.');copied=null;dirty=true;render();select(row,col,true);updateHistory();report((insert?'Inserted ':'Deleted ')+(axis===0?'row '+(index+1):'column '+column(index)));}catch(err){report(String(err));}});
+  for(const [id,axis,insert] of [['insert-row',0,1],['delete-row',0,0],['insert-col',1,1],['delete-col',1,0]] as const)byId(id).addEventListener('click',()=>{try{const range=singleRange(),index=axis===0?range.top:range.left;if(!engine.cw_edit_axis(axis,index,insert))throw Error('Worksheet edit exceeds a workbook limit.');copied=null;dirty=true;render();select(row,col,true);updateHistory();report((insert?'Inserted ':'Deleted ')+(axis===0?'row '+(index+1):'column '+column(index)));}catch(err){report(String(err));}});
   for(const cut of [false,true])byId(cut?'cut-range':'copy-range').addEventListener('click',()=>{try{capture(cut);report(cut?'Cut range; paste to move.':'Copied range within Cellweave.');}catch(err){report(String(err));}});
+  const specialDialog=byId<HTMLDialogElement>('paste-dialog');
+  const openSpecial=()=>{if(!copied||copied.cut){report('Copy a range first; special paste requires a copied rectangle.');return;}byId('paste-status').textContent='';specialDialog.showModal();};
+  byId('paste-special').addEventListener('click',openSpecial);
+  byId('paste-apply').addEventListener('click',()=>{try{pasteSpecial(byId<HTMLSelectElement>('paste-option').value);}catch(err){byId('paste-status').textContent=String(err);}});
   byId('paste-range').addEventListener('click',()=>{try{if(!copied)throw Error('Copy or cut a range first.');paste(copied.text,copied.token);}catch(err){report(String(err));}});
   byId('clear-range').addEventListener('click',()=>{try{clearRange();report('Cleared contents.');}catch(err){report(String(err));}});
   byId('fill-down').addEventListener('click',()=>fillButton('row'));byId('fill-right').addEventListener('click',()=>fillButton('col'));
@@ -968,7 +1009,9 @@ function wire(){
   document.addEventListener('keydown',e=>{
     if(!(e.ctrlKey||e.metaKey))return;const key=e.key.toLowerCase();
     if(key==='s'){e.preventDefault();save();}
-    else if(key==='f'||key==='h'){e.preventDefault();byId<HTMLInputElement>(key==='f'?'data-find':'data-replace').focus();}
+    else if(key==='f'||key==='h'){e.preventDefault();activateRibbon(ribbonTabs.findIndex(t=>t.id==='ribbon-data-tab'));byId<HTMLInputElement>(key==='f'?'data-find':'data-replace').focus();}
+    else if(key==='v'&&e.shiftKey&&isGridTarget(e.target)){e.preventDefault();openSpecial();}
+    else if(key==='g'){e.preventDefault();address.focus();address.select();}
     else if(isGridTarget(e.target)&&['b','i','u'].includes(key)){e.preventDefault();const flag=key==='b'?1:key==='i'?2:4;formatting(styleWords(row,col)[0]&flag?9:8,flag);}
     else if((key==='z'||key==='y')&&!(e.target instanceof HTMLInputElement)){e.preventDefault();history(key==='y'||e.shiftKey);}
   });
@@ -1010,7 +1053,7 @@ async function start(){
 void start();
 </script>
 <style is:global>
-#print-dialog{max-width:min(660px,calc(100% - 24px));max-height:90vh;overflow:auto;border:1px solid #9ab6a7;border-radius:8px;padding:20px;color:#213a37}#print-dialog::backdrop{background:#183d3588}.print-form{display:grid;grid-template-columns:repeat(auto-fit,minmax(165px,1fr));gap:10px;align-items:end}.print-form label{display:flex;flex-direction:column;gap:4px;font-size:13px}.print-form input,.print-form select{min-height:36px;min-width:0;border:1px solid #b6ccc2;border-radius:4px;padding:6px}.print-form label:has(input[type=checkbox]){flex-direction:row;align-items:center}.print-actions{display:flex;gap:8px;align-items:center;margin:12px 0}.print-actions form{margin:0}
+#paste-dialog,#print-dialog{max-width:min(660px,calc(100% - 24px));max-height:90vh;overflow:auto;border:1px solid #9ab6a7;border-radius:8px;padding:20px;color:#213a37}#print-dialog::backdrop{background:#183d3588}.print-form{display:grid;grid-template-columns:repeat(auto-fit,minmax(165px,1fr));gap:10px;align-items:end}.print-form label{display:flex;flex-direction:column;gap:4px;font-size:13px}.print-form input,.print-form select{min-height:36px;min-width:0;border:1px solid #b6ccc2;border-radius:4px;padding:6px}.print-form label:has(input[type=checkbox]){flex-direction:row;align-items:center}.print-actions{display:flex;gap:8px;align-items:center;margin:12px 0}.print-actions form{margin:0}
 #print-document{position:fixed;inset:0;z-index:50;padding:16px;background:#dce6e1;overflow:auto}#print-document[hidden]{display:none}.print-screen{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:12px}.print-screen h2{margin:0;font-size:20px}.print-paper{box-sizing:border-box;overflow:hidden;background:white;box-shadow:0 2px 8px #46635255;margin:12px auto;color:#10251d;print-color-adjust:exact;-webkit-print-color-adjust:exact}.print-table{border-collapse:collapse;table-layout:fixed}.print-table td{box-sizing:border-box;border:1px solid transparent;padding:3px 7px;overflow:hidden;vertical-align:middle;white-space:nowrap}.print-table.print-gridlines td{border-color:#bcc7c1}.print-table .cell-value{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.print-table [data-wrap] .cell-value{white-space:pre-wrap;overflow-wrap:anywhere}
 @media print{body[data-printing]{background:white!important;margin:0!important;padding:0!important;overflow:visible!important}body[data-printing]>:not(#print-document){display:none!important}body[data-printing] #print-document{position:static!important;display:block!important;background:white!important;margin:0!important;padding:0!important;overflow:visible!important}body[data-printing] .print-screen{display:none!important}body[data-printing] .print-paper{margin:0!important;box-shadow:none!important;break-after:page;break-inside:avoid}body[data-printing] .print-paper:last-child{break-after:auto}}
 
