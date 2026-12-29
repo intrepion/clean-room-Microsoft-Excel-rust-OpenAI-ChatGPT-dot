@@ -9,3 +9,6 @@ license.workspace = true
 cellweave-core = { path = "../cellweave-core" }
 quick-xml = { version = "=0.43.0", default-features = false }
 zip = { version = "=9.0.5", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+
+[dev-dependencies]
+cellweave-workbook = { path = "../cellweave-workbook" }

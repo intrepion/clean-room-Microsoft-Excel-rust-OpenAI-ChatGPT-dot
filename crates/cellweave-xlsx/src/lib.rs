@@ -1,6 +1,9 @@
 //! Bounded, deterministic Office Open XML workbook interchange. No filesystem
 //! extraction, network access, macro execution, or external entity resolution.
-use cellweave_core::{Address, MAX_SHEETS, Sheet, Workbook};
+use cellweave_core::{Address, CellStyle, MAX_SHEETS, Sheet, Workbook};
+mod charts;
+mod sheet_options;
+mod styles;
 use quick_xml::{Reader, events::Event};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -274,21 +277,74 @@ fn workbook_name(name: &str) -> bool {
         && !name.ends_with('\'')
         && !name.chars().any(char::is_control)
 }
-fn parse_sheet(root: &Node, shared: &[String]) -> Result<Sheet> {
+/// Translate known future-function identifiers anywhere in a formula, without
+/// changing literal strings, quoted sheet names, or non-function identifiers.
+fn translate_functions(formula: &str, export: bool) -> String {
+    let b = formula.as_bytes();
+    let mut out = String::with_capacity(formula.len());
+    let mut i = 0;
+    while i < b.len() {
+        let start = i;
+        if matches!(b[i], b'\"' | b'\'') {
+            let quote = b[i];
+            i += 1;
+            while i < b.len() {
+                if b[i] == quote {
+                    i += 1;
+                    if b.get(i) == Some(&quote) {
+                        i += 1;
+                    } else {
+                        break;
+                    }
+                } else {
+                    i += 1;
+                }
+            }
+            out.push_str(&formula[start..i]);
+        } else if b[i].is_ascii_alphabetic() || b[i] == b'_' {
+            i += 1;
+            while i < b.len() && (b[i].is_ascii_alphanumeric() || matches!(b[i], b'_' | b'.')) {
+                i += 1;
+            }
+            let token = &formula[start..i];
+            let function = formula[i..].trim_start().starts_with('(');
+            let plain = if export {
+                token
+            } else {
+                token.strip_prefix("_xlfn.").unwrap_or(token)
+            };
+            if function
+                && (plain.eq_ignore_ascii_case("XLOOKUP") || plain.eq_ignore_ascii_case("CONCAT"))
+            {
+                if export {
+                    out.push_str("_xlfn.");
+                }
+                out.push_str(plain);
+            } else {
+                out.push_str(token);
+            }
+        } else {
+            let ch = formula[i..]
+                .chars()
+                .next()
+                .expect("valid character boundary");
+            out.push(ch);
+            i += ch.len_utf8();
+        }
+    }
+    out
+}
+fn parse_sheet(
+    root: &Node,
+    shared: &[String],
+    styles: &[Option<CellStyle>],
+    dxfs: &[Option<u32>],
+) -> Result<Sheet> {
     if root.name != "worksheet" {
         return Err(XlsxError::Xml);
     }
-    for name in [
-        "mergeCells",
-        "conditionalFormatting",
-        "dataValidations",
-        "autoFilter",
-        "drawing",
-        "tableParts",
-    ] {
-        if root.child(name).is_some() {
-            return Err(XlsxError::Unsupported);
-        }
+    if root.child("tableParts").is_some() {
+        return Err(XlsxError::Unsupported);
     }
     let mut sheet = Sheet::default();
     let mut seen = BTreeSet::new();
@@ -299,9 +355,19 @@ fn parse_sheet(root: &Node, shared: &[String]) -> Result<Sheet> {
             if !seen.insert(address) {
                 return Err(XlsxError::Workbook);
             }
-            if cell.attr("s").is_some_and(|v| v != "0") {
-                return Err(XlsxError::Unsupported);
-            }
+            let style = cell
+                .attr("s")
+                .unwrap_or("0")
+                .parse::<usize>()
+                .map_err(|_| XlsxError::Xml)?;
+            let style = styles
+                .get(style)
+                .copied()
+                .flatten()
+                .ok_or(XlsxError::Unsupported)?;
+            sheet
+                .set_style(address, style)
+                .map_err(|_| XlsxError::Workbook)?;
             let raw = if let Some(formula) = cell.child("f") {
                 if formula.text.is_empty()
                     || formula.attr("t").is_some_and(|t| t != "normal")
@@ -309,10 +375,7 @@ fn parse_sheet(root: &Node, shared: &[String]) -> Result<Sheet> {
                 {
                     return Err(XlsxError::Unsupported);
                 }
-                format!(
-                    "={}",
-                    formula.text.strip_prefix("_xlfn.").unwrap_or(&formula.text)
-                )
+                format!("={}", translate_functions(&formula.text, false))
             } else {
                 let v = cell.child("v").map_or("", |v| v.text.as_str());
                 match cell.attr("t").unwrap_or("n") {
@@ -339,6 +402,7 @@ fn parse_sheet(root: &Node, shared: &[String]) -> Result<Sheet> {
             sheet.set(address, &raw).map_err(|_| XlsxError::Workbook)?;
         }
     }
+    sheet_options::read_options(root, &mut sheet, dxfs)?;
     Ok(sheet)
 }
 pub fn decode_xlsx(bytes: &[u8]) -> Result<Workbook> {
@@ -379,6 +443,17 @@ pub fn decode_xlsx(bytes: &[u8]) -> Result<Workbook> {
     } else {
         Vec::new()
     };
+    let (styles, dxfs) = if let Some((_, path)) = rels
+        .values()
+        .find(|(kind, _)| kind == &format!("{REL}/styles"))
+    {
+        {
+            let root = package.xml(path)?;
+            (styles::read_styles(&root)?, styles::read_dxfs(&root))
+        }
+    } else {
+        (vec![Some(CellStyle::default())], Vec::new())
+    };
     let mut sheets = Vec::new();
     for node in workbook.require("sheets")?.named("sheet") {
         if sheets.len() >= MAX_SHEETS {
@@ -396,7 +471,9 @@ pub fn decode_xlsx(bytes: &[u8]) -> Result<Workbook> {
         if kind != &format!("{REL}/worksheet") {
             return Err(XlsxError::Unsupported);
         }
-        let sheet = parse_sheet(&package.xml(target)?, &shared)?;
+        let root = package.xml(target)?;
+        let mut sheet = parse_sheet(&root, &shared, &styles, &dxfs)?;
+        charts::read(&package, target, &root, name, &mut sheet)?;
         sheets.push(((sheets.len() + 1) as u32, name.to_owned(), sheet));
     }
     Workbook::from_sheets(sheets).map_err(|_| XlsxError::Workbook)
@@ -435,60 +512,117 @@ pub fn encode_xlsx(book: &Workbook) -> Result<Vec<u8>> {
     let mut types = format!(
         r#"<Types xmlns="{TYPES}"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>"#
     );
-    let mut wb = format!(r#"<workbook xmlns="{NS}" xmlns:r="{REL}"><sheets>"#);
+    let mut wb = format!(
+        r#"<workbook xmlns="{NS}" xmlns:r="{REL}"><bookViews><workbookView/></bookViews><sheets>"#
+    );
     let mut rels = format!(r#"<Relationships xmlns="{PKG_REL}">"#);
-    for (i, (_, name, sheet)) in book.sheets().enumerate() {
+    let styles = styles::write_styles(book)?;
+    types.push_str(r#"<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>"#);
+    write!(
+        rels,
+        r#"<Relationship Id="style" Type="{REL}/styles" Target="styles.xml"/>"#
+    )
+    .unwrap();
+    add_part(&mut zip, "xl/styles.xml", &styles.xml, &mut total)?;
+    let count = book
+        .sheets()
+        .map(|(_, _, s)| {
+            1 + if s.charts().next().is_some() {
+                3 + s.charts().count()
+            } else {
+                0
+            }
+        })
+        .sum::<usize>()
+        + 5;
+    if count > MAX_PARTS {
+        return Err(XlsxError::Limit);
+    }
+    let mut serial = 0;
+    for (i, (id, name, sheet)) in book.sheets().enumerate() {
         if !workbook_name(name) {
             return Err(XlsxError::Unsupported);
         }
-        if sheet.has_presentation() {
-            return Err(XlsxError::Unsupported);
-        }
         let n = i + 1;
-        let name = xml_text(name)?;
+        let escaped_name = xml_text(name)?;
         write!(types,r#"<Override PartName="/xl/worksheets/sheet{n}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>"#).unwrap();
-        write!(wb, r#"<sheet name="{name}" sheetId="{n}" r:id="rId{n}"/>"#).unwrap();
+        write!(
+            wb,
+            r#"<sheet name="{escaped_name}" sheetId="{n}" r:id="rId{n}"/>"#
+        )
+        .unwrap();
         write!(
             rels,
             r#"<Relationship Id="rId{n}" Type="{REL}/worksheet" Target="worksheets/sheet{n}.xml"/>"#
         )
         .unwrap();
-        let mut xml = format!(r#"<worksheet xmlns="{NS}"><sheetData>"#);
+        let mut xml = format!(r#"<worksheet xmlns="{NS}" xmlns:r="{REL}">"#);
+        sheet_options::write_before_data(&mut xml, sheet);
+        xml.push_str("<sheetData>");
+        let hidden: BTreeSet<_> = book
+            .hidden_rows(id)
+            .map_err(|_| XlsxError::Workbook)?
+            .into_iter()
+            .collect();
         let mut current = None;
-        for (address, raw) in sheet.cells() {
+        let addresses: BTreeSet<_> = sheet
+            .cells()
+            .map(|(a, _)| a)
+            .chain(sheet.styles().map(|(a, _)| a))
+            .chain(hidden.iter().filter_map(|&r| Address::new(r, 0)))
+            .collect();
+        for address in addresses {
+            let raw = sheet.input(address);
+            let style = styles.ids[&sheet.style(address).words()];
             let row = address.row() + 1;
             if current != Some(row) {
                 if current.is_some() {
                     xml.push_str("</row>");
                 }
-                write!(xml, r#"<row r="{row}">"#).unwrap();
+                if hidden.contains(&(row - 1)) {
+                    write!(xml, r#"<row r="{row}" hidden="1">"#).unwrap();
+                } else {
+                    write!(xml, r#"<row r="{row}">"#).unwrap();
+                }
                 current = Some(row);
             }
-            if let Some(formula) = raw.strip_prefix('=') {
+            if raw.is_empty() {
+                write!(xml, r#"<c r="{address}" s="{style}"/>"#).unwrap();
+            } else if let Some(formula) = raw.strip_prefix('=') {
                 if formula.contains('[') {
                     return Err(XlsxError::Unsupported);
                 }
-                write!(xml, r#"<c r="{address}"><f>{}</f></c>"#, xml_text(formula)?).unwrap();
+                write!(
+                    xml,
+                    r#"<c r="{address}" s="{style}"><f>{}</f></c>"#,
+                    xml_text(&translate_functions(formula, true))?
+                )
+                .unwrap();
             } else if let Some(text) = raw.strip_prefix('\'') {
                 write!(
                     xml,
-                    r#"<c r="{address}" t="inlineStr"><is><t xml:space="preserve">{}</t></is></c>"#,
+                    r#"<c r="{address}" s="{style}" t="inlineStr"><is><t xml:space="preserve">{}</t></is></c>"#,
                     xml_text(text)?
                 )
                 .unwrap();
             } else if raw.eq_ignore_ascii_case("true") || raw.eq_ignore_ascii_case("false") {
                 write!(
                     xml,
-                    r#"<c r="{address}" t="b"><v>{}</v></c>"#,
+                    r#"<c r="{address}" s="{style}" t="b"><v>{}</v></c>"#,
                     u8::from(raw.eq_ignore_ascii_case("true"))
                 )
                 .unwrap();
             } else if raw.parse::<f64>().is_ok_and(f64::is_finite) {
-                write!(xml, r#"<c r="{address}"><v>{}</v></c>"#, xml_text(raw)?).unwrap();
+                write!(
+                    xml,
+                    r#"<c r="{address}" s="{style}"><v>{}</v></c>"#,
+                    xml_text(raw)?
+                )
+                .unwrap();
             } else {
                 write!(
                     xml,
-                    r#"<c r="{address}" t="inlineStr"><is><t xml:space="preserve">{}</t></is></c>"#,
+                    r#"<c r="{address}" s="{style}" t="inlineStr"><is><t xml:space="preserve">{}</t></is></c>"#,
                     xml_text(raw)?
                 )
                 .unwrap();
@@ -500,7 +634,19 @@ pub fn encode_xlsx(book: &Workbook) -> Result<Vec<u8>> {
         if current.is_some() {
             xml.push_str("</row>");
         }
-        xml.push_str("</sheetData></worksheet>");
+        xml.push_str("</sheetData>");
+        sheet_options::write_after_data(&mut xml, sheet, &styles.colors)?;
+        if charts::write(
+            &mut zip,
+            &mut total,
+            &mut types,
+            book,
+            (id, name, sheet, n),
+            &mut serial,
+        )? {
+            xml.push_str(r#"<drawing r:id="drawing"/>"#);
+        }
+        xml.push_str("</worksheet>");
         add_part(
             &mut zip,
             &format!("xl/worksheets/sheet{n}.xml"),
@@ -549,7 +695,7 @@ mod tests {
             r#"<Relationships xmlns="{PKG_REL}"><Relationship Id="rId1" Type="{REL}/officeDocument" Target="custom/book.xml"/></Relationships>"#
         );
         let wb = format!(
-            r#"<workbook xmlns="{NS}" xmlns:r="{REL}"><sheets><sheet name="Data" sheetId="4" r:id="abc"/></sheets></workbook>"#
+            r#"<workbook xmlns="{NS}" xmlns:r="{REL}"><bookViews><workbookView/></bookViews><sheets><sheet name="Data" sheetId="4" r:id="abc"/></sheets></workbook>"#
         );
         let rels = format!(
             r#"<Relationships xmlns="{PKG_REL}"><Relationship Id="abc" Type="{REL}/worksheet" Target="/custom/sheet.xml"/>{}</Relationships>"#,
@@ -697,10 +843,6 @@ mod tests {
                 "<worksheet><sheetData><row><c r='A1' s='1'><v>2</v></c></row></sheetData></worksheet>",
                 XlsxError::Unsupported,
             ),
-            (
-                "<worksheet><sheetData/><mergeCells/></worksheet>",
-                XlsxError::Unsupported,
-            ),
         ] {
             assert_eq!(
                 decode_xlsx(&from_sheet(xml, None)).err(),
@@ -714,7 +856,259 @@ mod tests {
         assert_eq!(encode_xlsx(&book), Err(XlsxError::Unsupported));
         book.set(id, a("A1"), "good").unwrap();
         book.format_range(id, a("A1"), a("A1"), 8, 1).unwrap();
-        assert_eq!(encode_xlsx(&book), Err(XlsxError::Unsupported));
+        let bytes = encode_xlsx(&book).unwrap();
+        let loaded = decode_xlsx(&bytes).unwrap();
+        assert_eq!(
+            loaded.sheets().next().unwrap().2.style(a("A1")),
+            book.sheets().next().unwrap().2.style(a("A1"))
+        );
+    }
+    #[test]
+    fn nested_future_functions_preserve_literals_and_recalculate() {
+        let bytes = from_sheet(
+            r#"<worksheet><sheetData><row><c r="A1" t="inlineStr"><is><t>one</t></is></c><c r="B1"><v>3</v></c><c r="A2" t="inlineStr"><is><t>two</t></is></c><c r="B2"><v>7</v></c><c r="C1"><f>IF(1=1,_xlfn.XLOOKUP("two",A1:A2,B1:B2),0)</f><v>999</v></c><c r="C2"><f>_xlfn.CONCAT("猫","_xlfn.XLOOKUP(")</f></c></row></sheetData></worksheet>"#,
+            None,
+        );
+        let book = decode_xlsx(&bytes).unwrap();
+        assert_eq!(book.value(1, a("C1")), Value::Number(7.));
+        assert_eq!(
+            book.value(1, a("C2")),
+            Value::Text("猫_xlfn.XLOOKUP(".into())
+        );
+        let exported = encode_xlsx(&book).unwrap();
+        let part = Package::read(&exported).unwrap();
+        let xml = &part.parts["xl/worksheets/sheet1.xml"];
+        assert!(xml.contains("_xlfn.XLOOKUP"));
+        assert_eq!(
+            decode_xlsx(&exported).unwrap().value(1, a("C1")),
+            Value::Number(7.)
+        );
+        assert_eq!(
+            translate_functions("'XLOOKUP'!A1+XLOOKUP(A1,B1:B2,C1:C2)", true),
+            "'XLOOKUP'!A1+_xlfn.XLOOKUP(A1,B1:B2,C1:C2)"
+        );
+    }
+    #[test]
+    fn rich_workbook_roundtrip_and_five_chart_types() {
+        use cellweave_core::{CellRange, ChartSpec, ConditionalRule, FilterRule, ValidationRule};
+        let mut sheet = Sheet::default();
+        for (pos, v) in [
+            ("A1", "Category"),
+            ("B1", "Price"),
+            ("C1", "Units"),
+            ("A2", "1"),
+            ("A3", "2"),
+            ("B2", "2.5"),
+            ("B3", "=B2*3"),
+            ("C2", "7"),
+            ("C3", "3"),
+            ("E6", "Pick"),
+            ("E4", "Yes"),
+        ] {
+            sheet.set(a(pos), v).unwrap();
+        }
+        for (i, pos) in ["B1", "B2", "B3", "C2", "C3"].iter().enumerate() {
+            let style = CellStyle::from_words([
+                31,
+                i as u32 % 3,
+                16 + i as u32,
+                0x123456,
+                0xabcdef,
+                i as u32 % 4,
+                i as u32,
+            ])
+            .unwrap();
+            sheet.set_style(a(pos), style).unwrap();
+        }
+        sheet
+            .set_style(
+                a("F5"),
+                CellStyle::from_words([0, 0, 12, 0, 0x1000000, 0, 0]).unwrap(),
+            )
+            .unwrap();
+        sheet.set_column_width(0, 210).unwrap();
+        sheet.set_column_width(3, 40).unwrap();
+        sheet.set_frozen(1, 1).unwrap();
+        sheet
+            .add_merged_range(CellRange::new(a("E6"), a("F6")))
+            .unwrap();
+        for i in 0..6 {
+            sheet
+                .add_conditional_rule(
+                    ConditionalRule::new(a("B2"), a("B3"), i, 3.0, 0xff0000 + i as u32).unwrap(),
+                )
+                .unwrap();
+        }
+        sheet
+            .add_validation(
+                ValidationRule::new(
+                    CellRange::new(a("E4"), a("E5")),
+                    vec!["Yes".into(), "No".into()],
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        sheet
+            .set_filter(Some(
+                FilterRule::new(CellRange::new(a("A1"), a("C3")), 0, "1".into()).unwrap(),
+            ))
+            .unwrap();
+        for kind in 0..5 {
+            sheet
+                .add_chart(
+                    ChartSpec::new(
+                        CellRange::new(a("A1"), a("C3")),
+                        kind,
+                        format!("Chart {kind} & 猫"),
+                    )
+                    .unwrap(),
+                )
+                .unwrap();
+        }
+        let book = Workbook::from_sheets(vec![(1, "O'Brien data".into(), sheet)]).unwrap();
+        let bytes = encode_xlsx(&book).unwrap();
+        let loaded = decode_xlsx(&bytes).unwrap();
+        let s = book.sheet(1).unwrap();
+        let t = loaded.sheet(1).unwrap();
+        assert_eq!(s.cells().collect::<Vec<_>>(), t.cells().collect::<Vec<_>>());
+        assert_eq!(
+            s.styles().collect::<Vec<_>>(),
+            t.styles().collect::<Vec<_>>()
+        );
+        assert_eq!(
+            s.column_widths().collect::<Vec<_>>(),
+            t.column_widths().collect::<Vec<_>>()
+        );
+        assert_eq!(
+            s.conditional_rules().collect::<Vec<_>>(),
+            t.conditional_rules().collect::<Vec<_>>()
+        );
+        assert_eq!(
+            s.merged_ranges().collect::<Vec<_>>(),
+            t.merged_ranges().collect::<Vec<_>>()
+        );
+        assert_eq!(
+            s.validations().collect::<Vec<_>>(),
+            t.validations().collect::<Vec<_>>()
+        );
+        assert_eq!(s.filter(), t.filter());
+        assert_eq!(s.frozen(), t.frozen());
+        assert_eq!(
+            s.charts().collect::<Vec<_>>(),
+            t.charts().collect::<Vec<_>>()
+        );
+        assert_eq!(loaded.hidden_rows(1).unwrap(), vec![2]);
+        for i in 0..5 {
+            assert_eq!(
+                book.chart_data(1, i).unwrap(),
+                loaded.chart_data(1, i).unwrap()
+            );
+        }
+    }
+    #[test]
+    fn real_example_workbooks_keep_values_and_presentation() {
+        for json in [
+            include_str!("../../../web/src/examples/household-budget.json"),
+            include_str!("../../../web/src/examples/sales-dashboard.json"),
+        ] {
+            let book = cellweave_workbook::decode_workbook(json).unwrap();
+            let loaded = decode_xlsx(&encode_xlsx(&book).unwrap()).unwrap();
+            for ((id, name, s), (other, other_name, t)) in book.sheets().zip(loaded.sheets()) {
+                assert_eq!(name, other_name);
+                for (a, _) in s.cells() {
+                    assert_eq!(book.value(id, a), loaded.value(other, a), "{name} {a}");
+                }
+                assert_eq!(
+                    s.styles().collect::<Vec<_>>(),
+                    t.styles().collect::<Vec<_>>()
+                );
+                assert_eq!(
+                    s.column_widths().collect::<Vec<_>>(),
+                    t.column_widths().collect::<Vec<_>>()
+                );
+                assert_eq!(
+                    s.charts().collect::<Vec<_>>(),
+                    t.charts().collect::<Vec<_>>()
+                );
+                assert_eq!(
+                    s.validations().collect::<Vec<_>>(),
+                    t.validations().collect::<Vec<_>>()
+                );
+            }
+        }
+    }
+    #[test]
+    fn malformed_metadata_and_package_limits_fail_closed() {
+        for bad in ["", "/a", "a:b", "a//b", "a/./b", "a/../b"] {
+            assert!(!safe_path(bad), "{bad}");
+        }
+        for path in ["xl/activeX/a.xml", "xl/embeddings/a.bin"] {
+            assert_eq!(
+                Package::read(&package(&[(path, "x")])).err(),
+                Some(XlsxError::Unsupported)
+            );
+        }
+        let list = (0..MAX_PARTS + 1)
+            .map(|i| format!("p{i}.xml"))
+            .collect::<Vec<_>>();
+        let parts = list.iter().map(|s| (s.as_str(), "x")).collect::<Vec<_>>();
+        assert_eq!(
+            Package::read(&package(&parts)).err(),
+            Some(XlsxError::Limit)
+        );
+        let invalid = from_sheet("<worksheet><sheetData/><tableParts/></worksheet>", None);
+        assert_eq!(decode_xlsx(&invalid).err(), Some(XlsxError::Unsupported));
+        let invalid = from_sheet("<worksheet><sheetData/></worksheet>", Some("<bad/>"));
+        assert_eq!(decode_xlsx(&invalid).err(), Some(XlsxError::Xml));
+        let empty = decode_xlsx(&from_sheet("<worksheet><sheetData/></worksheet>", None)).unwrap();
+        assert!(encode_xlsx(&empty).is_ok());
+        for name in [
+            "",
+            "Long name more than thirty-one characters",
+            "'start",
+            "end'",
+            "A:B",
+            "A\0B",
+        ] {
+            assert!(!workbook_name(name), "{name}");
+        }
+        assert_eq!(
+            translate_functions("IF(A1=1,\"double \"\"quote\",CONCAT(\"x\"))", true),
+            "IF(A1=1,\"double \"\"quote\",_xlfn.CONCAT(\"x\"))"
+        );
+        let d = parse_xml("<bad/>").unwrap();
+        assert_eq!(relationship_map(&d, "").err(), Some(XlsxError::Xml));
+        let d=parse_xml("<Relationships><Relationship Id='a' Type='r' Target='x'/><Relationship Id='a' Type='r' Target='y'/></Relationships>").unwrap();
+        assert_eq!(relationship_map(&d, "").err(), Some(XlsxError::Package));
+        let original =
+            Package::read(&from_sheet("<worksheet><sheetData/></worksheet>", None)).unwrap();
+        for (replacement, error) in [
+            ("<bad/>", XlsxError::Xml),
+            (
+                "<workbook><workbookPr date1904='1'/><sheets/></workbook>",
+                XlsxError::Unsupported,
+            ),
+            (
+                "<workbook><sheets><sheet name='A:B' r:id='abc'/></sheets></workbook>",
+                XlsxError::Workbook,
+            ),
+        ] {
+            let entries = original
+                .parts
+                .iter()
+                .map(|(n, s)| {
+                    (
+                        n.as_str(),
+                        if n == "custom/book.xml" {
+                            replacement
+                        } else {
+                            s.as_str()
+                        },
+                    )
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(decode_xlsx(&package(&entries)).err(), Some(error));
+        }
     }
     #[test]
     fn bounded_path_and_xml_parsing() {

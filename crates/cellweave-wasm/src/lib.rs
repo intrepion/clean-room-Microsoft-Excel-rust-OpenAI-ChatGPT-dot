@@ -1341,6 +1341,14 @@ mod xlsx_abi {
         cw_get(0, 0, 1);
         STATE.with_borrow(|s| assert_eq!(s.output, b"7"));
         cw_format_range(0, 0, 0, 0, 8, 1);
+        assert!(!cw_xlsx_export().is_null());
+        let styled = STATE.with_borrow(|s| s.output.clone());
+        cw_input(styled.len());
+        STATE.with_borrow_mut(|s| s.input = styled);
+        assert_eq!(cw_xlsx_import(), 1);
+        cw_input(3);
+        STATE.with_borrow_mut(|s| s.input.copy_from_slice(b"A:B"));
+        assert_eq!(cw_sheet_rename(), 1);
         assert!(cw_xlsx_export().is_null());
         STATE.with_borrow(|s| {
             assert!(

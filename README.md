@@ -10,9 +10,13 @@ An original, clean-room spreadsheet application inspired by the general capabili
 - Shared Rust formula engine: numbers, text, booleans, arithmetic, parentheses, references, SUM, AVERAGE, COUNT, MIN and MAX. Errors and circular references are represented as cell values.
 - Local save, portable formula-preserving workbook download, CSV import and values-only export, example spreadsheet.
 - Multiple named worksheets with stable identities, add/rename/reorder/delete, cross-sheet references and ranges, bounded undo/redo, and dependency-indexed incremental calculation in the browser and desktop.
+- Browser range selection, clipboard copy/cut/paste, drag fill, insert/delete axes, column resizing, merged cells, formatting and conditional fills, sort/filter/freeze panes, find/replace and validation dropdowns.
+- Typed formulas with mixed/absolute references, comparisons, lazy IF, SUMIF, COUNTIF, exact XLOOKUP, text/date functions and autocomplete.
+- Browser charts (column/bar/line/pie/scatter) update automatically from their source table; household budget and sales dashboard examples.
+- Bounded standard XLSX interchange for supported cells, formulas, worksheets, styles and charts; [exact compatibility limits](docs/xlsx.md). Native desktop can open/export XLSX and display basic cell formatting; the web UI is still the leading client.
 - Original UI, no spreadsheet UI framework and no third-party calculation library.
 
-The current browser and desktop preview opens legacy v1 single-sheet workbooks and saves v2 multi-sheet workbooks. Legacy iOS/Android candidate clients remain single-sheet; they reject v2 rather than silently discard sheets. Cellweave does not yet support XLSX, styles, comparisons, IF, charts, pivot tables, macros or collaboration. See [desktop](crates/cellweave-desktop/README.md), [iOS/iPadOS](ios/README.md) and [Android](android/README.md) build instructions.
+The browser and desktop open legacy v1 and v2 workbooks; v3 preserves sparse presentation metadata. Legacy iOS/Android candidate clients remain single-sheet and reject newer formats rather than silently discard sheets. Pivot tables, macros and collaboration are not implemented. v0.3 is a development milestone; public downloadable releases remain at the previous version until v1.0. See [desktop](crates/cellweave-desktop/README.md), [iOS/iPadOS](ios/README.md) and [Android](android/README.md) build instructions.
 
 [Native release candidate and signing plan](docs/releases.md) · [GitHub Releases](https://github.com/intrepion/clean-room-Microsoft-Excel-rust-OpenAI-ChatGPT-dot/releases)
 
@@ -38,7 +42,7 @@ Open the HTTP URL printed by Astro. For the browser suite, install Chromium via
 
 - Shared dependency-free Rust engine and C-compatible WASM bridge initially.
 - Astro web host, browser-local save and service-worker asset cache.
-- Next: expanded typed formulas, formatting, public OOXML (XLSX) import/export, charts, tables, pivots, filtering and printing.
+- Next after the everyday spreadsheet milestone: richer tables, pivots, printing, broader formulas and client UI parity.
 - Native desktop (winit and raw wgpu), iOS (Swift native controls), Android (Kotlin native controls) use the shared engine. Optional Axum/ConnectRPC/SQLite sync remains a later milestone.
 - [Architecture decision](docs/adr/0001-shared-engine.md), [glossary](docs/glossary.md), [benchmarks](docs/benchmarks.md), [testing](docs/testing.md).
 

@@ -27,16 +27,31 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             std::fs::write(path, encode_xlsx(&book)?)?;
         }
+        (Some(kind @ ("rich" | "sales")), Some(path)) => {
+            let json = if kind == "rich" {
+                include_str!("../../../web/src/examples/household-budget.json")
+            } else {
+                include_str!("../../../web/src/examples/sales-dashboard.json")
+            };
+            let book = cellweave_workbook::decode_workbook(json)?;
+            std::fs::write(path, encode_xlsx(&book)?)?;
+        }
         (Some("inspect"), Some(path)) => {
             let book = decode_xlsx(&std::fs::read(path)?)?;
             for (id, name, sheet) in book.sheets() {
-                println!("{name}");
+                println!(
+                    "{name} ({} styles, {} charts, {} merges, {:?} frozen)",
+                    sheet.styles().count(),
+                    sheet.charts().count(),
+                    sheet.merged_ranges().count(),
+                    sheet.frozen()
+                );
                 for (address, input) in sheet.cells() {
                     println!("{address}\t{input}\t{}", book.value(id, address));
                 }
             }
         }
-        _ => return Err("usage: interop export|inspect FILE".into()),
+        _ => return Err("usage: interop export|rich|sales|inspect FILE".into()),
     }
     Ok(())
 }

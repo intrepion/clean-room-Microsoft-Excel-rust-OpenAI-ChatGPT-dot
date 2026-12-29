@@ -209,6 +209,7 @@ dependencies = [
  "bytemuck",
  "cellweave-core",
  "cellweave-workbook",
+ "cellweave-xlsx",
  "fontdue",
  "pollster",
  "wgpu",
@@ -246,6 +247,7 @@ name = "cellweave-xlsx"
 version = "0.2.0"
 dependencies = [
  "cellweave-core",
+ "cellweave-workbook",
  "quick-xml 0.43.0",
  "zip",
 ]

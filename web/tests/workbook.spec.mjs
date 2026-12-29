@@ -380,3 +380,13 @@ test('plain XLSX export and reimport preserve cross-sheet formulas and reject ba
  await expect(page.locator('#result')).toContainText('Imported');await page.getByRole('button',{name:'Data',exact:true}).click();await expect(cell(page,0,0)).toHaveText('21');await expect(cell(page,1,0)).toHaveText('=literal');
  await page.locator('#xlsx-import').setInputFiles({name:'bad.xlsx',mimeType:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',buffer:Buffer.from('bad')});await expect(page.locator('#result')).toContainText('Invalid XLSX package');await expect(cell(page,0,0)).toHaveText('21');
 });
+
+test('XLSX household budget retains formatting, live charts and validated multi-sheet formulas',async({page})=>{
+ await ready(page);await page.getByRole('button',{name:'Household budget',exact:true}).click();
+ const pending=page.waitForEvent('download');await page.getByRole('button',{name:'Download XLSX'}).click();const dl=await pending;const path=await dl.path();
+ page.on('dialog',d=>d.accept());await page.getByRole('button',{name:'New',exact:true}).click();await page.locator('#xlsx-import').setInputFiles(path);
+ await expect(page.locator('#result')).toContainText('Imported');await expect(cell(page,0,0)).toHaveText('January household budget');
+ await expect(page.locator('.chart-card')).toHaveCount(2);await expect(cell(page,8,4)).toHaveText('Over budget');
+ await page.getByRole('button',{name:'Transactions',exact:true}).click();await cell(page,1,1).click();await expect(page.getByLabel('Allowed value')).toHaveValue('Rent');
+ await edit(page,1,2,'1500');await page.getByRole('button',{name:'Budget',exact:true}).click();await expect(cell(page,3,2)).toHaveText('$1500.00');await expect(cell(page,3,3)).toHaveText('$-100.00');
+});
