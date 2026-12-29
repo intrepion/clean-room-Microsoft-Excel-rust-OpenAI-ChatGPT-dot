@@ -19,16 +19,16 @@ const base = import.meta.env.BASE_URL;
   <label class="formula">fx <input id="formula" aria-label="Cell input or formula" placeholder="Type a value or =SUM(A1:A4)" maxlength="16384" disabled></label>
   <button id="apply" class="primary" disabled>Apply</button>
 </section>
-<div class="workspace"><div class="sheet-scroll" tabindex="0" aria-label="Worksheet viewport"><div class="sheet-track"><table id="grid" role="grid" aria-label="Sheet 1" aria-rowcount="1048576" aria-colcount="16384"><thead></thead><tbody></tbody></table></div></div></div>
+<div class="workspace"><div class="sheet-scroll" tabindex="0" aria-label="Worksheet viewport"><div class="sheet-track"><table id="grid" role="grid" aria-label="Sheet 1" aria-rowcount="1048576" aria-colcount="16384" aria-multiselectable="true"><thead></thead><tbody></tbody></table></div></div></div>
 <section class="sheet-tools" aria-label="Worksheet tools">
   <div id="sheet-tabs" class="sheet-tabs" aria-label="Worksheets"></div>
   <label>Worksheet name <input id="sheet-name" maxlength="128" placeholder="New worksheet name" disabled></label>
   <button id="sheet-add" disabled>Add sheet</button><button id="sheet-rename" disabled>Rename sheet</button>
   <button id="sheet-delete" disabled>Delete sheet</button><button id="sheet-left" disabled>Move left</button><button id="sheet-right" disabled>Move right</button>
-  <button id="undo" disabled>Undo</button><button id="redo" disabled>Redo</button>
+  <button id="undo" disabled>Undo</button><button id="redo" disabled>Redo</button><button id="fill-down" disabled>Fill down</button><button id="fill-right" disabled>Fill right</button>
 </section>
 <div class="bottom"><span id="selection">A1</span><span id="result" aria-live="polite" role="status"></span></div>
-<details><summary>Formula reference</summary><p>Start a formula with =. Arithmetic (+, −, ×, ÷), parentheses, cell references and SUM, AVERAGE, MIN, MAX and COUNT are supported. Examples: <code>=SUM(B2:B5)</code>, <code>=Sheet2!A1</code>, <code>=SUM('Sales data'!A1:A10)</code>. Double apostrophes inside quoted names. Worksheet names are matched without ASCII letter case. CSV is per worksheet; workbook files preserve all worksheets. A workbook download preserves formulas; CSV export contains calculated values.</p><p>Use the arrow keys to move, Enter to edit, Escape to cancel, and Delete to clear. Scroll through all 1,048,576 rows and 16,384 columns (A–XFD), or go directly to any cell by typing its address. Workbooks stay in this browser unless downloaded.</p></details>
+<details><summary>Formula reference</summary><p>Start a formula with =. Arithmetic (+, −, ×, ÷), parentheses, cell references and SUM, AVERAGE, MIN, MAX and COUNT are supported. Examples: <code>=SUM(B2:B5)</code>, <code>=Sheet2!A1</code>, <code>=SUM('Sales data'!A1:A10)</code>. Double apostrophes inside quoted names. Worksheet names are matched without ASCII letter case. CSV is per worksheet; workbook files preserve all worksheets. A workbook download preserves formulas; CSV export contains calculated values.</p><p>Use the arrow keys to move, Shift+arrows or drag to select a range, Ctrl/Command+C/X/V to copy, cut or paste, Enter to edit, Escape to cancel, and Delete to clear. Use dollar signs to anchor a formula reference, for example $A$1. Scroll through all 1,048,576 rows and 16,384 columns (A–XFD), or go directly to any cell by typing its address. Workbooks stay in this browser unless downloaded.</p></details>
 </main>
 <footer>Original clean-room spreadsheet project · Multiple worksheets · <a href="https://github.com/intrepion/clean-room-Microsoft-Excel-rust-OpenAI-ChatGPT-dot">Source</a></footer>
 <script>
@@ -36,6 +36,7 @@ import {enginePath} from "../generated/engine";
 type Engine={
   memory:WebAssembly.Memory;cw_input:(n:number)=>number;cw_set:(r:number,c:number)=>number;cw_get:(r:number,c:number,raw:number)=>number;cw_output_len:()=>number;cw_clear:()=>void;cw_csv_import:()=>number;cw_csv_export:()=>number;cw_snapshot:()=>number;
   cw_sheet_count:()=>number;cw_sheet_id:(i:number)=>number;cw_sheet_active:()=>number;cw_sheet_name:(id:number)=>number;cw_sheet_select:(id:number)=>number;cw_sheet_add:()=>number;cw_sheet_rename:()=>number;cw_sheet_delete:()=>number;cw_sheet_move:(i:number)=>number;
+  cw_set_many:()=>number;cw_translate:(rows:number,cols:number)=>number;cw_copy_range:(r1:number,c1:number,r2:number,c2:number,r:number,c:number)=>number;
   cw_undo:()=>number;cw_redo:()=>number;cw_can_undo:()=>number;cw_can_redo:()=>number;cw_book_import:()=>number;cw_book_export:()=>number;
 };
 const byId=<T extends HTMLElement=HTMLElement>(id:string)=>document.getElementById(id) as T;
@@ -51,7 +52,75 @@ track.style.height=Math.min(16000000,COL_HEADER+MAX_ROWS*ROW_HEIGHT)+'px';
 let viewRows=1,viewCols=1,scrollFrame=0;
 const JSON_MAX=8*1024*1024;
 const storage='cellweave.workbook.v2', legacyStorage='cellweave.workbook.v1';
-let engine:Engine, row=0,col=0,top=0,left=0,dirty=false;
+let engine:Engine, row=0,col=0,top=0,left=0,dirty=false,anchorRow=0,anchorCol=0;
+const RANGE_MAX=100000;
+type Edit=[number,number,string];
+type Range={top:number,left:number,bottom:number,right:number};
+type Copied={sheet:number,range:Range,values:string[][],text:string,token:string,cut:boolean};
+let copied:Copied|null=null;
+function selectedRange():Range{return {top:Math.min(row,anchorRow),left:Math.min(col,anchorCol),bottom:Math.max(row,anchorRow),right:Math.max(col,anchorCol)};}
+function checkRange(range:Range){if(range.top<0||range.left<0||range.bottom>=MAX_ROWS||range.right>=MAX_COLS||(range.bottom-range.top+1)*(range.right-range.left+1)>RANGE_MAX)throw Error('Range exceeds worksheet or edit limits.');}
+function everyCell(range:Range,fn:(r:number,c:number)=>void){checkRange(range);for(let r=range.top;r<=range.bottom;r++)for(let c=range.left;c<=range.right;c++)fn(r,c);}
+function batch(edits:Edit[]){
+  let len=0;const records=edits.map(([r,c,v])=>{const bytes=encoder.encode(v);len+=12+bytes.length;if(len>JSON_MAX)throw Error('Range exceeds edit limit.');return {r,c,bytes};});
+  const ptr=engine.cw_input(len);if(!ptr)throw Error('Engine buffer unavailable.');
+  const data=new Uint8Array(engine.memory.buffer,ptr,len),view=new DataView(data.buffer,data.byteOffset,len);
+  let offset=0;for(const {r,c,bytes} of records){view.setUint32(offset,r,true);view.setUint32(offset+4,c,true);view.setUint32(offset+8,bytes.length,true);data.set(bytes,offset+12);offset+=12+bytes.length;}
+  if(!engine.cw_set_many())throw Error('Invalid or oversized range edit.');
+  dirty=true;updateHistory();
+}
+function translate(v:string,dr:number,dc:number){if(!v.startsWith('='))return v;input(v);const ptr=engine.cw_translate(dr,dc);if(!ptr)throw Error('Formula translation failed.');return decoder.decode(output(ptr));}
+function tsv(rows:string[][]){return rows.map(row=>row.map(v=>/[\t\r\n"]/.test(v)?'"'+v.replaceAll('"','""')+'"':v).join('\t')).join('\r\n');}
+function readTsv(text:string){
+  if(encoder.encode(text).length>FILE_MAX)throw Error('Clipboard exceeds edit limit.');
+  const rows:string[][]=[];let row:string[]=[],value='',quoted=false,closed=false,fields=0;
+  const field=()=>{if(++fields>RANGE_MAX)throw Error('Range exceeds edit limit.');row.push(value);value='';closed=false;};
+  const line=()=>{field();rows.push(row);row=[];};
+  for(let i=0;i<text.length;i++){const ch=text[i];
+    if(quoted){if(ch==='"'){if(text[i+1]==='"'){value+='"';i++;}else{quoted=false;closed=true;}}else value+=ch;}
+    else if(ch==='\t')field();
+    else if(ch==='\r'||ch==='\n'){if(ch==='\r'&&text[i+1]==='\n')i++;line();}
+    else if(ch==='"'&&!value&&!closed)quoted=true;
+    else if(closed)throw Error('Malformed quoted clipboard cell.');
+    else value+=ch;
+  }
+  if(quoted)throw Error('Unterminated clipboard cell.');
+  if(value||row.length||closed||!rows.length)line();
+  return rows;
+}
+function capture(cut=false){
+  const range=selectedRange();checkRange(range);const values:string[][]=[];
+  for(let r=range.top;r<=range.bottom;r++){const line:string[]=[];for(let c=range.left;c<=range.right;c++)line.push(cell(r,c,true));values.push(line);}
+  const text=tsv(values);if(encoder.encode(text).length>FILE_MAX)throw Error('Clipboard exceeds edit limit.');
+  copied={sheet:engine.cw_sheet_active(),range,values,text,token:crypto.randomUUID(),cut};return copied;
+}
+function paste(text:string,token:string){
+  // Only use the internal transfer metadata if it refers to this exact copy.
+  const source=copied&&token===copied.token&&text===copied.text?copied:null;
+  const values=source?.values??readTsv(text);const target=selectedRange();const r0=target.top,c0=target.left;
+  const width=values.reduce((max,v)=>Math.max(max,v.length),0);const dest={top:r0,left:c0,bottom:r0+values.length-1,right:c0+width-1};checkRange(dest);
+  const edits:Edit[]=[];
+  if(source?.cut){if(source.sheet!==engine.cw_sheet_active())throw Error('Cut and paste currently requires the same worksheet. Copy instead to transfer between worksheets.');everyCell(source.range,(r,c)=>{if(cell(r,c,true)!==source.values[r-source.range.top][c-source.range.left])throw Error('Cut source changed; select and cut again.');edits.push([r,c,'']);});}
+  for(let r=0;r<values.length;r++)for(let c=0;c<width;c++){
+    const value=values[r][c]??'';edits.push([r+r0,c+c0,source&&!source.cut?translate(value,r0-source.range.top,c0-source.range.left):value]);
+  }
+  batch(edits);if(source?.cut)copied=null;renderValues();select(r0,c0,true);select(dest.bottom,dest.right,true,true);report('Pasted '+label(r0,c0)+':'+label(dest.bottom,dest.right));
+}
+function clearRange(){const edits:Edit[]=[];everyCell(selectedRange(),(r,c)=>edits.push([r,c,'']));batch(edits);renderValues();select(row,col,true,true);}
+function fill(source:Range,dest:Range){
+  checkRange(source);checkRange(dest);
+  const edits:Edit[]=[];
+  const rows=source.bottom-source.top+1,cols=source.right-source.left+1;
+  everyCell(dest,(r,c)=>{
+    if(r>=source.top&&r<=source.bottom&&c>=source.left&&c<=source.right)return;
+    const sr=source.top+((r-source.top)%rows+rows)%rows,sc=source.left+((c-source.left)%cols+cols)%cols;
+    edits.push([r,c,translate(cell(sr,sc,true),r-sr,c-sc)]);
+  });
+  if(edits.length)batch(edits);renderValues();select(dest.top,dest.left,true);select(dest.bottom,dest.right,true,true);report('Filled range.');
+}
+function fillButton(axis:'row'|'col'){try{const dest=selectedRange();const source={...dest};if(axis==='row')source.bottom=source.top;else source.right=source.left;fill(source,dest);}catch(err){report(String(err));}}
+function isGridTarget(target:EventTarget|null){return target===viewport||target instanceof HTMLTableCellElement&&grid.contains(target);}
+
 function column(c:number){let name='';for(c++;c>0;c=Math.floor((c-1)/26))name=String.fromCharCode(65+(c-1)%26)+name;return name;}
 function label(r:number,c:number){return column(c)+(r+1);}
 function parseAddress(text:string):[number,number]{
@@ -65,7 +134,7 @@ function output(ptr:number){return new Uint8Array(engine.memory.buffer,ptr,engin
 function cell(r:number,c:number,raw=false){return decoder.decode(output(engine.cw_get(r,c,Number(raw))));}
 function set(r:number,c:number,v:string){input(v);if(!engine.cw_set(r,c))throw Error('Cell input too long or invalid.');dirty=true;updateHistory();}
 function workbook(){const ptr=engine.cw_book_export();if(!ptr)throw Error('Workbook exceeds save limit.');return decoder.decode(output(ptr));}
-function restore(text:string){input(text);if(!engine.cw_book_import())throw Error('Unsupported workbook or invalid contents.');dirty=false;}
+function restore(text:string){input(text);if(!engine.cw_book_import())throw Error('Unsupported workbook or invalid contents.');dirty=false;copied=null;}
 const sheetName=byId<HTMLInputElement>('sheet-name');
 function sheetNames(){return Array.from({length:engine.cw_sheet_count()},(_,i)=>{const id=engine.cw_sheet_id(i);return {id,name:decoder.decode(output(engine.cw_sheet_name(id)))};});}
 function updateSheetTools(){
@@ -98,18 +167,19 @@ function geometry(){
 function paintSelection(focus=false){
   let target:HTMLTableCellElement|undefined;
   for(const td of grid.querySelectorAll<HTMLTableCellElement>('td[data-r]')){
-    const active=Number(td.dataset.r)===row&&Number(td.dataset.c)===col;
-    td.tabIndex=active?0:-1;td.setAttribute('aria-selected',String(active));if(active)target=td;
+    const r=Number(td.dataset.r),c=Number(td.dataset.c),active=r===row&&c===col,range=selectedRange();
+    td.tabIndex=active?0:-1;td.setAttribute('aria-selected',String(r>=range.top&&r<=range.bottom&&c>=range.left&&c<=range.right));td.toggleAttribute('data-active',active);td.toggleAttribute('data-fill-handle',r===range.bottom&&c===range.right);if(active)target=td;
   }
   if(focus)(target??viewport).focus({preventScroll:true});
 }
-function select(r:number,c:number,focus=false){
+function select(r:number,c:number,focus=false,extend=false){
   row=Math.max(0,Math.min(MAX_ROWS-1,r));col=Math.max(0,Math.min(MAX_COLS-1,c));
+  if(!extend){anchorRow=row;anchorCol=col;}
   const g=geometry();
   if(row<g.top||row>=g.top+g.rows){const start=row<g.top?row:row-g.rows+1;viewport.scrollTop=indexToOffset(start,scrollLimit('row'),MAX_ROWS-g.rows);}
   if(col<g.left||col>=g.left+g.cols){const start=col<g.left?col:col-g.cols+1;viewport.scrollLeft=indexToOffset(start,scrollLimit('col'),MAX_COLS-g.cols);}
   render(false);paintSelection(focus);
-  address.value=label(row,col);selection.textContent=address.value;formula.value=cell(row,col,true);
+  address.value=label(row,col);const range=selectedRange();selection.textContent=range.top===range.bottom&&range.left===range.right?address.value:label(range.top,range.left)+':'+label(range.bottom,range.right);formula.value=cell(row,col,true);
 }
 function render(force=true){
   const g=geometry();
@@ -141,7 +211,7 @@ function goto(){try{select(...parseAddress(address.value),true);}catch(e){report
 function save(){try{localStorage.setItem(storage,workbook());dirty=false;report('Workbook saved locally.');}catch(e){report('Could not save locally: '+String(e));}}
 function download(name:string,content:string,type:string){const url=URL.createObjectURL(new Blob([content],{type}));const a=document.createElement('a');a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}
 function replaceAllowed(){return !dirty||confirm('Replace the current unsaved workbook?');}
-function sample(){if(!replaceAllowed())return;engine.cw_clear();for(const [r,c,v] of [
+function sample(){if(!replaceAllowed())return;engine.cw_clear();copied=null;for(const [r,c,v] of [
   [0,0,'Item'],[0,1,'Units'],[0,2,'Rate'],[0,3,'Subtotal'],
   [1,0,'Notebooks'],[1,1,'18'],[1,2,'4.5'],[1,3,'=B2*C2'],
   [2,0,'Pens'],[2,1,'40'],[2,2,'1.25'],[2,3,'=B3*C3'],
@@ -151,35 +221,43 @@ function sample(){if(!replaceAllowed())return;engine.cw_clear();for(const [r,c,v
   render();select(0,0);updateSheetTools();report('Example loaded. Change a quantity to recalculate.');
 }
 function wire(){
-  grid.addEventListener('click',e=>{const td=(e.target as HTMLElement).closest<HTMLTableCellElement>('td[data-r]');if(td)select(Number(td.dataset.r),Number(td.dataset.c),true);});
+  let dragging=false,fillSource:Range|null=null;
+  grid.addEventListener('pointerdown',e=>{const td=(e.target as HTMLElement).closest<HTMLTableCellElement>('td[data-r]');if(td&&e.button===0&&e.pointerType==='mouse'){e.preventDefault();dragging=true;const bounds=td.getBoundingClientRect();if(td.hasAttribute('data-fill-handle')&&bounds.right-e.clientX<=10&&bounds.bottom-e.clientY<=10){fillSource=selectedRange();}else{select(Number(td.dataset.r),Number(td.dataset.c),true,e.shiftKey);}}});
+  grid.addEventListener('pointermove',e=>{if(!dragging||!(e.buttons&1))return;const td=(e.target as HTMLElement).closest<HTMLTableCellElement>('td[data-r]');if(td){const r=Number(td.dataset.r),c=Number(td.dataset.c);if(fillSource){const range=fillSource;anchorRow=range.top;anchorCol=range.left;select(Math.max(range.bottom,r),Math.max(range.right,c),true,true);}else select(r,c,true,true);}});
+  window.addEventListener('pointerup',()=>{if(fillSource){const source=fillSource;fillSource=null;try{fill(source,selectedRange());}catch(err){report(String(err));}}dragging=false;});window.addEventListener('pointercancel',()=>{dragging=false;fillSource=null;});
+  grid.addEventListener('click',e=>{const td=(e.target as HTMLElement).closest<HTMLTableCellElement>('td[data-r]');if(td&&e.detail===0)select(Number(td.dataset.r),Number(td.dataset.c),true,e.shiftKey);});
+  grid.addEventListener('touchend',e=>{const td=(e.target as HTMLElement).closest<HTMLTableCellElement>('td[data-r]');if(td)select(Number(td.dataset.r),Number(td.dataset.c),true);},{passive:true});
+  for(const type of ['copy','cut'] as const)document.addEventListener(type,e=>{if(!isGridTarget(e.target)||!e.clipboardData)return;e.preventDefault();try{const data=capture(type==='cut');e.clipboardData.setData('text/plain',data.text);e.clipboardData.setData('application/x-cellweave-range',data.token);report(type==='cut'?'Cut range; paste to move.':'Copied range.');}catch(err){report(String(err));}});
+  document.addEventListener('paste',e=>{if(!isGridTarget(e.target)||!e.clipboardData)return;e.preventDefault();try{paste(e.clipboardData.getData('text/plain'),e.clipboardData.getData('application/x-cellweave-range'));}catch(err){report(String(err));}});
   grid.addEventListener('dblclick',()=>{formula.focus();formula.select();});
   viewport.addEventListener('scroll',scheduleRender,{passive:true});
   new ResizeObserver(scheduleRender).observe(viewport);
   viewport.addEventListener('keydown',e=>{
     if(e.target!==viewport&&!(e.target instanceof HTMLTableCellElement))return;
     const moves:Record<string,[number,number]>={ArrowUp:[-1,0],ArrowDown:[1,0],ArrowLeft:[0,-1],ArrowRight:[0,1],Tab:[0,e.shiftKey?-1:1]};
-    if(moves[e.key]){if(e.key==='Tab')return;e.preventDefault();const [dr,dc]=moves[e.key];select(row+dr,col+dc,true);}
+    if(moves[e.key]){if(e.key==='Tab')return;e.preventDefault();const [dr,dc]=moves[e.key];select(row+dr,col+dc,true,e.shiftKey);}
     else if(e.key==='Enter'||e.key==='F2'){e.preventDefault();formula.focus();formula.select();}
-    else if(e.key==='Delete'||e.key==='Backspace'){e.preventDefault();try{set(row,col,'');renderValues();select(row,col,true);}catch(err){report(String(err));}}
+    else if(e.key==='Delete'||e.key==='Backspace'){e.preventDefault();try{clearRange();}catch(err){report(String(err));}}
     else if(e.key.length===1&&!e.metaKey&&!e.ctrlKey&&!e.altKey){e.preventDefault();formula.value=e.key;formula.focus();formula.setSelectionRange(1,1);}
   });
   formula.addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();apply();}else if(e.key==='Escape'){select(row,col,true);}});
   address.addEventListener('keydown',e=>{if(e.key==='Enter')goto();});
   byId('apply').addEventListener('click',apply);byId('go').addEventListener('click',goto);
-  byId('new').addEventListener('click',()=>{if(replaceAllowed()){engine.cw_clear();dirty=true;render();select(0,0);updateSheetTools();report('New workbook.');}});
+  byId('new').addEventListener('click',()=>{if(replaceAllowed()){engine.cw_clear();copied=null;dirty=true;render();select(0,0);updateSheetTools();report('New workbook.');}});
   byId('sample').addEventListener('click',sample);byId('save').addEventListener('click',save);
   byId('export').addEventListener('click',()=>{try{download('workbook.cellweave.json',workbook(),'application/json');}catch(e){report(String(e));}});
   byId('sheet-add').addEventListener('click',()=>sheetChange(()=>{input(sheetName.value);return engine.cw_sheet_add();},'Added worksheet.'));
   byId('sheet-rename').addEventListener('click',()=>sheetChange(()=>{input(sheetName.value);return engine.cw_sheet_rename();},'Renamed worksheet.'));
   byId('sheet-delete').addEventListener('click',()=>{if(confirm('Delete this worksheet? Undo can restore it.'))sheetChange(engine.cw_sheet_delete,'Deleted worksheet.');});
   for(const [id,offset] of [['sheet-left',-1],['sheet-right',1]] as const)byId(id).addEventListener('click',()=>sheetChange(()=>engine.cw_sheet_move(sheetNames().findIndex(s=>s.id===engine.cw_sheet_active())+offset),'Moved worksheet.'));
+  byId('fill-down').addEventListener('click',()=>fillButton('row'));byId('fill-right').addEventListener('click',()=>fillButton('col'));
   byId('undo').addEventListener('click',()=>history(false));byId('redo').addEventListener('click',()=>history(true));
   byId('csv-export').addEventListener('click',()=>{const ptr=engine.cw_csv_export();if(!ptr){report('CSV exceeds export limits.');return;}download('worksheet.csv',decoder.decode(output(ptr)),'text/csv');});
   for(const [id,isCsv] of [['import',false],['csv-import',true]] as const){
     const fileInput=byId<HTMLInputElement>(id);
     fileInput.addEventListener('change',async()=>{const file=fileInput.files?.[0];fileInput.value='';if(!file||!replaceAllowed())return;
       try{if(file.size>(isCsv?FILE_MAX:JSON_MAX))throw Error('File exceeds import limit.');const text=await file.text();
-        if(isCsv){input(text);if(!engine.cw_csv_import())throw Error('Invalid or oversized CSV.');}else restore(text);
+        if(isCsv){input(text);if(!engine.cw_csv_import())throw Error('Invalid or oversized CSV.');copied=null;}else restore(text);
         dirty=true;render();select(0,0);updateSheetTools();report('Imported '+file.name);
       }catch(e){report(String(e));}
     });
@@ -228,6 +306,6 @@ void start();
 </script>
 <style is:global>
 *{box-sizing:border-box}body{margin:0;font-family:system-ui,sans-serif;color:#213a37;background:#f0f5f2}
-.top{display:flex;align-items:center;gap:12px;padding:14px 24px;background:#133b35;color:#fff}.mark{font-size:32px;color:#a8d8bf}.top strong{font-size:20px;letter-spacing:.03em}.sub{display:block;font-size:12px;color:#b5d8d0}#runtime{margin-left:auto;font-size:13px;color:#d4eae2}.toolbar,.formula-row{display:flex;gap:8px;flex-wrap:wrap;align-items:end;padding:12px 16px;background:white;border-bottom:1px solid #c6dbd1}.formula-row{align-items:center}.formula-row label{display:flex;gap:8px;align-items:center;font-size:13px}.formula-row input{padding:8px;border:1px solid #b6ccc2;border-radius:5px;min-width:0}.formula-row #address{width:92px}.formula{flex:1;min-width:220px}.formula input{flex:1;width:100%}button,.file{font:inherit;font-size:13px;color:#21433a;border:1px solid #b6ccc2;background:#fff;border-radius:5px;padding:8px 12px;cursor:pointer;min-height:36px}button:disabled{opacity:.45}.primary{background:#236751;color:white;font-weight:650}.file{position:relative;overflow:hidden}.file input{position:absolute;width:100%;height:100%;inset:0;opacity:0;cursor:pointer}.file:focus-within,button:focus-visible,input:focus-visible,td:focus-visible{outline:3px solid #277dbe;outline-offset:-2px}.workspace{padding:12px 16px}.sheet-scroll{overflow:auto;height:62vh;border:1px solid #a9bbb3;background:white;min-height:240px;position:relative;overscroll-behavior:contain;overflow-anchor:none;scrollbar-color:#829b91 #e7eeea;scrollbar-width:auto}.sheet-scroll::-webkit-scrollbar{width:14px;height:14px}.sheet-scroll::-webkit-scrollbar-track,.sheet-scroll::-webkit-scrollbar-corner{background:#e7eeea}.sheet-scroll::-webkit-scrollbar-thumb{background:#829b91;border:3px solid #e7eeea;border-radius:8px}.sheet-track{position:relative;overflow:hidden}table#grid{position:absolute;border-collapse:separate;border-spacing:0;table-layout:fixed;background:white;margin:0}#grid th,#grid td{border-bottom:1px solid #b4c2bb;border-right:1px solid #b4c2bb;height:28px;padding:3px 8px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;width:128px;min-width:128px;max-width:128px;text-align:left;font-size:14px;line-height:20px;font-weight:400;color:#213a37}#grid thead th{background:#e1ebe6;text-align:center;font-weight:600;color:#36574b}#grid tr th:first-child{width:66px;min-width:66px;max-width:66px;background:#e1ebe6;text-align:right;font-weight:600;color:#36574b}#grid td[aria-selected=true]{outline:2px solid #236751;outline-offset:-2px;background:#e7f4e9;position:relative}#grid td[aria-selected=true]:focus-visible{outline:3px solid #236751;outline-offset:-3px}#grid td{cursor:cell}.sheet-tools{display:flex;flex-wrap:wrap;gap:6px;padding:8px 16px;align-items:center}.sheet-tabs{display:flex;gap:4px;max-width:100%;overflow:auto}.sheet-tabs button[aria-pressed=true]{border-bottom:3px solid #236751;font-weight:650}.sheet-tools label{display:flex;gap:6px;align-items:center;font-size:13px}.sheet-tools input{width:150px;max-width:100%;padding:8px;border:1px solid #b6ccc2;border-radius:5px}.bottom{display:flex;align-items:center;gap:15px;padding:3px 16px 10px;font-size:13px;flex-wrap:wrap}.tab{padding:8px 20px;background:white;border-bottom:3px solid #236751;font-weight:650}#result{margin-left:auto}details,footer{padding:12px 20px;font-size:13px}footer{color:#557168}a{color:#165c49}@media(max-width:640px){.top{padding:12px}.toolbar,.formula-row{padding:8px}.formula{flex-basis:100%}.workspace{padding:8px}.sheet-scroll{height:58vh}}
+.top{display:flex;align-items:center;gap:12px;padding:14px 24px;background:#133b35;color:#fff}.mark{font-size:32px;color:#a8d8bf}.top strong{font-size:20px;letter-spacing:.03em}.sub{display:block;font-size:12px;color:#b5d8d0}#runtime{margin-left:auto;font-size:13px;color:#d4eae2}.toolbar,.formula-row{display:flex;gap:8px;flex-wrap:wrap;align-items:end;padding:12px 16px;background:white;border-bottom:1px solid #c6dbd1}.formula-row{align-items:center}.formula-row label{display:flex;gap:8px;align-items:center;font-size:13px}.formula-row input{padding:8px;border:1px solid #b6ccc2;border-radius:5px;min-width:0}.formula-row #address{width:92px}.formula{flex:1;min-width:220px}.formula input{flex:1;width:100%}button,.file{font:inherit;font-size:13px;color:#21433a;border:1px solid #b6ccc2;background:#fff;border-radius:5px;padding:8px 12px;cursor:pointer;min-height:36px}button:disabled{opacity:.45}.primary{background:#236751;color:white;font-weight:650}.file{position:relative;overflow:hidden}.file input{position:absolute;width:100%;height:100%;inset:0;opacity:0;cursor:pointer}.file:focus-within,button:focus-visible,input:focus-visible,td:focus-visible{outline:3px solid #277dbe;outline-offset:-2px}.workspace{padding:12px 16px}.sheet-scroll{overflow:auto;height:62vh;border:1px solid #a9bbb3;background:white;min-height:240px;position:relative;overscroll-behavior:contain;overflow-anchor:none;scrollbar-color:#829b91 #e7eeea;scrollbar-width:auto}.sheet-scroll::-webkit-scrollbar{width:14px;height:14px}.sheet-scroll::-webkit-scrollbar-track,.sheet-scroll::-webkit-scrollbar-corner{background:#e7eeea}.sheet-scroll::-webkit-scrollbar-thumb{background:#829b91;border:3px solid #e7eeea;border-radius:8px}.sheet-track{position:relative;overflow:hidden}table#grid{position:absolute;border-collapse:separate;border-spacing:0;table-layout:fixed;background:white;margin:0}#grid th,#grid td{border-bottom:1px solid #b4c2bb;border-right:1px solid #b4c2bb;height:28px;padding:3px 8px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;width:128px;min-width:128px;max-width:128px;text-align:left;font-size:14px;line-height:20px;font-weight:400;color:#213a37}#grid thead th{background:#e1ebe6;text-align:center;font-weight:600;color:#36574b}#grid tr th:first-child{width:66px;min-width:66px;max-width:66px;background:#e1ebe6;text-align:right;font-weight:600;color:#36574b}#grid td[aria-selected=true]{background:#e7f4e9;position:relative}#grid td[data-active]{outline:2px solid #236751;outline-offset:-2px}#grid td[data-fill-handle]::after{content:'';position:absolute;width:8px;height:8px;right:0;bottom:0;background:#236751;cursor:crosshair}#grid td[aria-selected=true]:focus-visible{outline:3px solid #236751;outline-offset:-3px}#grid td{cursor:cell}.sheet-tools{display:flex;flex-wrap:wrap;gap:6px;padding:8px 16px;align-items:center}.sheet-tabs{display:flex;gap:4px;max-width:100%;overflow:auto}.sheet-tabs button[aria-pressed=true]{border-bottom:3px solid #236751;font-weight:650}.sheet-tools label{display:flex;gap:6px;align-items:center;font-size:13px}.sheet-tools input{width:150px;max-width:100%;padding:8px;border:1px solid #b6ccc2;border-radius:5px}.bottom{display:flex;align-items:center;gap:15px;padding:3px 16px 10px;font-size:13px;flex-wrap:wrap}.tab{padding:8px 20px;background:white;border-bottom:3px solid #236751;font-weight:650}#result{margin-left:auto}details,footer{padding:12px 20px;font-size:13px}footer{color:#557168}a{color:#165c49}@media(max-width:640px){.top{padding:12px}.toolbar,.formula-row{padding:8px}.formula{flex-basis:100%}.workspace{padding:8px}.sheet-scroll{height:58vh}}
 </style>
 </body></html>
