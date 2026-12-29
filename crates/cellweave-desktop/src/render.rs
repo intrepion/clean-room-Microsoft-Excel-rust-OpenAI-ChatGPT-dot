@@ -1,8 +1,6 @@
 use bytemuck::{Pod, Zeroable};
-use cellweave_core::Value;
-use cellweave_desktop::{
-    CELL_H, CELL_W, Editor, Grid, HEADER_H, LEFT, Modal, Position, STATUS_H, TOP, TextField,
-};
+use cellweave_core::{Address, CellRange, Value};
+use cellweave_desktop::{Editor, Grid, HEADER_H, LEFT, Modal, Position, STATUS_H, TOP, TextField};
 use fontdue::{Font, FontSettings, Metrics};
 use std::collections::HashMap;
 use wgpu::*;
@@ -351,109 +349,167 @@ impl Draw<'_> {
                 e.sheet_index() + 1,
                 e.book.sheets().count()
             ),
-            410.,
+            578.,
             153.,
             14.,
-            (w - 420.).max(1.),
+            (w - 588.).max(1.),
             0x33584e,
         );
         self.rect(0., TOP, w, (h - TOP - STATUS_H).max(0.), 0xffffff);
         self.rect(0., TOP, LEFT, HEADER_H, 0xe5eeeb);
-        let origin = e.origin;
-        let end_x = LEFT + self.grid.cols as f32 * CELL_W;
-        let end_y = TOP + HEADER_H + self.grid.rows as f32 * CELL_H;
-        self.rect(
-            0.,
-            TOP + HEADER_H,
-            LEFT,
-            self.grid.rows as f32 * CELL_H,
-            0xeaf0ee,
-        );
-        self.rect(
-            LEFT,
-            TOP,
-            self.grid.cols as f32 * CELL_W,
-            HEADER_H,
-            0xeaf0ee,
-        );
-        for col in 0..self.grid.cols {
-            let x = LEFT + col as f32 * CELL_W;
+        let layout = e.layout(self.grid);
+        let selection = e.selection();
+        let end_x = layout.columns.last().map_or(LEFT, |s| s.start + s.size);
+        let end_y = layout
+            .rows
+            .last()
+            .map_or(TOP + HEADER_H, |s| s.start + s.size);
+        self.rect(0., TOP + HEADER_H, LEFT, end_y - TOP - HEADER_H, 0xeaf0ee);
+        self.rect(LEFT, TOP, end_x - LEFT, HEADER_H, 0xeaf0ee);
+        for slot in &layout.columns {
+            let x = slot.start;
+            let cw = slot.size;
             let p = Position {
                 row: 0,
-                col: origin.col + col,
+                col: slot.index,
             };
-            if p.col == e.selected.col {
-                self.rect(x, TOP, CELL_W, HEADER_H, 0xbde3d5);
+            if slot.index >= selection.first().col() && slot.index <= selection.last().col() {
+                self.rect(x, TOP, cw, HEADER_H, 0xbde3d5);
             }
             let mut letter = p.address().to_string();
             letter.pop();
-            self.centered(&letter, Rect::new(x, TOP, CELL_W, HEADER_H), 14., 0x33584e);
+            self.centered(&letter, Rect::new(x, TOP, cw, HEADER_H), 14., 0x33584e);
             self.rect(x, TOP, 1., end_y - TOP, 0xd6e1dd);
         }
-        for row in 0..self.grid.rows {
-            let y = TOP + HEADER_H + row as f32 * CELL_H;
-            if row + origin.row == e.selected.row {
-                self.rect(0., y, LEFT, CELL_H, 0xbde3d5);
+        for row in &layout.rows {
+            self.rect(0., row.start, end_x, 1., 0xd6e1dd);
+        }
+        let mut drawn = std::collections::BTreeSet::new();
+        for row in &layout.rows {
+            let y = row.start;
+            let ch = row.size;
+            if row.index >= selection.first().row() && row.index <= selection.last().row() {
+                self.rect(0., y, LEFT, ch, 0xbde3d5);
             }
             self.centered(
-                &(origin.row + row + 1).to_string(),
-                Rect::new(0., y, LEFT, CELL_H),
+                &(row.index + 1).to_string(),
+                Rect::new(0., y, LEFT, ch),
                 13.,
                 0x33584e,
             );
-            self.rect(0., y, end_x, 1., 0xd6e1dd);
-            for col in 0..self.grid.cols {
-                let x = LEFT + col as f32 * CELL_W;
-                let Some(p) = Position::from_offset(origin, row, col) else {
+            for col in &layout.columns {
+                let a = Address::new(row.index, col.index).expect("layout bounded");
+                let range = e.sheet().merged_range(a).unwrap_or(CellRange::new(a, a));
+                if !drawn.insert(range.first()) {
+                    continue;
+                }
+                let Some((x, y, cw, ch)) = layout.rect(range) else {
                     continue;
                 };
-                let selected = p == e.selected;
+                let p = Position {
+                    row: range.first().row(),
+                    col: range.first().col(),
+                };
+                let selected = selection.intersects(range);
                 let style = e.book.display_style(e.active, p.address());
                 let [flags, _, size, fg, bg, align, _] = style.words();
-                if bg != cellweave_core::DEFAULT_BACKGROUND {
-                    self.rect(x + 1., y + 1., CELL_W - 1., CELL_H - 1., bg);
+                let background = if bg != cellweave_core::DEFAULT_BACKGROUND {
+                    bg
                 } else if selected {
-                    self.rect(x + 1., y + 1., CELL_W - 1., CELL_H - 1., 0xf1f9f5);
-                }
+                    0xf1f9f5
+                } else {
+                    0xffffff
+                };
+                // Clear interior grid rules, including those beneath merged ranges.
+                self.rect(
+                    x + 1.,
+                    y + 1.,
+                    (cw - 1.).max(0.),
+                    (ch - 1.).max(0.),
+                    background,
+                );
                 let value = e.cached_value(p);
                 let v = style.display(value);
-                let size = (size as f32).min(CELL_H - 6.);
-                let width = self.atlas.width(&v, size, self.scale);
+                let size = (size as f32).min((ch - 6.).max(8.));
                 let ink = if matches!(value, Value::Error(_)) {
                     0xa23243
                 } else {
                     fg
                 };
-                let tx = match align {
-                    2 => x + ((CELL_W - width) / 2.).max(7.),
-                    3 => x + (CELL_W - 8. - width).max(7.),
-                    0 if matches!(value, Value::Number(_) | Value::Bool(_)) => {
-                        x + (CELL_W - 8. - width).max(7.)
+                let numeric = matches!(value, Value::Number(_) | Value::Bool(_));
+                let lines = if flags & 8 != 0 {
+                    let mut lines = vec![String::new()];
+                    for c in v.chars() {
+                        let line = lines.last_mut().expect("initial line");
+                        if c == '\n'
+                            || !line.is_empty()
+                                && self.atlas.width(line, size, self.scale)
+                                    + self
+                                        .atlas
+                                        .width(c.encode_utf8(&mut [0; 4]), size, self.scale)
+                                    > cw - 14.
+                        {
+                            if (lines.len() + 1) as f32 * (size + 3.) > ch - 4. {
+                                break;
+                            }
+                            lines.push(String::new());
+                        }
+                        if c != '\n' {
+                            lines.last_mut().expect("initial line").push(c);
+                        }
                     }
-                    _ => x + 7.,
+                    lines
+                } else {
+                    vec![v]
                 };
-                let ty = y + (CELL_H - size) / 2.;
-                self.text(&v, tx, ty, size, (x + CELL_W - 6. - tx).max(0.), ink);
-                if flags & 1 != 0 {
-                    self.text(&v, tx + 0.5, ty, size, (x + CELL_W - 6.5 - tx).max(0.), ink);
-                }
-                if flags & 4 != 0 {
-                    self.rect(
-                        tx,
-                        (ty + size).min(y + CELL_H - 2.),
-                        width.min((x + CELL_W - 6. - tx).max(0.)),
-                        1.,
-                        ink,
-                    );
+                let line_height = size + 3.;
+                let start_y = y + ((ch - lines.len() as f32 * line_height) / 2.).max(2.);
+                for (i, line) in lines.iter().enumerate() {
+                    let width = self.atlas.width(line, size, self.scale);
+                    let tx = match align {
+                        2 => x + ((cw - width) / 2.).max(7.),
+                        3 => x + (cw - 8. - width).max(7.),
+                        0 if numeric => x + (cw - 8. - width).max(7.),
+                        _ => x + 7.,
+                    };
+                    let ty = start_y + i as f32 * line_height;
+                    self.text(line, tx, ty, size, (x + cw - 6. - tx).max(0.), ink);
+                    if flags & 1 != 0 {
+                        self.text(line, tx + 0.5, ty, size, (x + cw - 6.5 - tx).max(0.), ink);
+                    }
+                    if flags & 4 != 0 {
+                        self.rect(
+                            tx,
+                            (ty + size).min(y + ch - 2.),
+                            width.min((x + cw - 6. - tx).max(0.)),
+                            1.,
+                            ink,
+                        );
+                    }
                 }
                 if flags & 16 != 0 {
-                    self.border(Rect::new(x, y, CELL_W, CELL_H), 1., fg);
-                }
-                if selected {
-                    self.border(Rect::new(x, y, CELL_W, CELL_H), 2., 0x118675);
-                    self.rect(x + CELL_W - 5., y + CELL_H - 5., 5., 5., 0x118675);
+                    self.border(Rect::new(x, y, cw, ch), 1., fg);
                 }
             }
+        }
+        // Draw selection outline after cell contents so it remains visible.
+        if let Some((x, y, cw, ch)) = layout.rect(selection) {
+            self.border(Rect::new(x, y, cw, ch), 2., 0x118675);
+            if layout
+                .cell_rect(Position {
+                    row: selection.last().row(),
+                    col: selection.last().col(),
+                })
+                .is_some()
+            {
+                self.rect(x + cw - 6., y + ch - 6., 6., 6., 0x118675);
+            }
+        }
+        for slot in layout.columns.iter().filter(|s| s.frozen) {
+            self.rect(slot.start + slot.size - 1., TOP, 1., end_y - TOP, 0x99b7aa);
+        }
+        for slot in layout.rows.iter().filter(|s| s.frozen) {
+            self.rect(0., slot.start + slot.size - 1., end_x, 1., 0x99b7aa);
         }
         self.rect(end_x, TOP, 1., end_y - TOP, 0xd6e1dd);
         self.rect(0., end_y, end_x, 1., 0xd6e1dd);
@@ -461,9 +517,25 @@ impl Draw<'_> {
         self.rect(LEFT - 1., TOP, 1., end_y - TOP, 0x99b7aa);
         self.rect(0., TOP + HEADER_H - 1., end_x, 1., 0x99b7aa);
         self.rect(0., h - STATUS_H, w, STATUS_H, 0x204e43);
-        self.text(&e.status, 14., h - 24., 13., w - 245., 0xf3fbf7);
         self.text(
-            &format!("{} cells  ·  {}", e.sheet().len(), e.selected.address()),
+            if layout.filter_paused {
+                "Filter paused: calculation limit; simplify the key or unfilter"
+            } else {
+                &e.status
+            },
+            14.,
+            h - 24.,
+            13.,
+            w - 245.,
+            0xf3fbf7,
+        );
+        self.text(
+            &format!(
+                "{} cells · {}:{}",
+                e.sheet().len(),
+                selection.first(),
+                selection.last()
+            ),
             w - 210.,
             h - 24.,
             13.,
@@ -471,7 +543,250 @@ impl Draw<'_> {
             0xd0eadd,
         );
         if let Some(modal) = &e.modal {
-            self.modal(modal, &e.status);
+            match modal {
+                Modal::ChartPreview(i) => self.chart_preview(e, *i),
+                _ => self.modal(modal, &e.status),
+            }
+        }
+    }
+    fn polygon(&mut self, points: [[f32; 2]; 3], ink: u32) {
+        let c = color(ink);
+        self.vertices.extend(points.into_iter().map(|p| Vertex {
+            position: [
+                2. * p[0] / self.grid.width - 1.,
+                1. - 2. * p[1] / self.grid.height,
+            ],
+            uv: [-1.; 2],
+            color: c,
+        }));
+    }
+    fn segment(&mut self, a: [f32; 2], b: [f32; 2], ink: u32) {
+        let dx = b[0] - a[0];
+        let dy = b[1] - a[1];
+        let norm = dx.hypot(dy).max(0.1);
+        let offset = [-dy / norm, dx / norm];
+        let p = [a[0] + offset[0], a[1] + offset[1]];
+        let q = [a[0] - offset[0], a[1] - offset[1]];
+        let r = [b[0] + offset[0], b[1] + offset[1]];
+        let s = [b[0] - offset[0], b[1] - offset[1]];
+        self.polygon([p, q, r], ink);
+        self.polygon([q, s, r], ink);
+    }
+    fn chart_preview(&mut self, e: &Editor, index: usize) {
+        self.quad(
+            Rect::new(0., 0., self.grid.width, self.grid.height),
+            [-1.; 4],
+            [0., 0.025, 0.018, 0.6],
+        );
+        let r = dialog(self.grid, true);
+        self.rect(r.x, r.y, r.w, r.h, 0xf9fcfa);
+        self.border(r, 1., 0x95c8b6);
+        let Some(spec) = e.sheet().charts().nth(index) else {
+            return;
+        };
+        self.text(
+            &format!(
+                "{} · {}/{}",
+                spec.title(),
+                index + 1,
+                e.sheet().charts().count()
+            ),
+            r.x + 22.,
+            r.y + 17.,
+            20.,
+            r.w - 44.,
+            0x164f43,
+        );
+        let source = spec.range();
+        self.text(
+            &format!(
+                "{}:{}  •  Live worksheet data",
+                source.first(),
+                source.last()
+            ),
+            r.x + 22.,
+            r.y + 45.,
+            13.,
+            r.w - 44.,
+            0x43665b,
+        );
+        let area = Rect::new(r.x + 42., r.y + 76., r.w - 84., 177.);
+        self.rect(area.x, area.y, area.w, area.h, 0xffffff);
+        self.border(area, 1., 0xc6d5cf);
+        match e.book.chart_data(e.active, index) {
+            Ok(data) => self.chart_plot(area, spec.kind(), &data),
+            Err(_) => self.centered(
+                "Chart calculation exceeds the work limit",
+                area,
+                15.,
+                0x9b5627,
+            ),
+        }
+        self.button(
+            "Close Esc",
+            Rect::new(r.x + r.w - 255., r.y + r.h - 49., 112., 31.),
+            false,
+        );
+        self.button(
+            "Next Enter",
+            Rect::new(r.x + r.w - 130., r.y + r.h - 49., 112., 31.),
+            true,
+        );
+    }
+    fn chart_plot(&mut self, area: Rect, kind: u8, data: &cellweave_core::ChartData) {
+        let palette = [
+            0x236751, 0x3977b8, 0xca7537, 0x8b62a5, 0x9c493d, 0x4c9896, 0x8c832d, 0x626e88,
+        ];
+        let n = data.labels.len();
+        if n == 0 {
+            return;
+        }
+        if kind == 3 {
+            let Some(series) = data.series.first() else {
+                return;
+            };
+            let scale = series
+                .values
+                .iter()
+                .flatten()
+                .fold(0f64, |m, &v| m.max(v))
+                .max(f64::MIN_POSITIVE);
+            let total = series
+                .values
+                .iter()
+                .flatten()
+                .map(|v| v.max(0.) / scale)
+                .sum::<f64>();
+            if total == 0. {
+                self.centered("No positive values", area, 15., 0x43665b);
+                return;
+            }
+            let center = [area.x + area.w / 2., area.y + area.h / 2.];
+            let radius = area.h / 2. - 8.;
+            let mut angle = -std::f64::consts::FRAC_PI_2;
+            for (i, value) in series.values.iter().enumerate() {
+                let fraction = value.unwrap_or(0.).max(0.) / scale / total;
+                if fraction == 0. {
+                    continue;
+                }
+                let sweep = fraction * std::f64::consts::TAU;
+                let steps = (fraction * 128.).ceil().max(1.) as usize;
+                for j in 0..steps {
+                    let point = |k: usize| {
+                        let a = angle + sweep * k as f64 / steps as f64;
+                        [
+                            center[0] + radius * a.cos() as f32,
+                            center[1] + radius * a.sin() as f32,
+                        ]
+                    };
+                    self.polygon([center, point(j), point(j + 1)], palette[i % palette.len()]);
+                }
+                angle += sweep;
+            }
+            for (i, label) in data.labels.iter().take(6).enumerate() {
+                let x = area.x + i as f32 * (area.w / 6.);
+                self.rect(x, area.y + area.h + 8., 9., 9., palette[i % palette.len()]);
+                self.text(
+                    label,
+                    x + 13.,
+                    area.y + area.h + 6.,
+                    12.,
+                    area.w / 6. - 16.,
+                    0x33584e,
+                );
+            }
+            return;
+        }
+        let scale = data
+            .series
+            .iter()
+            .flat_map(|s| s.values.iter().flatten())
+            .fold(1f64, |m, &v| m.max(v.abs()));
+        let (mut lo, mut hi) = (0f64, 0f64);
+        for &v in data.series.iter().flat_map(|s| s.values.iter().flatten()) {
+            lo = lo.min(v / scale);
+            hi = hi.max(v / scale);
+        }
+        let span = (hi - lo).max(f64::EPSILON);
+        let yy = |v: f64| area.y + area.h - ((v / scale - lo) / span) as f32 * area.h;
+        let xx = |v: f64| area.x + ((v / scale - lo) / span) as f32 * area.w;
+        let xscale = data.x.iter().flatten().fold(1f64, |m, &v| m.max(v.abs()));
+        let (mut xlo, mut xhi) = (f64::INFINITY, f64::NEG_INFINITY);
+        for &v in data.x.iter().flatten() {
+            xlo = xlo.min(v / xscale);
+            xhi = xhi.max(v / xscale);
+        }
+        let category_x = |i: usize| area.x + (i as f32 + 0.5) * area.w / n as f32;
+        let count = data.series.len().max(1) as f32;
+        for (i, series) in data.series.iter().enumerate() {
+            let ink = palette[i % palette.len()];
+            let mut previous = None;
+            for (j, value) in series.values.iter().enumerate() {
+                let Some(v) = value else {
+                    previous = None;
+                    continue;
+                };
+                match kind {
+                    0 => {
+                        let step = area.w / n as f32;
+                        let width = step * 0.8 / count;
+                        let x = category_x(j) - step * 0.4 + i as f32 * width;
+                        let y = yy(*v);
+                        let base = yy(0.);
+                        self.rect(x, y.min(base), width.max(1.), (y - base).abs().max(1.), ink);
+                    }
+                    1 => {
+                        let step = area.h / n as f32;
+                        let height = step * 0.8 / count;
+                        let y = area.y + (j as f32 + 0.1) * step + i as f32 * height;
+                        let x = xx(*v);
+                        let base = xx(0.);
+                        self.rect(
+                            x.min(base),
+                            y,
+                            (x - base).abs().max(1.),
+                            height.max(1.),
+                            ink,
+                        );
+                    }
+                    _ => {
+                        let x = if kind == 4 {
+                            let Some(v) = data.x.get(j).copied().flatten() else {
+                                continue;
+                            };
+                            area.x
+                                + ((v / xscale - xlo) / (xhi - xlo).max(f64::EPSILON)) as f32
+                                    * area.w
+                        } else {
+                            category_x(j)
+                        };
+                        let y = yy(*v);
+                        let pt = [
+                            x.clamp(area.x + 2., area.x + area.w - 2.),
+                            y.clamp(area.y + 2., area.y + area.h - 2.),
+                        ];
+                        if kind == 2
+                            && let Some(last) = previous
+                        {
+                            self.segment(last, pt, ink);
+                        }
+                        self.rect(pt[0] - 2., pt[1] - 2., 4., 4., ink);
+                        previous = Some(pt);
+                    }
+                }
+            }
+            if i < 6 {
+                let x = area.x + i as f32 * area.w / 6.;
+                self.rect(x, area.y + area.h + 8., 9., 9., ink);
+                self.text(
+                    &series.name,
+                    x + 13.,
+                    area.y + area.h + 6.,
+                    12.,
+                    area.w / 6. - 16.,
+                    0x33584e,
+                );
+            }
         }
     }
     fn modal(&mut self, modal: &Modal, status: &str) {
@@ -480,12 +795,19 @@ impl Draw<'_> {
             [-1.; 4],
             [0., 0.025, 0.018, 0.6],
         );
-        let r = dialog(self.grid);
+        let tools = matches!(modal, Modal::Tools(_));
+        let r = dialog(self.grid, tools);
         self.rect(r.x + 4., r.y + 5., r.w, r.h, 0x142c26);
         self.rect(r.x, r.y, r.w, r.h, 0xf9fcfa);
         self.border(r, 1., 0x95c8b6);
         let (title, hint, field) = match modal {
             Modal::Address(t) => ("Go to cell", "Type an address such as XFD1048576.", Some(t)),
+            Modal::ChartPreview(_) => unreachable!("chart preview has its own renderer"),
+            Modal::Tools(t) => (
+                "Worksheet tools",
+                "Enter a command for the selected range.",
+                Some(t),
+            ),
             Modal::File { action, field, .. } => (
                 action.title(),
                 "Type a local path. JSON/XLSX preserve formulas; CSV exports values.",
@@ -518,10 +840,36 @@ impl Draw<'_> {
         };
         self.text(title, r.x + 22., r.y + 22., 22., r.w - 44., 0x164f43);
         self.text(hint, r.x + 22., r.y + 59., 14., r.w - 44., 0x43665b);
+        let field_y = if tools {
+            for (i,line) in [
+                "insert-row / delete-row / insert-col / delete-col / width 160",
+                "merge / unmerge / bold / italic / underline / wrap / border / plain",
+                "font serif / size 18 / fg 236751 / bg fff4e0 / align center / number currency",
+                "sort asc / filter Yes / unfilter / freeze / unfreeze / find text / replace old | new",
+                "list Yes | No / choose Yes / clear-list / condition gt 10 | ff0000",
+                "chart column Title / chart-edit 1 line Title / chart-remove 1",
+            ].iter().enumerate(){
+                self.text(line,r.x+22.,r.y+84.+i as f32*18.,12.,r.w-44.,0x43665b);
+            }
+            197.
+        } else {
+            88.
+        };
         if let Some(field) = field {
-            self.field(field, Rect::new(r.x + 22., r.y + 88., r.w - 44., 43.), 16.);
+            self.field(
+                field,
+                Rect::new(r.x + 22., r.y + field_y, r.w - 44., 43.),
+                16.,
+            );
         }
-        self.text(status, r.x + 22., r.y + 145., 13., r.w - 44., 0x9b5627);
+        self.text(
+            status,
+            r.x + 22.,
+            r.y + field_y + 57.,
+            13.,
+            r.w - 44.,
+            0x9b5627,
+        );
         self.button(
             "Cancel  Esc",
             Rect::new(r.x + r.w - 255., r.y + r.h - 49., 112., 31.),
@@ -547,7 +895,7 @@ pub fn toolbar() -> [(&'static str, f32, f32); 9] {
         ("XLSX out", 532., 94.),
     ]
 }
-pub fn sheet_toolbar() -> [(&'static str, f32, f32); 7] {
+pub fn sheet_toolbar() -> [(&'static str, f32, f32); 9] {
     [
         ("<", 14., 38.),
         (">", 56., 38.),
@@ -556,14 +904,18 @@ pub fn sheet_toolbar() -> [(&'static str, f32, f32); 7] {
         ("Delete", 226., 62.),
         ("Move <", 292., 55.),
         ("Move >", 351., 55.),
+        ("Tools…", 410., 76.),
+        ("Charts", 490., 84.),
     ]
 }
-fn dialog(g: Grid) -> Rect {
-    let w = (g.width - 44.).clamp(300., 600.);
-    Rect::new((g.width - w) / 2., (g.height - 230.) / 2., w, 230.)
+fn dialog(g: Grid, tools: bool) -> Rect {
+    let width = if tools { 760. } else { 600. };
+    let w = (g.width - 44.).clamp(300., width);
+    let h = if tools { 350. } else { 230. };
+    Rect::new((g.width - w) / 2., (g.height - h) / 2., w, h)
 }
-pub fn modal_button(g: Grid, x: f32, y: f32) -> Option<bool> {
-    let r = dialog(g);
+pub fn modal_button(g: Grid, x: f32, y: f32, tools: bool) -> Option<bool> {
+    let r = dialog(g, tools);
     if y < r.y + r.h - 49. || y > r.y + r.h - 18. {
         return None;
     }

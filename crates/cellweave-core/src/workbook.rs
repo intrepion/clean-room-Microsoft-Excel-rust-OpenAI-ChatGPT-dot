@@ -23,6 +23,14 @@ pub enum WorkbookEditError {
     PartialReference,
     MergedCells,
 }
+struct RangeCopy {
+    source: super::CellRange,
+    edits: Vec<(Address, String)>,
+    formats: Vec<(Address, super::CellStyle)>,
+    merges: Vec<super::CellRange>,
+    rules: Vec<super::ConditionalRule>,
+    validations: Vec<super::ValidationRule>,
+}
 #[derive(Clone)]
 struct NamedSheet {
     id: SheetId,
@@ -415,6 +423,28 @@ impl Workbook {
         target: Address,
     ) -> Result<(), WorkbookEditError> {
         let sheet = self.sheet(from).ok_or(WorkbookEditError::MissingSheet)?;
+        let payload = Self::capture_range(sheet, first, last, target)?;
+        self.apply_copy(payload, to, target)
+    }
+
+    /// Paste a previously captured sheet snapshot, not the live source.
+    /// Useful for native clipboard transfers after the original is edited.
+    pub fn copy_snapshot(
+        &mut self,
+        sheet: &Sheet,
+        source: super::CellRange,
+        to: SheetId,
+        target: Address,
+    ) -> Result<(), WorkbookEditError> {
+        let payload = Self::capture_range(sheet, source.first(), source.last(), target)?;
+        self.apply_copy(payload, to, target)
+    }
+    fn capture_range(
+        sheet: &Sheet,
+        first: Address,
+        last: Address,
+        target: Address,
+    ) -> Result<RangeCopy, WorkbookEditError> {
         let top = first.row.min(last.row);
         let left = first.col.min(last.col);
         let rows = first.row.abs_diff(last.row) + 1;
@@ -446,14 +476,9 @@ impl Workbook {
             }
         }
         let source = super::CellRange::new(first, last);
-        let dest = source.at(target).ok_or(WorkbookEditError::Limit)?;
-        let target_sheet = self.sheet(to).ok_or(WorkbookEditError::MissingSheet)?;
         if sheet
             .merged_ranges()
             .any(|r| r.intersects(source) && !source.contains_range(r))
-            || target_sheet
-                .merged_ranges()
-                .any(|r| r.intersects(dest) && !dest.contains_range(r))
         {
             return Err(WorkbookEditError::MergedCells);
         }
@@ -473,6 +498,38 @@ impl Workbook {
             .filter(|r| source.contains_range(r.range()))
             .cloned()
             .collect();
+        Ok(RangeCopy {
+            source,
+            edits,
+            formats,
+            merges,
+            rules,
+            validations,
+        })
+    }
+
+    fn apply_copy(
+        &mut self,
+        payload: RangeCopy,
+        to: SheetId,
+        target: Address,
+    ) -> Result<(), WorkbookEditError> {
+        let RangeCopy {
+            source,
+            edits,
+            formats,
+            merges,
+            rules,
+            validations,
+        } = payload;
+        let dest = source.at(target).ok_or(WorkbookEditError::Limit)?;
+        let target_sheet = self.sheet(to).ok_or(WorkbookEditError::MissingSheet)?;
+        if target_sheet
+            .merged_ranges()
+            .any(|r| r.intersects(dest) && !dest.contains_range(r))
+        {
+            return Err(WorkbookEditError::MergedCells);
+        }
         if merges.is_empty()
             && rules.is_empty()
             && validations.is_empty()
