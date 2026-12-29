@@ -45,3 +45,21 @@ Public behavior references: Microsoft Support's
 [CORREL](https://support.microsoft.com/en-us/excel/functions/correl-function),
 [NETWORKDAYS](https://support.microsoft.com/en-us/excel/functions/networkdays-function)
 and [WORKDAY](https://support.microsoft.com/en-us/excel/functions/workday-function).
+
+## Stacked column and bar charts
+
+Two new chart modes (kinds 6 and 7) require two or more numeric series
+with a shared category column. Positive and negative values are stacked
+separately around zero; missing values create no segment, and zero-height
+values are not drawn as artificial bars. The shared Rust planner computes
+normalized segment boundaries and axis extent without summing raw values
+that could overflow. Browser and native raw-wgpu rendering consume those
+same boundaries; SVG tooltips and the accessible data table show the original
+series data. The browser uses scientific scale notation for ticks whose
+absolute value is outside the finite number range.
+
+Workbook JSON preserves both modes. XLSX import/export maps the standard
+barChart grouping=stacked with overlap=100, distinguishing ordinary clustered
+charts. Percentage-stacked charts and unsupported grouping are rejected
+rather than silently rendered as clustered. Imported stacked charts with
+fewer than two series are outside the supported subset.

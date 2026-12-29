@@ -2666,3 +2666,75 @@ fn conditional_analytics_dependencies_follow_selection_and_cross_sheet_edits() {
     w.undo().unwrap();
     assert_eq!(w.value(root, a("B1")), Value::Number(10.));
 }
+
+#[test]
+fn stacked_charts_use_separate_positive_negative_baselines_and_finite_geometry() {
+    use cellweave_core::{CellRange, ChartData, ChartSeries, ChartSpec};
+    let data = ChartData {
+        labels: vec!["A".into(), "B".into(), "C".into()],
+        x: vec![None; 3],
+        series: vec![
+            ChartSeries {
+                name: "First".into(),
+                values: vec![Some(10.), Some(-5.), None],
+            },
+            ChartSeries {
+                name: "Second".into(),
+                values: vec![Some(20.), Some(-15.), Some(0.)],
+            },
+            ChartSeries {
+                name: "Third".into(),
+                values: vec![Some(-10.), Some(5.), Some(10.)],
+            },
+        ],
+    };
+    let stack = data.stacked().unwrap();
+    assert_eq!(stack.unit, 20.);
+    assert_eq!((stack.min, stack.max), (-1., 1.5));
+    assert_eq!(
+        stack.segments[0],
+        vec![Some((0., 0.5)), Some((0., -0.25)), None]
+    );
+    assert_eq!(
+        stack.segments[1],
+        vec![Some((0.5, 1.5)), Some((-0.25, -1.)), Some((0., 0.))]
+    );
+    assert_eq!(
+        stack.segments[2],
+        vec![Some((0., -0.5)), Some((0., 0.25)), Some((0., 0.5))]
+    );
+    let huge = ChartData {
+        labels: vec!["Large".into()],
+        x: vec![None],
+        series: vec![
+            ChartSeries {
+                name: "A".into(),
+                values: vec![Some(f64::MAX)],
+            },
+            ChartSeries {
+                name: "B".into(),
+                values: vec![Some(f64::MAX)],
+            },
+        ],
+    };
+    let stack = huge.stacked().unwrap();
+    assert_eq!(stack.max, 2.);
+    assert_eq!(stack.unit, f64::MAX);
+    let zero = ChartData {
+        labels: vec!["Zero".into()],
+        x: vec![None],
+        series: vec![ChartSeries {
+            name: "Zero".into(),
+            values: vec![Some(0.)],
+        }],
+    };
+    assert_eq!(zero.stacked().unwrap().max, 1.);
+    let mut invalid = data.clone();
+    invalid.series[0].values.pop();
+    assert!(invalid.stacked().is_none());
+    let mut invalid = data.clone();
+    invalid.series[0].values[0] = Some(f64::INFINITY);
+    assert!(invalid.stacked().is_none());
+    assert!(ChartSpec::new(CellRange::new(a("A1"), a("B3")), 6, "One series".into()).is_none());
+    assert!(ChartSpec::new(CellRange::new(a("A1"), a("C3")), 7, "Stacked".into()).is_some());
+}

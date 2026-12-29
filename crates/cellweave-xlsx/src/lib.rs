@@ -1292,7 +1292,7 @@ mod tests {
         }
     }
     #[test]
-    fn rich_workbook_roundtrip_and_six_chart_types() {
+    fn rich_workbook_roundtrip_and_eight_chart_types() {
         use cellweave_core::{CellRange, ChartSpec, ConditionalRule, FilterRule, ValidationRule};
         let mut sheet = Sheet::default();
         for (pos, v) in [
@@ -1356,7 +1356,7 @@ mod tests {
                 FilterRule::new(CellRange::new(a("A1"), a("C3")), 0, "1".into()).unwrap(),
             ))
             .unwrap();
-        for kind in 0..6 {
+        for kind in 0..8 {
             sheet
                 .add_chart(
                     ChartSpec::new(
@@ -1401,7 +1401,7 @@ mod tests {
             t.charts().collect::<Vec<_>>()
         );
         assert_eq!(loaded.hidden_rows(1).unwrap(), vec![2]);
-        for i in 0..6 {
+        for i in 0..8 {
             assert_eq!(
                 book.chart_data(1, i).unwrap(),
                 loaded.chart_data(1, i).unwrap()
