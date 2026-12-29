@@ -1,0 +1,315 @@
+use cellweave_core::{Address, CellError, Sheet, Value};
+
+fn addr(s: &str) -> Address {
+    Address::parse(s).unwrap()
+}
+fn check(sheet: &mut Sheet, formula: &str, expected: Value) {
+    sheet.set(addr("Z1"), formula).unwrap();
+    let result = sheet.value(addr("Z1"));
+    match (&result, &expected) {
+        (Value::Number(a), Value::Number(b)) => assert!(
+            (a - b).abs() <= 1e-10 * b.abs().max(1.),
+            "{formula}: {result:?} != {expected:?}"
+        ),
+        _ => assert_eq!(result, expected, "{formula}"),
+    }
+}
+fn n(x: f64) -> Value {
+    Value::Number(x)
+}
+fn e(x: CellError) -> Value {
+    Value::Error(x)
+}
+
+#[test]
+fn numeric_rounding_and_math() {
+    let mut s = Sheet::default();
+    for (formula, result) in [
+        ("=ABS(-8)", n(8.)),
+        ("=INT(-2.1)", n(-3.)),
+        ("=ROUND(2.55,1)", n(2.6)),
+        ("=ROUND(-155,-1)", n(-160.)),
+        ("=ROUNDUP(-2.01,1)", n(-2.1)),
+        ("=ROUNDDOWN(-2.99,1)", n(-2.9)),
+        ("=ROUND(100,400)", n(100.)),
+        ("=ROUND(100,-400)", n(0.)),
+        ("=ROUNDUP(100,-400)", e(CellError::Num)),
+        ("=MOD(-7,3)", n(2.)),
+        ("=MOD(7,-3)", n(-2.)),
+        ("=MOD(6,-3)", n(0.)),
+        ("=MOD(7,0)", e(CellError::DivZero)),
+        ("=POWER(3,4)", n(81.)),
+        ("=POWER(0,-1)", e(CellError::DivZero)),
+        ("=POWER(-1,0.5)", e(CellError::Num)),
+        ("=SQRT(81)", n(9.)),
+        ("=SQRT(-1)", e(CellError::Num)),
+        ("=ABS()", e(CellError::Parse)),
+        ("=ROUNDUP(1)", e(CellError::Parse)),
+        ("=INT(\"x\")", e(CellError::Value)),
+        ("=ROUND(POWER(10,300),100)", n(1e300)),
+    ] {
+        check(&mut s, formula, result);
+    }
+}
+
+#[test]
+fn statistics_and_array_products() {
+    let mut s = Sheet::default();
+    for (a, x) in [
+        ("A1", "2"),
+        ("A2", "4"),
+        ("A3", "6"),
+        ("A4", "text"),
+        ("A5", "TRUE"),
+        ("B1", "3"),
+        ("B2", "5"),
+        ("B3", "7"),
+        ("C1", "=1/0"),
+        ("C2", "=NA()"),
+    ] {
+        s.set(addr(a), x).unwrap();
+    }
+    for (formula, result) in [
+        ("=MEDIAN(A1:A6)", n(4.)),
+        ("=MEDIAN(2,5,9,10)", n(7.)),
+        ("=MEDIAN(A6)", e(CellError::Num)),
+        ("=VAR.S(A1:A3)", n(4.)),
+        ("=VAR.P(A1:A3)", n(8. / 3.)),
+        ("=STDEV.S(A1:A3)", n(2.)),
+        ("=STDEV.P(A1:A3)", n((8f64 / 3.).sqrt())),
+        ("=VAR(A1:A3)", n(4.)),
+        ("=STDEV(A1:A3)", n(2.)),
+        ("=VARP(A1:A3)", n(8. / 3.)),
+        ("=STDEVP(A1:A3)", n((8f64 / 3.).sqrt())),
+        ("=STDEV.S(A1)", e(CellError::DivZero)),
+        ("=VAR.P(A6)", e(CellError::DivZero)),
+        ("=COUNTA(A1:A6,C1:C2)", n(7.)),
+        ("=COUNTBLANK(A1:A6)", n(1.)),
+        ("=COUNTBLANK(A1:A6,A1)", e(CellError::Parse)),
+        ("=MEDIAN(A1,C1)", e(CellError::DivZero)),
+        ("=SUMPRODUCT(A1:A3,B1:B3)", n(68.)),
+        ("=SUMPRODUCT(A1:A6)", n(12.)),
+        ("=SUMPRODUCT(A1:A3,B1:B2)", e(CellError::Value)),
+        ("=SUMPRODUCT(C1:C2)", e(CellError::DivZero)),
+        ("=SUMPRODUCT()", e(CellError::Parse)),
+        ("=MEDIAN(A1:XFD1048576)", e(CellError::Limit)),
+    ] {
+        check(&mut s, formula, result);
+    }
+    s.set(addr("A1"), "10").unwrap();
+    check(&mut s, "=SUMPRODUCT(A1:A3,B1:B3)", n(92.));
+}
+
+#[test]
+fn logical_and_error_functions() {
+    let mut s = Sheet::default();
+    s.set(addr("A1"), "TRUE").unwrap();
+    s.set(addr("A2"), "FALSE").unwrap();
+    s.set(addr("A3"), "text").unwrap();
+    s.set(addr("A4"), "=1/0").unwrap();
+    for (formula, result) in [
+        ("=AND(TRUE,1)", Value::Bool(true)),
+        ("=AND(A1:A3)", Value::Bool(false)),
+        ("=OR(FALSE,A1:A3)", Value::Bool(true)),
+        ("=OR(A2,0)", Value::Bool(false)),
+        ("=NOT(0)", Value::Bool(true)),
+        ("=NOT(TRUE)", Value::Bool(false)),
+        ("=AND(A3:A3)", e(CellError::Value)),
+        ("=OR(A1:A4)", e(CellError::DivZero)),
+        ("=AND()", e(CellError::Parse)),
+        ("=NOT(1,2)", e(CellError::Parse)),
+        ("=NA()", e(CellError::NotAvailable)),
+        ("=NA(1)", e(CellError::Parse)),
+        ("=IFERROR(7,1/0)", n(7.)),
+        ("=IFERROR(A4,9)", n(9.)),
+        ("=IFNA(NA(),4)", n(4.)),
+        ("=IFNA(1/0,4)", e(CellError::DivZero)),
+        ("=IFNA(6,1/0)", n(6.)),
+        ("=IFERROR(SUM(A1:XFD1048576),0)", e(CellError::Limit)),
+        ("=IFERROR(Z1,0)", e(CellError::Cycle)),
+        ("=IFERROR(1)", e(CellError::Parse)),
+    ] {
+        check(&mut s, formula, result);
+    }
+}
+
+fn t(value: &str) -> Value {
+    Value::Text(value.into())
+}
+
+#[test]
+fn practical_text_functions() {
+    let mut s = Sheet::default();
+    for (address, input) in [
+        ("A1", "sea"),
+        ("A3", "wind"),
+        ("A4", "=1/0"),
+        ("A5", "=\"\""),
+    ] {
+        s.set(addr(address), input).unwrap();
+    }
+    for (formula, result) in [
+        (
+            "=SUBSTITUTE(\"red red red\",\"red\",\"blue\")",
+            t("blue blue blue"),
+        ),
+        (
+            "=SUBSTITUTE(\"red red red\",\"red\",\"blue\",2)",
+            t("red blue red"),
+        ),
+        ("=SUBSTITUTE(\"sea\",\"\",\"x\")", t("sea")),
+        ("=SUBSTITUTE(\"sea\",\"s\",\"x\",9)", t("sea")),
+        ("=SUBSTITUTE(\"sea\",\"s\",\"x\",0)", e(CellError::Value)),
+        ("=SUBSTITUTE(\"sea\",\"s\")", e(CellError::Parse)),
+        ("=FIND(\"猫\",\"a猫b猫\")", n(2.)),
+        ("=FIND(\"猫\",\"a猫b猫\",3)", n(4.)),
+        ("=FIND(\"a\",\"A\")", e(CellError::Value)),
+        ("=SEARCH(\"é\",\"AÉB\")", n(2.)),
+        ("=SEARCH(\"a?c\",\"XYZ AbC xyz\")", n(5.)),
+        ("=SEARCH(\"a*c\",\"abbbc\")", n(1.)),
+        ("=SEARCH(\"~*\",\"a*b\")", n(2.)),
+        ("=FIND(\"\",\"sea\",4)", n(4.)),
+        ("=SEARCH(\"x\",\"sea\",0)", e(CellError::Value)),
+        ("=FIND(\"a\",\"sea\",5)", e(CellError::Value)),
+        ("=FIND(\"a\")", e(CellError::Parse)),
+        ("=TEXTJOIN(\"|\",TRUE,A1:A3,A5)", t("sea|wind")),
+        ("=TEXTJOIN(\"|\",FALSE,A1:A3,A5)", t("sea||wind|")),
+        ("=TEXTJOIN(\"|\",TRUE,A4)", e(CellError::DivZero)),
+        ("=TEXTJOIN(\"|\",TRUE)", e(CellError::Parse)),
+        ("=TEXTJOIN(\"|\",TRUE,A2)", t("")),
+    ] {
+        check(&mut s, formula, result);
+    }
+    s.set(addr("B1"), &"x".repeat(12000)).unwrap();
+    check(&mut s, "=SUBSTITUTE(B1,\"x\",\"xx\")", e(CellError::Limit));
+    check(&mut s, "=TEXTJOIN(\"|\",TRUE,B1,B1)", e(CellError::Limit));
+}
+
+#[test]
+fn dates_and_finance() {
+    let mut s = Sheet::default();
+    for (address, input) in [("A1", "100"), ("A2", "150"), ("A3", "225")] {
+        s.set(addr(address), input).unwrap();
+    }
+    for (formula, result) in [
+        ("=DAY(EDATE(DATE(2024,1,31),1))", n(29.)),
+        ("=DAY(EDATE(DATE(2023,3,31),-1))", n(28.)),
+        ("=DAY(EDATE(DATE(2024,2,12),1))", n(12.)),
+        ("=DAY(EOMONTH(DATE(2024,1,12),1))", n(29.)),
+        ("=YEAR(EDATE(DATE(2024,12,15),2))", n(2025.)),
+        ("=DAY(EOMONTH(DATE(1900,1,1),1))", n(29.)),
+        ("=EDATE(DATE(1900,1,1),-1)", e(CellError::Num)),
+        ("=EOMONTH(DATE(9999,12,1),0)", n(2958465.)),
+        ("=EDATE(0,1)", e(CellError::Num)),
+        ("=EDATE(1)", e(CellError::Parse)),
+        ("=WEEKDAY(DATE(2024,1,1))", n(2.)),
+        ("=WEEKDAY(DATE(2024,1,1),2)", n(1.)),
+        ("=WEEKDAY(DATE(2024,1,1),3)", n(0.)),
+        ("=WEEKDAY(DATE(2024,1,1),17)", n(2.)),
+        ("=WEEKDAY(DATE(2024,1,1),12)", n(7.)),
+        ("=WEEKDAY(DATE(2024,1,1),4)", e(CellError::Num)),
+        ("=WEEKDAY(0)", e(CellError::Num)),
+        ("=PMT(0,10,1000)", n(-100.)),
+        ("=PMT(0.01,12,1000)", n(-88.8487886783417)),
+        ("=PV(0,10,-100)", n(1000.)),
+        ("=FV(0,10,-100)", n(1000.)),
+        ("=FV(0.1,2,-100,0,1)", n(231.)),
+        ("=PV(0.1,2,-100,0,1)", n(190.9090909090909)),
+        ("=PMT(0.1,2,190.9090909090909,0,1)", n(-100.)),
+        ("=NPV(0.1,A1:A3)", n(383.9218632607062)),
+        ("=NPV(0,100,150,225)", n(475.)),
+        ("=NPV(-1,A1:A3)", e(CellError::Num)),
+        ("=NPV(0)", e(CellError::Parse)),
+        ("=PMT(0,0,1000)", e(CellError::DivZero)),
+        ("=PMT(-1,10,1000)", e(CellError::Num)),
+        ("=PV(0.1,2,-100,0,2)", e(CellError::Value)),
+        ("=FV(0.1,-2,-100)", e(CellError::Num)),
+        ("=PMT(0.1,2)", e(CellError::Parse)),
+    ] {
+        check(&mut s, formula, result);
+    }
+}
+
+#[test]
+fn vertical_and_horizontal_lookup() {
+    let mut s = Sheet::default();
+    for (address, input) in [
+        ("A1", "10"),
+        ("A2", "20"),
+        ("A3", "30"),
+        ("B1", "low"),
+        ("B2", "middle"),
+        ("B3", "high"),
+        ("A5", "north"),
+        ("B5", "south"),
+        ("C5", "west"),
+        ("A6", "2"),
+        ("B6", "3"),
+        ("C6", "4"),
+    ] {
+        s.set(addr(address), input).unwrap();
+    }
+    for (formula, result) in [
+        ("=VLOOKUP(20,A1:B3,2,FALSE)", t("middle")),
+        ("=VLOOKUP(25,A1:B3,2)", t("middle")),
+        ("=VLOOKUP(5,A1:B3,2)", e(CellError::NotAvailable)),
+        ("=VLOOKUP(25,A1:B3,2,FALSE)", e(CellError::NotAvailable)),
+        ("=HLOOKUP(\"SOUTH\",A5:C6,2,FALSE)", n(3.)),
+        ("=HLOOKUP(\"souz\",A5:C6,2,TRUE)", n(3.)),
+        ("=VLOOKUP(20,A1:B3,3,FALSE)", e(CellError::Ref)),
+        ("=VLOOKUP(20,A1:B3,0,FALSE)", e(CellError::Value)),
+        ("=VLOOKUP(20,A1:B3)", e(CellError::Parse)),
+    ] {
+        check(&mut s, formula, result);
+    }
+}
+
+#[test]
+fn professional_boundaries_and_errors() {
+    let mut s = Sheet::default();
+    for (address, input) in [
+        ("A1", "=NA()"),
+        ("A2", "=\"\""),
+        ("A3", "=A3"),
+        ("A4", "=SUM(A1:XFD1048576)"),
+        ("B1", "1e308"),
+        ("B2", "1e308"),
+        ("C1", "1"),
+        ("C2", "1"),
+        ("D1", "x"),
+        ("D2", "a"),
+    ] {
+        s.set(addr(address), input).unwrap();
+    }
+    for (formula, result) in [
+        ("=ROUND(0,5)", n(0.)),
+        ("=MOD(-7,-3)", n(-1.)),
+        ("=POWER(0,2)", n(0.)),
+        ("=COUNTA(A1)", n(1.)),
+        ("=COUNTBLANK(A1)", n(0.)),
+        ("=COUNTBLANK(A1:A2)", n(1.)),
+        ("=COUNTA(A3)", e(CellError::Cycle)),
+        ("=COUNTBLANK(A4)", e(CellError::Limit)),
+        ("=COUNTA(A1:A3)", e(CellError::Cycle)),
+        ("=MEDIAN()", e(CellError::Parse)),
+        ("=SUMPRODUCT(B1:B2,C1:C2)", e(CellError::Num)),
+        ("=SUMPRODUCT(B1:B2,B1:B2)", e(CellError::Num)),
+        ("=SUMPRODUCT(D1:D2,C1:C2)", n(0.)),
+        ("=TEXTJOIN(\"|\",TRUE,A1:A2)", e(CellError::NotAvailable)),
+        ("=FIND(\"*\",\"a*b\")", n(2.)),
+        ("=FIND(\"?\",\"a?b\")", n(2.)),
+        ("=FIND(\"~\",\"a~b\")", n(2.)),
+        ("=SEARCH(\"~x\",\"a~xb\")", n(2.)),
+        ("=SEARCH(\"a*z\",\"abbbc\")", e(CellError::Value)),
+        ("=EDATE(DATE(2024,1,1),120001)", e(CellError::Num)),
+        ("=DAY(EDATE(DATE(2000,1,31),1))", n(29.)),
+        ("=DAY(EDATE(DATE(2100,1,31),1))", n(28.)),
+        ("=DAY(EOMONTH(DATE(2024,3,1),1))", n(30.)),
+        ("=PV(-0.5,2000,-100)", e(CellError::Num)),
+        ("=NPV(0,A1:A2)", e(CellError::NotAvailable)),
+        ("=NPV(0,D1:D2)", n(0.)),
+        ("=VLOOKUP(1,C1:D2,2)", t("a")),
+    ] {
+        check(&mut s, formula, result);
+    }
+}

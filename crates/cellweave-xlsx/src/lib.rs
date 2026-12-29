@@ -323,9 +323,22 @@ fn translate_functions(formula: &str, export: bool) -> String {
                 && (plain.eq_ignore_ascii_case("XLOOKUP")
                     || plain.eq_ignore_ascii_case("CONCAT")
                     || plain.eq_ignore_ascii_case("LET")
-                    || ["FILTER", "SORT", "UNIQUE", "SEQUENCE", "ANCHORARRAY"]
-                        .iter()
-                        .any(|n| plain.eq_ignore_ascii_case(n)))
+                    || [
+                        "FILTER",
+                        "SORT",
+                        "UNIQUE",
+                        "SEQUENCE",
+                        "ANCHORARRAY",
+                        "STDEV.S",
+                        "STDEV.P",
+                        "VAR.S",
+                        "VAR.P",
+                        "IFNA",
+                        "TEXTJOIN",
+                        "DAYS",
+                    ]
+                    .iter()
+                    .any(|n| plain.eq_ignore_ascii_case(n)))
             {
                 if export {
                     out.push_str(
@@ -1083,6 +1096,52 @@ mod tests {
             translate_functions("'XLOOKUP'!A1+XLOOKUP(A1,B1:B2,C1:C2)", true),
             "'XLOOKUP'!A1+_xlfn.XLOOKUP(A1,B1:B2,C1:C2)"
         );
+    }
+    #[test]
+    fn professional_future_functions_roundtrip_exact_formulas() {
+        let mut b = Workbook::default();
+        let id = b.first_sheet();
+        for (address, formula, expected) in [
+            ("A1", "=STDEV.S(1,3)", Value::Number(2_f64.sqrt())),
+            ("A2", "=VAR.P(1,3)", Value::Number(1.)),
+            ("A3", "=IFNA(NA(),5)", Value::Number(5.)),
+            (
+                "A4",
+                r#"=TEXTJOIN("|",TRUE,"a","b")"#,
+                Value::Text("a|b".into()),
+            ),
+            (
+                "A5",
+                "=DAYS(DATE(2024,1,3),DATE(2024,1,1))",
+                Value::Number(2.),
+            ),
+            ("A6", "=STDEV.P(1,3)", Value::Number(1.)),
+            ("A7", "=VAR.S(1,3)", Value::Number(2.)),
+            (
+                "A8",
+                r#"="TEXTJOIN(x) _xlfn.VAR.S(1,2)""#,
+                Value::Text("TEXTJOIN(x) _xlfn.VAR.S(1,2)".into()),
+            ),
+        ] {
+            b.set(id, a(address), formula).unwrap();
+            assert_eq!(b.value(id, a(address)), expected);
+        }
+        let bytes = encode_xlsx(&b).unwrap();
+        let package = Package::read(&bytes).unwrap();
+        for name in [
+            "STDEV.S", "VAR.P", "IFNA", "TEXTJOIN", "DAYS", "STDEV.P", "VAR.S",
+        ] {
+            assert!(package.parts["xl/worksheets/sheet1.xml"].contains(&format!("_xlfn.{name}(")));
+        }
+        let loaded = decode_xlsx(&bytes).unwrap();
+        for row in 0..8 {
+            let address = Address::new(row, 0).unwrap();
+            assert_eq!(loaded.value(id, address), b.value(id, address));
+            assert_eq!(
+                loaded.sheet(id).unwrap().input(address),
+                b.sheet(id).unwrap().input(address)
+            );
+        }
     }
     #[test]
     fn rich_workbook_roundtrip_and_five_chart_types() {

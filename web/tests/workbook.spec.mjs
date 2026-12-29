@@ -574,3 +574,22 @@ test('Northstar analytics 2400-order workbook updates charts, filtered detail an
  await page.getByRole('button',{name:'Region detail',exact:true}).click();await expect(cell(page,2,0)).toHaveAttribute('data-spill-child','');
  await page.getByRole('button',{name:'Save locally'}).click();await page.reload();await ready(page);await page.getByRole('button',{name:'Dashboard',exact:true}).click();await expect(cell(page,1,6)).toHaveText('$132678.00');
 });
+
+test('professional functions, dotted autocomplete, error fallback and XLSX round trip',async({page})=>{
+ await ready(page);await edit(page,0,0,'2');await edit(page,1,0,'4');await edit(page,2,0,'6');
+ await cell(page,0,1).click();const formula=page.getByLabel('Cell input or formula');
+ await formula.fill('=STDEV.');await expect(page.getByRole('option',{name:'STDEV.S('})).toBeVisible();
+ await page.getByRole('option',{name:'STDEV.S('}).click();await expect(formula).toHaveValue('=STDEV.S(');
+ await formula.fill('=STDEV.S(A1:A3');await expect(page.locator('#formula-hint')).toContainText('STDEV.S(');await expect(page.locator('#formula-refs')).toContainText('A1:A3');await formula.fill('=STDEV.S(A1:A3)');
+ await page.getByRole('button',{name:'Apply'}).click();await expect(cell(page,0,1)).toHaveText('2');
+ await edit(page,1,1,'=ROUND(PMT(0.01,12,1000),2)');await expect(cell(page,1,1)).toHaveText('-88.85');
+ await edit(page,2,1,'=TEXTJOIN("|",TRUE,A1:A3)');await expect(cell(page,2,1)).toHaveText('2|4|6');
+ await edit(page,3,1,'=IFNA(NA(),"Pending")');await expect(cell(page,3,1)).toHaveText('Pending');
+ await edit(page,4,1,'=DAY(EOMONTH(DATE(2024,1,1),1))');await expect(cell(page,4,1)).toHaveText('29');
+ await edit(page,0,0,'8');await expect(cell(page,2,1)).toHaveText('8|4|6');
+ await ribbon(page,'File');
+ const [download]=await Promise.all([page.waitForEvent('download'),page.getByRole('button',{name:'Download XLSX',exact:true}).click()]);
+ await page.locator('#xlsx-import').setInputFiles(await download.path());
+ await expect(cell(page,0,1)).toHaveText('2');await expect(cell(page,2,1)).toHaveText('8|4|6');
+ await cell(page,0,1).click();await expect(formula).toHaveValue('=STDEV.S(A1:A3)');
+});
