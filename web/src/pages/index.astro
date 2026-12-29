@@ -54,7 +54,7 @@ const base = import.meta.env.BASE_URL;
   <label><input id="data-header" type="checkbox" checked disabled> Header row</label>
   <button id="sort-asc" disabled>Sort ↑</button><button id="sort-desc" disabled>Sort ↓</button>
   <label>Filter equals <input id="data-filter" maxlength="16384" placeholder="Value (blank is allowed)" disabled></label><button id="filter-apply" disabled>Filter selection</button><button id="filter-clear" disabled>Clear filter</button><span id="filter-count" aria-live="polite"></span>
-  <button id="advanced-data" disabled>Advanced data</button><button id="name-manager" disabled>Name manager</button><button id="table-manager" disabled>Tables</button>
+  <button id="trace-dependents" disabled>Trace dependents</button><button id="advanced-data" disabled>Advanced data</button><button id="name-manager" disabled>Name manager</button><button id="table-manager" disabled>Tables</button>
   <button id="freeze-apply" title="Freeze rows above and columns left of active cell" disabled>Freeze panes</button><button id="freeze-clear" disabled>Unfreeze</button>
   <label>Find <input id="data-find" maxlength="16384" disabled></label><button id="find-next" disabled>Find next</button>
   <label>Replace <input id="data-replace" maxlength="16384" disabled></label><label><input type="checkbox" id="find-case" disabled> Match case</label><button id="replace-all" disabled>Replace all</button>
@@ -107,6 +107,7 @@ const base = import.meta.env.BASE_URL;
   <label>Go to cell <input id="address" value="A1" maxlength="24" title="Cell or range, for example A1:B5" disabled></label><button id="go" disabled>Go</button>
   <label class="formula">fx <input id="formula" aria-label="Cell input or formula" placeholder="Type a value or =SUM(A1:A4)" maxlength="16384" disabled></label>
   <button id="apply" class="primary" disabled>Apply</button><label id="validation-picker" hidden>Allowed value <select id="validation-choice" disabled></select></label>
+  <div id="formula-audit" hidden><output id="formula-hint" aria-live="polite"></output><div id="formula-refs" aria-label="Formula references"></div></div>
   <div id="formula-suggestions" role="listbox" aria-label="Formula suggestions" hidden></div>
 </section>
 <div class="bottom"><span id="selection">A1</span><span id="result" aria-live="polite" role="status"></span></div>
@@ -168,6 +169,7 @@ type Engine={
   cw_pivot_define:()=>number;cw_pivots:()=>number;cw_pivot_snapshot:()=>number;cw_pivot_action:(mode:number,r:number,c:number)=>number;
   cw_define_table:(r1:number,c1:number,r2:number,c2:number)=>number;cw_table_edit:(mode:number)=>number;cw_tables:()=>number;
   cw_define_name:(r1:number,c1:number,r2:number,c2:number,scope:number)=>number;cw_remove_name:(scope:number)=>number;cw_names:()=>number;
+  cw_formula_refs:(r:number,c:number)=>number;cw_dependents:(r:number,c:number)=>number;
   cw_data_tool:(r1:number,c1:number,r2:number,c2:number,kind:number)=>number;
   cw_sort:(r1:number,c1:number,r2:number,c2:number,key:number,descending:number)=>number;cw_find:(r:number,c:number,caseSensitive:number)=>number;cw_replace:(caseSensitive:number)=>number;
   cw_validation:(r1:number,c1:number,r2:number,c2:number,add:number)=>number;cw_validation_choices:(r:number,c:number)=>number;
@@ -421,6 +423,65 @@ function geometry(){
   for(let c=lo;c<MAX_COLS;c++){colList.push(c);width+=widthPixels[c];if(width>=Math.max(1,viewport.clientWidth-ROW_HEADER)){if(c+1<MAX_COLS)colList.push(c+1);break;}}
   return {rowList,colList,frozen};
 }
+const auditColors=['#2363ad','#aa422f','#7e3d9a','#14796b','#977128','#ae3882'];
+type AuditRef={sheet:number;range:Range;color:string;token:string};
+let auditRefs:AuditRef[]=[];
+let dependentMessage=false;
+function readRecords(ptr:number,width:number){
+  const bytes=output(ptr),view=new DataView(bytes.buffer,bytes.byteOffset,bytes.length);
+  const records:number[][]=[];for(let i=0;i+width*4<=bytes.length;i+=width*4)records.push(Array.from({length:width},(_,n)=>view.getUint32(i+n*4,true)));return records;
+}
+function paintReferences(){
+  const sheet=engine.cw_sheet_active();
+  for(const td of grid.querySelectorAll<HTMLTableCellElement>('td[data-r]')){
+    const r=Number(td.dataset.r),c=Number(td.dataset.c);
+    const ref=auditRefs.find(x=>x.sheet===sheet&&r>=x.range.top&&r<=x.range.bottom&&c>=x.range.left&&c<=x.range.right);
+    td.toggleAttribute('data-formula-reference',Boolean(ref));
+    if(ref)td.style.setProperty('--reference-color',ref.color);else td.style.removeProperty('--reference-color');
+  }
+}
+const signatures:Record<string,string[]>={
+ SUM:['number or range','…'],AVERAGE:['number or range','…'],MIN:['number or range','…'],MAX:['number or range','…'],COUNT:['number or range','…'],
+ IF:['condition','when true','when false'],SUMIF:['criteria range','criterion','sum range'],COUNTIF:['range','criterion'],SUMIFS:['sum range','criteria range','criterion','…'],COUNTIFS:['criteria range','criterion','…'],
+ INDEX:['array','row','column'],MATCH:['lookup value','lookup range','match type'],XLOOKUP:['lookup value','lookup range','return range','if missing'],
+ LET:['name','value','calculation / next binding'],FILTER:['array','include','if empty'],SORT:['array','sort index','sort order'],UNIQUE:['array','by column','exactly once'],SEQUENCE:['rows','columns','start','step'],
+ LEN:['text'],LOWER:['text'],UPPER:['text'],TRIM:['text'],LEFT:['text','count'],RIGHT:['text','count'],MID:['text','start','count'],CONCAT:['text or range','…'],DATE:['year','month','day'],YEAR:['serial'],MONTH:['serial'],DAY:['serial'],DAYS:['end','start']
+};
+function argumentHint(){
+  const value=formula.value.slice(0,formula.selectionStart??formula.value.length);
+  if(!value.startsWith('='))return '';
+  const stack:{name:string,arg:number}[]=[];let quote='',brackets=0;
+  for(let i=1;i<value.length;i++){
+    const ch=value[i];
+    if(quote){if(ch===quote){if(value[i+1]===quote)i++;else quote='';}continue;}
+    if(ch==='"'||ch==="'"){quote=ch;continue;}if(ch==='['){brackets++;continue;}if(ch===']'){brackets=Math.max(0,brackets-1);continue;}if(brackets)continue;
+    if(ch==='('){const name=value.slice(0,i).match(/([a-z][a-z0-9_]*)\s*$/i)?.[1].toUpperCase()??'';stack.push({name,arg:0});}
+    else if(ch===')')stack.pop();else if(ch===','&&stack.length)stack[stack.length-1].arg++;
+  }
+  const active=[...stack].reverse().find(x=>signatures[x.name]);if(!active)return '';
+  const args=signatures[active.name],index=Math.min(active.arg,args.length-1);
+  return active.name+'('+args.join(', ')+') · Argument '+(active.arg+1)+': '+args[index];
+}
+function showAudit(refs:AuditRef[],hint:string,dependents=false){
+  auditRefs=refs;dependentMessage=dependents;
+  byId('formula-hint').textContent=hint;
+  const names=sheetNames(),container=byId('formula-refs');container.replaceChildren(...refs.map(ref=>{
+    const chip=document.createElement('span');chip.className='reference-chip';chip.style.setProperty('--reference-color',ref.color);
+    const name=names.find(x=>x.id===ref.sheet)?.name??'Worksheet';chip.textContent=ref.token+' → '+name+'!'+rangeText(ref.range);return chip;
+  }));
+  byId('formula-audit').hidden=!hint&&!refs.length;paintReferences();
+}
+function updateFormulaAudit(){
+  if(!formula.value.startsWith('=')){showAudit([],'');return;}
+  const raw=encoder.encode(formula.value);input(formula.value);const ptr=engine.cw_formula_refs(row,col);
+  const refs=ptr?readRecords(ptr,7).map(([start,end,sheet,top,left,bottom,right],i)=>({sheet,range:{top,left,bottom,right},color:auditColors[i%auditColors.length],token:decoder.decode(raw.slice(start,end))})):[];
+  showAudit(refs,argumentHint()||(!ptr?'Reference preview exceeded its work limit.':''));
+}
+function traceDependents(){
+  const ptr=engine.cw_dependents(row,col);if(!ptr){showAudit([],'Dependent trace exceeds the work or result limit.',true);return;}
+  const refs=readRecords(ptr,3).map(([sheet,r,c],i)=>({sheet,range:{top:r,left:c,bottom:r,right:c},color:auditColors[i%auditColors.length],token:'Dependent'}));
+  showAudit(refs,refs.length+' direct lexical dependent(s) of '+label(row,col),true);
+}
 function paintSelection(focus=false){
   let target:HTMLTableCellElement|undefined;
   const range=selectedRange(),hasMerge=merges.some(m=>intersects(m,range));
@@ -428,6 +489,7 @@ function paintSelection(focus=false){
     const r=Number(td.dataset.r),c=Number(td.dataset.c),active=r===row&&c===col;
     td.tabIndex=active?0:-1;td.setAttribute('aria-selected',String(r>=range.top&&r<=range.bottom&&c>=range.left&&c<=range.right));td.toggleAttribute('data-active',active);td.toggleAttribute('data-fill-handle',!hasMerge&&r===range.bottom&&c===range.right);if(active)target=td;
   }
+  paintReferences();
   if(focus)(target??viewport).focus({preventScroll:true});
 }
 function select(r:number,c:number,focus=false,extend=false){
@@ -438,7 +500,7 @@ function select(r:number,c:number,focus=false,extend=false){
   if(!g.rowList.includes(row))viewport.scrollTop=rowScroll(row);
   if(!g.colList.includes(col))viewport.scrollLeft=Math.max(0,colOffsets[col]-colOffsets[g.frozen.cols]);
   render(false);paintSelection(focus);
-  address.value=label(row,col);const range=selectedRange();selection.textContent=range.top===range.bottom&&range.left===range.right?address.value:label(range.top,range.left)+':'+label(range.bottom,range.right);formula.value=cell(row,col,true);const child=spillChild(row,col);formula.readOnly=Boolean(child);formula.placeholder=child?'Spill from '+label(child.top,child.left):'Type a value or =SUM(A1:A4)';hideSuggestions();updateFormatting();updateDataSelection();if(chartSelection<0)byId<HTMLInputElement>('chart-range').value=rangeText(range);
+  address.value=label(row,col);const range=selectedRange();selection.textContent=range.top===range.bottom&&range.left===range.right?address.value:label(range.top,range.left)+':'+label(range.bottom,range.right);formula.value=cell(row,col,true);const child=spillChild(row,col);formula.readOnly=Boolean(child);formula.placeholder=child?'Spill from '+label(child.top,child.left):'Type a value or =SUM(A1:A4)';hideSuggestions();updateFormulaAudit();updateFormatting();updateDataSelection();if(chartSelection<0)byId<HTMLInputElement>('chart-range').value=rangeText(range);
 }
 let chartSheet=-1,chartSelection=-1,chartSnapshots:ChartSnapshot[]=[];
 function rangeText(range:Range){return label(range.top,range.left)+':'+label(range.bottom,range.right);}
@@ -533,17 +595,20 @@ let suggested:string[]=[],suggestionIndex=0;
 function hideSuggestions(){suggestions.hidden=true;suggestions.replaceChildren();suggested=[];formula.setAttribute('aria-expanded','false');}
 function updateSuggestions(){
   const caret=formula.selectionStart??formula.value.length;
-  const before=formula.value.slice(0,caret),match=/[=,(+\-*/&<>]\s*([a-z]+)$/i.exec(before);
+  const before=formula.value.slice(0,caret),match=/[=,(+\-*/&<>]\s*([a-z_][a-z0-9_]*)$/i.exec(before);
   if(!formula.value.startsWith('=')||!match){hideSuggestions();return;}
-  suggested=formulaFunctions.filter(name=>name.startsWith(match[1].toUpperCase()));suggestionIndex=0;
+  const prefix=match[1].toUpperCase(),active=engine.cw_sheet_active();
+  const names=decoder.decode(output(engine.cw_names())).split('\n').filter(Boolean).map(v=>v.split('\t')).filter(v=>Number(v[1])===0||Number(v[1])===active).map(v=>v[0]);
+  const tables=decoder.decode(output(engine.cw_tables())).split('\n').filter(Boolean).map(v=>v.split('\t')[0]+'[');
+  suggested=[...new Set([...formulaFunctions.map(n=>n+'('),...names,...tables])].filter(n=>n.toUpperCase().startsWith(prefix)).slice(0,32);suggestionIndex=0;
   if(!suggested.length){hideSuggestions();return;}
   suggestions.hidden=false;formula.setAttribute('aria-expanded','true');formula.setAttribute('aria-controls','formula-suggestions');
-  suggestions.replaceChildren(...suggested.map((name,i)=>{const option=document.createElement('button');option.type='button';option.setAttribute('role','option');option.setAttribute('aria-selected',String(i===0));option.textContent=name+'(';option.tabIndex=-1;
+  suggestions.replaceChildren(...suggested.map((name,i)=>{const option=document.createElement('button');option.type='button';option.setAttribute('role','option');option.setAttribute('aria-selected',String(i===0));option.textContent=name;option.tabIndex=-1;
   option.addEventListener('pointerdown',e=>e.preventDefault());option.addEventListener('click',()=>acceptSuggestion(i));return option;}));
 }
 function acceptSuggestion(i:number){
-  const caret=formula.selectionStart??formula.value.length,match=/[a-z]+$/i.exec(formula.value.slice(0,caret));if(!match||!suggested[i])return;
-  const insert=suggested[i]+'(';formula.setRangeText(insert,caret-match[0].length,caret,'end');hideSuggestions();formula.focus();
+  const caret=formula.selectionStart??formula.value.length,match=/[a-z_][a-z0-9_]*$/i.exec(formula.value.slice(0,caret));if(!match||!suggested[i])return;
+  const insert=suggested[i];formula.setRangeText(insert,caret-match[0].length,caret,'end');hideSuggestions();updateFormulaAudit();formula.focus();
 }
 function updateDataSelection(){
   const range=selectedRange();byId<HTMLInputElement>('data-key').value=column(range.left);
@@ -764,7 +829,10 @@ function wire(){
     else if(e.key==='Delete'||e.key==='Backspace'){e.preventDefault();try{clearRange();}catch(err){report(String(err));}}
     else if(e.key.length===1&&!e.metaKey&&!e.ctrlKey&&!e.altKey){e.preventDefault();formula.value=e.key;formula.focus();formula.setSelectionRange(1,1);updateSuggestions();}
   });
-  formula.addEventListener('input',updateSuggestions);
+  byId('trace-dependents').addEventListener('click',traceDependents);
+  formula.addEventListener('input',()=>{updateSuggestions();updateFormulaAudit();});
+  formula.addEventListener('keyup',()=>{if(!dependentMessage)byId('formula-hint').textContent=argumentHint()||'';});
+  formula.addEventListener('click',()=>{if(!dependentMessage)updateFormulaAudit();});
   formula.addEventListener('blur',()=>hideSuggestions());
   formula.addEventListener('keydown',e=>{
     if(suggested.length&&['ArrowDown','ArrowUp'].includes(e.key)){e.preventDefault();suggestionIndex=(suggestionIndex+(e.key==='ArrowDown'?1:-1)+suggested.length)%suggested.length;[...suggestions.children].forEach((el,i)=>el.setAttribute('aria-selected',String(i===suggestionIndex)));return;}

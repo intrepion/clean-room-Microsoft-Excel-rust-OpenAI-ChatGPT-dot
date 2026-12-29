@@ -520,3 +520,13 @@ test('advanced data tools sort, compact, split and filter with undo and XLSX per
  await ribbon(page,'Data');await page.getByRole('button',{name:'Clear filter',exact:true}).click();
  await edit(page,0,3,'"hello, world",12');await range('D1');await advanced();await page.getByLabel('First row is a header').uncheck();await page.getByRole('button',{name:'Split text'}).click();await expect(cell(page,0,3)).toHaveText('hello, world');await expect(cell(page,0,4)).toHaveText('12');
 });
+
+test('formula argument hints highlight references and trace cross-sheet dependents',async({page})=>{
+ await ready(page);await edit(page,0,0,'10');await edit(page,1,0,'20');await cell(page,0,1).click();
+ const formula=page.getByLabel('Cell input or formula');await formula.fill('=SUM(A1:A2');
+ await expect(page.locator('#formula-hint')).toContainText('SUM(');await expect(page.locator('#formula-refs')).toContainText('A1:A2');await expect(cell(page,0,0)).toHaveAttribute('data-formula-reference','');await expect(cell(page,1,0)).toHaveAttribute('data-formula-reference','');
+ await formula.fill('=SUM(A1:A2)');await page.getByRole('button',{name:'Apply'}).click();await expect(cell(page,0,1)).toHaveText('30');
+ await page.getByLabel('Worksheet name').fill('Other');await page.getByRole('button',{name:'Add sheet'}).click();await edit(page,0,0,'=Sheet1!A1');
+ await page.getByRole('button',{name:'Sheet1',exact:true}).click();await cell(page,0,0).click();await ribbon(page,'Data');await page.getByRole('button',{name:'Trace dependents'}).click();
+ await expect(page.locator('#formula-hint')).toContainText('2 direct lexical dependent');await expect(page.locator('#formula-refs')).toContainText('Other!A1:A1');await expect(cell(page,0,1)).toHaveAttribute('data-formula-reference','');
+});

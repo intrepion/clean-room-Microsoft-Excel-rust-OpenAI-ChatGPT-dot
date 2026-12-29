@@ -14,7 +14,7 @@ pub use presentation::{
     DEFAULT_COLUMN_WIDTH, FilterRule, MAX_COLUMN_WIDTH, MAX_PRESENTATION_ITEMS, MIN_COLUMN_WIDTH,
     ValidationRule,
 };
-pub use references::{Axis, CellRange, translate_formula};
+pub use references::{Axis, CellRange, FormulaReference, translate_formula};
 use workbook::BookData;
 pub use workbook::{
     MAX_BOOK_CELLS, MAX_BOOK_INPUT, MAX_NAMES, MAX_SHEETS, MAX_TABLES, NamedRange, SheetId,
