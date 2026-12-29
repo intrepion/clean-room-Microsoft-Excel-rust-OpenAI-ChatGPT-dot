@@ -112,9 +112,18 @@ pub(super) fn array_hints(input: &str) -> (bool, bool) {
         }
         let (token, rest) = formula.split_at(n);
         if rest.trim_start().starts_with('(') {
-            if ["FILTER", "SORT", "UNIQUE", "SEQUENCE", "ANCHORARRAY"]
-                .iter()
-                .any(|name| token.eq_ignore_ascii_case(name))
+            if [
+                "FILTER",
+                "SORT",
+                "UNIQUE",
+                "SEQUENCE",
+                "ANCHORARRAY",
+                "TAKE",
+                "DROP",
+                "SORTBY",
+            ]
+            .iter()
+            .any(|name| token.eq_ignore_ascii_case(name))
             {
                 return (true, false);
             }
@@ -307,6 +316,87 @@ impl Parser<'_, '_, '_> {
                 }
                 self.ctx.charge(source.values.len())?;
                 select_axis(&source, &indexes, !by_row).map(ArrayValue::into_value)
+            }
+            "TAKE" | "DROP" => {
+                if !(2..=3).contains(&args.len()) {
+                    return Err(CellError::Parse);
+                }
+                let source = ArrayValue::from_value(self.evaluate_array_arg(args[0])?);
+                let mut bounds = [(0, source.rows), (0, source.cols)];
+                for (axis, arg) in args[1..].iter().enumerate() {
+                    if arg.trim().is_empty() {
+                        continue;
+                    }
+                    let count = self.evaluate_arg(arg)?.number()?.trunc();
+                    if count == 0. {
+                        return Err(CellError::Calc);
+                    }
+                    let n = bounds[axis].1;
+                    let count_abs = (count.abs().min(f64::from(n))) as u32;
+                    bounds[axis] = match (name, count.is_sign_negative()) {
+                        ("TAKE", false) => (0, count_abs),
+                        ("TAKE", true) => (n - count_abs, n),
+                        (_, false) => (count_abs, n),
+                        (_, true) => (0, n - count_abs),
+                    };
+                }
+                let [(r0, r1), (c0, c1)] = bounds;
+                let size = area(r1 - r0, c1 - c0)?;
+                self.ctx.charge(size)?;
+                let mut values = Vec::with_capacity(size);
+                for r in r0..r1 {
+                    for c in c0..c1 {
+                        values.push(source.value(r, c).clone());
+                    }
+                }
+                Ok(ArrayValue::new(r1 - r0, c1 - c0, values)?.into_value())
+            }
+            "SORTBY" => {
+                if !(2..=33).contains(&args.len()) {
+                    return Err(CellError::Parse);
+                }
+                let source = ArrayValue::from_value(self.evaluate_array_arg(args[0])?);
+                let mut keys = Vec::new();
+                let mut orientation = None;
+                for pair in args[1..].chunks(2) {
+                    let values = ArrayValue::from_value(self.evaluate_array_arg(pair[0])?);
+                    let by_row = values.rows == source.rows && values.cols == 1;
+                    let by_col = values.rows == 1 && values.cols == source.cols;
+                    let horizontal = orientation.unwrap_or(!by_row && by_col);
+                    if if horizontal { !by_col } else { !by_row } {
+                        return Err(CellError::Value);
+                    }
+                    orientation = Some(horizontal);
+                    let order = match pair.get(1) {
+                        Some(a) if !a.trim().is_empty() => self.evaluate_arg(a)?.number()?,
+                        _ => 1.,
+                    };
+                    if !matches!(order, 1. | -1.) {
+                        return Err(CellError::Value);
+                    }
+                    for value in &values.values {
+                        if let Value::Error(e) = value {
+                            return Err(*e);
+                        }
+                    }
+                    keys.push((values, order));
+                }
+                let horizontal = orientation.unwrap_or(false);
+                let n = if horizontal { source.cols } else { source.rows };
+                self.ctx
+                    .charge(source.values.len() + n as usize * 14 * keys.len())?;
+                let mut indexes: Vec<u32> = (0..n).collect();
+                indexes.sort_by(|a, b| {
+                    for (key, order) in &keys {
+                        let cmp =
+                            compare_values(&key.values[*a as usize], &key.values[*b as usize]);
+                        if !cmp.is_eq() {
+                            return if *order < 0. { cmp.reverse() } else { cmp };
+                        }
+                    }
+                    std::cmp::Ordering::Equal
+                });
+                select_axis(&source, &indexes, horizontal).map(ArrayValue::into_value)
             }
             "SORT" => {
                 if !(1..=4).contains(&args.len()) {

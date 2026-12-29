@@ -307,3 +307,93 @@ impl Parser<'_, '_, '_> {
         })
     }
 }
+
+impl Parser<'_, '_, '_> {
+    pub(super) fn xmatch(&mut self, args: &[&str]) -> Result<Value, CellError> {
+        if !(2..=4).contains(&args.len()) {
+            return Err(CellError::Parse);
+        }
+        let needle = self.evaluate_arg(args[0])?;
+        let vector = super::ArrayValue::from_value(self.evaluate_array_arg(args[1])?);
+        if vector.rows() > 1 && vector.cols() > 1 {
+            return Err(CellError::Value);
+        }
+        let mode = match args.get(2) {
+            Some(a) => self.evaluate_arg(a)?.number()?,
+            None => 0.,
+        };
+        let search = match args.get(3) {
+            Some(a) => self.evaluate_arg(a)?.number()?,
+            None => 1.,
+        };
+        if !matches!(mode, -1. | 0. | 1. | 2.) || !matches!(search, -2. | -1. | 1. | 2.) {
+            return Err(CellError::Value);
+        }
+        let values = vector.values();
+        self.ctx.charge(values.len())?;
+        for v in values {
+            if let Value::Error(e) = v {
+                return Err(*e);
+            }
+        }
+        if search.abs() == 2. {
+            if mode == 2. {
+                return Err(CellError::Value);
+            }
+            // Validate monotonic order instead of returning a misleading result.
+            let ascending = search > 0.;
+            let cmp = |a: &Value, b: &Value| {
+                let ordering = compare_values(a, b);
+                if ascending {
+                    ordering
+                } else {
+                    ordering.reverse()
+                }
+            };
+            if values.windows(2).any(|w| cmp(&w[0], &w[1]).is_gt()) {
+                return Err(CellError::Value);
+            }
+            let at = values.partition_point(|v| cmp(v, &needle).is_lt());
+            if at < values.len() && compare_values(&values[at], &needle).is_eq() {
+                return Ok(Value::Number((at + 1) as f64));
+            }
+            let next = if mode == 0. {
+                None
+            } else if (mode > 0.) == ascending {
+                (at < values.len()).then_some(at)
+            } else {
+                at.checked_sub(1)
+            };
+            return next
+                .map(|i| Value::Number((i + 1) as f64))
+                .ok_or(CellError::NotAvailable);
+        }
+        let mut best: Option<usize> = None;
+        for i in 0..values.len() {
+            let pos = if search < 0. { values.len() - 1 - i } else { i };
+            let v = &values[pos];
+            if mode == 2. {
+                if let (Value::Text(query), Value::Text(text)) = (&needle, v)
+                    && self.wildcard_match(query, text)?
+                {
+                    return Ok(Value::Number((pos + 1) as f64));
+                }
+                continue;
+            }
+            let order = compare_values(v, &needle);
+            if order.is_eq() {
+                return Ok(Value::Number((pos + 1) as f64));
+            }
+            if ((mode < 0. && order.is_lt()) || (mode > 0. && order.is_gt()))
+                && best.is_none_or(|b| {
+                    let c = compare_values(v, &values[b]);
+                    if mode < 0. { c.is_gt() } else { c.is_lt() }
+                })
+            {
+                best = Some(pos);
+            }
+        }
+        best.map(|i| Value::Number((i + 1) as f64))
+            .ok_or(CellError::NotAvailable)
+    }
+}

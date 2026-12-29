@@ -3088,3 +3088,44 @@ fn dedupe_discards_duplicate_rows_annotations_and_keeps_first() {
     );
     assert!(book.sheet(id).unwrap().annotation(a("A2")).is_none());
 }
+
+#[test]
+fn modern_array_slices_and_stable_multi_key_sort() {
+    let mut w = Workbook::default();
+    let s = w.first_sheet();
+    w.set(s, a("A1"), "=TAKE(SEQUENCE(4,3),-2,2)").unwrap();
+    assert_eq!(w.spill_shape(s, a("A1")), Some((2, 2)));
+    assert_eq!(w.value(s, a("A1")), Value::Number(7.));
+    assert_eq!(w.value(s, a("B2")), Value::Number(11.));
+    w.set(s, a("D1"), "=DROP(SEQUENCE(4,3),1,-1)").unwrap();
+    assert_eq!(w.spill_shape(s, a("D1")), Some((3, 2)));
+    assert_eq!(w.value(s, a("E3")), Value::Number(11.));
+    w.set(s, a("G1"), "=SORTBY(SEQUENCE(3,2),SEQUENCE(3),-1)")
+        .unwrap();
+    assert_eq!(w.value(s, a("G1")), Value::Number(5.));
+    assert_eq!(w.value(s, a("H3")), Value::Number(2.));
+    for (address, value) in [
+        ("K1", "a"),
+        ("K2", "b"),
+        ("K3", "c"),
+        ("L1", "1"),
+        ("L2", "1"),
+        ("L3", "2"),
+        ("M1", "5"),
+        ("M2", "8"),
+        ("M3", "1"),
+    ] {
+        w.set(s, a(address), value).unwrap();
+    }
+    w.set(s, a("P1"), "=SORTBY(K1:M3,L1:L3,1,M1:M3,-1)")
+        .unwrap();
+    assert_eq!(w.value(s, a("P1")), Value::Text("b".into()));
+    assert_eq!(w.value(s, a("P2")), Value::Text("a".into()));
+    w.set(s, a("S1"), "=TAKE(SEQUENCE(3),0)").unwrap();
+    assert_eq!(w.value(s, a("S1")), Value::Error(CellError::Calc));
+    w.set(s, a("S2"), "=DROP(SEQUENCE(3),3)").unwrap();
+    assert_eq!(w.value(s, a("S2")), Value::Error(CellError::Calc));
+    w.set(s, a("S3"), "=SORTBY(SEQUENCE(3),SEQUENCE(2))")
+        .unwrap();
+    assert_eq!(w.value(s, a("S3")), Value::Error(CellError::Value));
+}

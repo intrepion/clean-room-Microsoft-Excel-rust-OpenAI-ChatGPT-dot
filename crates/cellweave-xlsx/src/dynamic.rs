@@ -50,14 +50,34 @@ pub(super) fn formula_may_spill(formula: &str) -> bool {
     formula
         .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
         .any(|w| {
-            ["FILTER", "SORT", "UNIQUE", "SEQUENCE", "ANCHORARRAY", "LET"]
-                .iter()
-                .any(|f| w.eq_ignore_ascii_case(f))
+            [
+                "FILTER",
+                "SORT",
+                "UNIQUE",
+                "SEQUENCE",
+                "ANCHORARRAY",
+                "LET",
+                "TAKE",
+                "DROP",
+                "SORTBY",
+            ]
+            .iter()
+            .any(|f| w.eq_ignore_ascii_case(f))
                 || ["_xlfn", "_xlws"].iter().any(|p| {
                     w.starts_with(p)
-                        && ["FILTER", "SORT", "UNIQUE", "SEQUENCE", "ANCHORARRAY", "LET"]
-                            .iter()
-                            .any(|f| w.ends_with(f))
+                        && [
+                            "FILTER",
+                            "SORT",
+                            "UNIQUE",
+                            "SEQUENCE",
+                            "ANCHORARRAY",
+                            "LET",
+                            "TAKE",
+                            "DROP",
+                            "SORTBY",
+                        ]
+                        .iter()
+                        .any(|f| w.ends_with(f))
                 })
         })
         || formula

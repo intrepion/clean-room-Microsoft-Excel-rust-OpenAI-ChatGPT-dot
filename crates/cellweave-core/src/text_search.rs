@@ -117,7 +117,7 @@ impl Parser<'_, '_, '_> {
                 let pattern = pattern(&needle, wildcards);
                 self.ctx.charge(haystack.len() + pattern.len())?;
                 for i in (offset as usize - 1)..=haystack.len() {
-                    if self.prefix_matches(&pattern, &haystack[i..], wildcards)? {
+                    if self.pattern_matches(&pattern, &haystack[i..], wildcards, false)? {
                         return Ok(Value::Number((i + 1) as f64));
                     }
                 }
@@ -125,26 +125,32 @@ impl Parser<'_, '_, '_> {
             }
         }
     }
-    fn prefix_matches(
+    pub(super) fn wildcard_match(&mut self, query: &str, text: &str) -> Result<bool, CellError> {
+        let pattern = pattern(query, true);
+        let text: Vec<char> = text.chars().collect();
+        self.pattern_matches(&pattern, &text, true, true)
+    }
+    fn pattern_matches(
         &mut self,
         pattern: &[Pattern],
         text: &[char],
         fold: bool,
+        full: bool,
     ) -> Result<bool, CellError> {
         let (mut p, mut i) = (0, 0);
         let mut star = None;
-        while p < pattern.len() {
+        while p < pattern.len() || (full && i < text.len()) {
             self.ctx.charge(1)?;
-            match pattern[p] {
-                Pattern::Star => {
+            match pattern.get(p).copied() {
+                Some(Pattern::Star) => {
                     star = Some((p, i));
                     p += 1;
                 }
-                Pattern::Any if i < text.len() => {
+                Some(Pattern::Any) if i < text.len() => {
                     p += 1;
                     i += 1;
                 }
-                Pattern::Literal(c)
+                Some(Pattern::Literal(c))
                     if text.get(i).is_some_and(|&v| {
                         if fold {
                             c.to_lowercase().eq(v.to_lowercase())

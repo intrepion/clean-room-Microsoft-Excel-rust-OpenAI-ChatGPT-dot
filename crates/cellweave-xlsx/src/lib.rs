@@ -337,6 +337,10 @@ fn translate_functions(formula: &str, export: bool) -> String {
                     || [
                         "FILTER",
                         "SORT",
+                        "SORTBY",
+                        "TAKE",
+                        "DROP",
+                        "XMATCH",
                         "UNIQUE",
                         "SEQUENCE",
                         "ANCHORARRAY",
@@ -1215,6 +1219,37 @@ mod tests {
             translate_functions("'XLOOKUP'!A1+XLOOKUP(A1,B1:B2,C1:C2)", true),
             "'XLOOKUP'!A1+_xlfn.XLOOKUP(A1,B1:B2,C1:C2)"
         );
+    }
+    #[test]
+    fn modern_analysis_functions_roundtrip_with_spill_children() {
+        let mut b = Workbook::default();
+        let id = b.first_sheet();
+        for (address, formula) in [
+            ("A1", "=TAKE(SEQUENCE(3,2),-2)"),
+            ("D1", "=DROP(SEQUENCE(3,2),1)"),
+            ("G1", "=SORTBY(SEQUENCE(3),SEQUENCE(3),-1)"),
+            ("I1", "=XMATCH(2,SEQUENCE(3))"),
+            ("K1", "-100"),
+            ("K2", "110"),
+            ("L1", "=DATE(2025,1,1)"),
+            ("L2", "=DATE(2026,1,1)"),
+            ("M1", "=IRR(K1:K2)"),
+            ("M2", "=XIRR(K1:K2,L1:L2)"),
+            ("M3", "=XNPV(0.1,K1:K2,L1:L2)"),
+        ] {
+            b.set(id, a(address), formula).unwrap();
+        }
+        let bytes = encode_xlsx(&b).unwrap();
+        let package = Package::read(&bytes).unwrap();
+        for name in ["TAKE", "DROP", "SORTBY", "XMATCH"] {
+            assert!(package.parts["xl/worksheets/sheet1.xml"].contains(&format!("_xlfn.{name}(")));
+        }
+        let loaded = decode_xlsx(&bytes).unwrap();
+        for addr in ["A1", "B2", "D1", "E2", "G1", "G3", "I1", "M1", "M2", "M3"] {
+            assert_eq!(loaded.value(id, a(addr)), b.value(id, a(addr)), "{addr}");
+        }
+        assert_eq!(loaded.spill_shape(id, a("A1")), Some((2, 2)));
+        assert_eq!(loaded.spill_shape(id, a("G1")), Some((3, 1)));
     }
     #[test]
     fn professional_future_functions_roundtrip_exact_formulas() {
