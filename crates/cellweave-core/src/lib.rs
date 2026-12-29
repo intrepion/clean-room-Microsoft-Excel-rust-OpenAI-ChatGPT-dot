@@ -1,6 +1,7 @@
 //! Sparse, deterministic worksheet calculation. No host APIs or dependencies.
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt;
+use std::{fmt, rc::Rc};
+mod advanced_formulas;
 mod presentation;
 mod references;
 mod workbook;
@@ -12,7 +13,8 @@ pub use presentation::{
 pub use references::{Axis, CellRange, translate_formula};
 use workbook::BookData;
 pub use workbook::{
-    MAX_BOOK_CELLS, MAX_BOOK_INPUT, MAX_SHEETS, SheetId, Workbook, WorkbookEditError,
+    MAX_BOOK_CELLS, MAX_BOOK_INPUT, MAX_NAMES, MAX_SHEETS, NamedRange, SheetId, Workbook,
+    WorkbookEditError,
 };
 
 pub const ROWS: u32 = 1_048_576;
@@ -315,6 +317,12 @@ impl<'s> Source<'s> {
                 .map_or("", |sheet| sheet.input(cell.address)),
         }
     }
+    fn named_range(self, scope: SheetId, name: &str) -> Option<(SheetId, CellRange)> {
+        match self {
+            Self::Sheet(_) => None,
+            Self::Book(book) => book.named_range(scope, name),
+        }
+    }
     fn resolve(self, name: &str) -> Option<SheetId> {
         match self {
             Self::Sheet(_) => None,
@@ -354,6 +362,7 @@ impl Evaluation<'_> {
             let mut p = Parser {
                 remainder: formula,
                 sheet: a.sheet,
+                locals: None,
                 ctx: self,
             };
             match p.expr() {
@@ -465,6 +474,7 @@ fn compare_values(a: &Value, b: &Value) -> std::cmp::Ordering {
 struct Parser<'a, 's, 'e> {
     remainder: &'a str,
     sheet: SheetId,
+    locals: Option<Rc<BTreeMap<String, Value>>>,
     ctx: &'e mut Evaluation<'s>,
 }
 impl<'a> Parser<'a, '_, '_> {
@@ -559,7 +569,7 @@ impl<'a> Parser<'a, '_, '_> {
         self.ctx.depth -= 1;
         result
     }
-    fn ident(&mut self) -> &str {
+    fn ident(&mut self) -> &'a str {
         self.remainder = self.remainder.trim_start();
         let count = self
             .remainder
@@ -611,6 +621,22 @@ impl<'a> Parser<'a, '_, '_> {
                     }
                     if name.eq_ignore_ascii_case("FALSE") {
                         return Ok(Value::Bool(false));
+                    }
+                    if let Some(value) = self
+                        .locals
+                        .as_ref()
+                        .and_then(|locals| locals.get(&name.to_ascii_uppercase()))
+                    {
+                        return Ok(value.clone());
+                    }
+                    if let Some((sheet, range)) = self.ctx.source.named_range(self.sheet, &name) {
+                        if range.area() != 1 {
+                            return Err(CellError::Value);
+                        }
+                        return self.ctx.cell(CellRef {
+                            sheet,
+                            address: range.first(),
+                        });
                     }
                 }
             }
@@ -758,6 +784,7 @@ impl<'a> Parser<'a, '_, '_> {
         let mut parser = Parser {
             remainder: arg,
             sheet: self.sheet,
+            locals: self.locals.clone(),
             ctx: self.ctx,
         };
         let value = parser.expr()?;
@@ -797,6 +824,11 @@ impl<'a> Parser<'a, '_, '_> {
             "SUMIF"
                 | "COUNTIF"
                 | "XLOOKUP"
+                | "SUMIFS"
+                | "COUNTIFS"
+                | "INDEX"
+                | "MATCH"
+                | "LET"
                 | "LEN"
                 | "UPPER"
                 | "LOWER"
@@ -810,17 +842,49 @@ impl<'a> Parser<'a, '_, '_> {
             return match name.as_str() {
                 "SUMIF" | "COUNTIF" => self.criteria_function(&name, &args),
                 "XLOOKUP" => self.xlookup(&args),
+                "SUMIFS" | "COUNTIFS" => self.multi_criteria(&name, &args),
+                "INDEX" => self.index(&args),
+                "MATCH" => self.match_position(&args),
+                "LET" => self.let_formula(&args),
                 _ => self.text_function(&name, &args),
             };
         }
         Err(CellError::Name)
     }
+    fn named_prefix(&mut self) -> Option<(SheetId, CellRange)> {
+        if !matches!(self.ctx.source, Source::Book(book) if book.has_names()) {
+            return None;
+        }
+        let original = self.remainder;
+        let name = self.ident();
+        if !self
+            .locals
+            .as_ref()
+            .is_some_and(|locals| locals.contains_key(&name.to_ascii_uppercase()))
+            && let Some(named) = self.ctx.source.named_range(self.sheet, name)
+        {
+            return Some(named);
+        }
+        self.remainder = original;
+        None
+    }
     fn reference_range(&mut self, arg: &str) -> Result<(SheetId, CellRange), CellError> {
         let mut parser = Parser {
             remainder: arg,
             sheet: self.sheet,
+            locals: self.locals.clone(),
             ctx: self.ctx,
         };
+        if let Some((sheet, range)) = parser.named_prefix() {
+            if !parser.remainder.trim().is_empty() {
+                return Err(CellError::Ref);
+            }
+            if range.area() > MAX_WORK as u64 {
+                return Err(CellError::Limit);
+            }
+            parser.ctx.charge(range.area() as usize)?;
+            return Ok((sheet, range));
+        }
         let first = parser.reference(parser.sheet)?.ok_or(CellError::Ref)?;
         let last = if parser.take(':') {
             parser.reference(first.sheet)?.ok_or(CellError::Ref)?
@@ -1025,44 +1089,69 @@ impl<'a> Parser<'a, '_, '_> {
         if !self.take(')') {
             loop {
                 let original = self.remainder;
-                if let Some(start) = self.reference(self.sheet)? {
-                    if self.take(':') {
-                        let end = self.reference(start.sheet)?.ok_or(CellError::Ref)?;
-                        if start.sheet != end.sheet {
-                            return Err(CellError::Ref);
-                        }
-                        let rows = start.address.row.abs_diff(end.address.row) + 1;
-                        let cols = start.address.col.abs_diff(end.address.col) + 1;
-                        let area = u64::from(rows) * u64::from(cols);
-                        if area > MAX_WORK as u64 {
-                            return Err(CellError::Limit);
-                        }
-                        self.ctx.charge(area as usize)?;
-                        for row in start.address.row.min(end.address.row)
-                            ..=start.address.row.max(end.address.row)
-                        {
-                            for col in start.address.col.min(end.address.col)
-                                ..=start.address.col.max(end.address.col)
-                            {
-                                let value = self.ctx.cell(CellRef {
-                                    sheet: start.sheet,
-                                    address: Address { row, col },
-                                })?;
-                                add_aggregate(&mut aggregate, value)?;
-                            }
-                        }
-                    } else if matches!(
+                let named_range = self.named_prefix().filter(|_| {
+                    matches!(
                         self.remainder.trim_start().as_bytes().first(),
                         Some(b',' | b')')
-                    ) {
-                        add_aggregate(&mut aggregate, self.ctx.cell(start)?)?;
+                    )
+                });
+                if let Some((sheet, range)) = named_range {
+                    if range.area() > MAX_WORK as u64 {
+                        return Err(CellError::Limit);
+                    }
+                    self.ctx.charge(range.area() as usize)?;
+                    for row in range.first().row..=range.last().row {
+                        for col in range.first().col..=range.last().col {
+                            add_aggregate(
+                                &mut aggregate,
+                                self.ctx.cell(CellRef {
+                                    sheet,
+                                    address: Address { row, col },
+                                })?,
+                            )?;
+                        }
+                    }
+                } else {
+                    self.remainder = original;
+                    if let Some(start) = self.reference(self.sheet)? {
+                        if self.take(':') {
+                            let end = self.reference(start.sheet)?.ok_or(CellError::Ref)?;
+                            if start.sheet != end.sheet {
+                                return Err(CellError::Ref);
+                            }
+                            let rows = start.address.row.abs_diff(end.address.row) + 1;
+                            let cols = start.address.col.abs_diff(end.address.col) + 1;
+                            let area = u64::from(rows) * u64::from(cols);
+                            if area > MAX_WORK as u64 {
+                                return Err(CellError::Limit);
+                            }
+                            self.ctx.charge(area as usize)?;
+                            for row in start.address.row.min(end.address.row)
+                                ..=start.address.row.max(end.address.row)
+                            {
+                                for col in start.address.col.min(end.address.col)
+                                    ..=start.address.col.max(end.address.col)
+                                {
+                                    let value = self.ctx.cell(CellRef {
+                                        sheet: start.sheet,
+                                        address: Address { row, col },
+                                    })?;
+                                    add_aggregate(&mut aggregate, value)?;
+                                }
+                            }
+                        } else if matches!(
+                            self.remainder.trim_start().as_bytes().first(),
+                            Some(b',' | b')')
+                        ) {
+                            add_aggregate(&mut aggregate, self.ctx.cell(start)?)?;
+                        } else {
+                            self.remainder = original;
+                            aggregate.add(self.expr()?.number()?)?;
+                        }
                     } else {
                         self.remainder = original;
                         aggregate.add(self.expr()?.number()?)?;
                     }
-                } else {
-                    self.remainder = original;
-                    aggregate.add(self.expr()?.number()?)?;
                 }
                 if self.take(')') {
                     break;

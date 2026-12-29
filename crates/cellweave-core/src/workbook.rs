@@ -5,6 +5,16 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 pub type SheetId = u32;
 pub const MAX_SHEETS: usize = 32;
+pub const MAX_NAMES: usize = 256;
+
+/// A case-insensitive workbook or worksheet name targeting a stable sheet ID.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NamedRange {
+    pub name: String,
+    pub scope: Option<SheetId>,
+    pub sheet: SheetId,
+    pub range: super::CellRange,
+}
 pub const MAX_BOOK_INPUT: usize = 4 * 1024 * 1024;
 pub const MAX_BOOK_CELLS: usize = 100_000;
 const MAX_HISTORY: usize = 128;
@@ -41,6 +51,7 @@ struct NamedSheet {
 pub(super) struct BookData {
     sheets: Vec<NamedSheet>,
     next_id: SheetId,
+    names: Vec<NamedRange>,
 }
 impl BookData {
     pub(super) fn sheet(&self, id: SheetId) -> Option<&Sheet> {
@@ -58,6 +69,28 @@ impl BookData {
             .find(|s| s.name.eq_ignore_ascii_case(name))
             .map(|s| s.id)
     }
+    pub(super) fn has_names(&self) -> bool {
+        !self.names.is_empty()
+    }
+    pub(super) fn named_range(
+        &self,
+        scope: SheetId,
+        name: &str,
+    ) -> Option<(SheetId, super::CellRange)> {
+        let matching = |n: &&NamedRange| n.name.eq_ignore_ascii_case(name);
+        let found = self
+            .names
+            .iter()
+            .filter(matching)
+            .find(|n| n.scope == Some(scope))
+            .or_else(|| {
+                self.names
+                    .iter()
+                    .filter(matching)
+                    .find(|n| n.scope.is_none())
+            })?;
+        Some((found.sheet, found.range))
+    }
     fn bytes(&self) -> usize {
         self.sheets.iter().map(|s| s.sheet.bytes).sum()
     }
@@ -69,6 +102,7 @@ impl BookData {
     }
     fn weight(&self) -> usize {
         self.bytes()
+            + self.names.iter().map(|n| 96 + n.name.len()).sum::<usize>()
             + self
                 .sheets
                 .iter()
@@ -185,6 +219,7 @@ impl Workbook {
                 sheet,
             }],
             next_id: 2,
+            names: Vec::new(),
         })
     }
     fn with_data(data: BookData) -> Self {
@@ -197,12 +232,19 @@ impl Workbook {
         }
     }
     pub fn from_sheets(sheets: Vec<(SheetId, String, Sheet)>) -> Result<Self, WorkbookEditError> {
+        Self::from_sheets_and_names(sheets, Vec::new())
+    }
+    pub fn from_sheets_and_names(
+        sheets: Vec<(SheetId, String, Sheet)>,
+        names: Vec<NamedRange>,
+    ) -> Result<Self, WorkbookEditError> {
         if sheets.is_empty() || sheets.len() > MAX_SHEETS {
             return Err(WorkbookEditError::Limit);
         }
         let mut data = BookData {
             sheets: Vec::new(),
             next_id: 1,
+            names: Vec::new(),
         };
         for (id, name, sheet) in sheets {
             Self::check_name(&data, &name, None)?;
@@ -220,7 +262,85 @@ impl Workbook {
         {
             return Err(WorkbookEditError::Limit);
         }
+        if names.len() > MAX_NAMES {
+            return Err(WorkbookEditError::Limit);
+        }
+        for name in names {
+            Self::validate_named_range(&data, &name.name, name.scope, name.sheet)?;
+            if data
+                .names
+                .iter()
+                .any(|n| n.scope == name.scope && n.name.eq_ignore_ascii_case(&name.name))
+            {
+                return Err(WorkbookEditError::DuplicateName);
+            }
+            data.names.push(name);
+        }
         Ok(Self::with_data(data))
+    }
+    fn validate_named_range(
+        data: &BookData,
+        name: &str,
+        scope: Option<SheetId>,
+        sheet: SheetId,
+    ) -> Result<(), WorkbookEditError> {
+        if !super::advanced_formulas::valid_identifier(name) {
+            return Err(WorkbookEditError::InvalidName);
+        }
+        if data.sheet(sheet).is_none() || scope.is_some_and(|id| data.sheet(id).is_none()) {
+            return Err(WorkbookEditError::MissingSheet);
+        }
+        Ok(())
+    }
+    pub fn named_ranges(&self) -> impl Iterator<Item = &NamedRange> {
+        self.data.names.iter()
+    }
+    pub fn define_name(
+        &mut self,
+        name: &str,
+        scope: Option<SheetId>,
+        sheet: SheetId,
+        range: super::CellRange,
+    ) -> Result<(), WorkbookEditError> {
+        Self::validate_named_range(&self.data, name, scope, sheet)?;
+        let mut after = self.data.clone();
+        let named = NamedRange {
+            name: name.into(),
+            scope,
+            sheet,
+            range,
+        };
+        if let Some(existing) = after
+            .names
+            .iter_mut()
+            .find(|n| n.scope == scope && n.name.eq_ignore_ascii_case(name))
+        {
+            if *existing == named {
+                return Ok(());
+            }
+            *existing = named;
+        } else {
+            if after.names.len() >= MAX_NAMES {
+                return Err(WorkbookEditError::Limit);
+            }
+            after.names.push(named);
+        }
+        self.structure(after)
+    }
+    pub fn remove_name(
+        &mut self,
+        name: &str,
+        scope: Option<SheetId>,
+    ) -> Result<(), WorkbookEditError> {
+        let mut after = self.data.clone();
+        let old_len = after.names.len();
+        after
+            .names
+            .retain(|n| !(n.scope == scope && n.name.eq_ignore_ascii_case(name)));
+        if old_len == after.names.len() {
+            return Err(WorkbookEditError::InvalidName);
+        }
+        self.structure(after)
     }
     pub fn first_sheet(&self) -> SheetId {
         self.data.sheets[0].id
@@ -645,6 +765,18 @@ impl Workbook {
             target_name: &target_name,
         };
         let mut after = self.data.clone();
+        for name in &mut after.names {
+            if name.sheet == from && name.range.intersects(source) {
+                if !source.contains_range(name.range) {
+                    return Err(WorkbookEditError::PartialReference);
+                }
+                name.range = super::CellRange::new(
+                    source.translate(name.range.first(), target),
+                    source.translate(name.range.last(), target),
+                );
+                name.sheet = to;
+            }
+        }
         let source_sheet = self.sheet(from).expect("source sheet");
         let target_sheet = self.sheet(to).expect("target sheet");
         if source_sheet
@@ -983,6 +1115,19 @@ impl Workbook {
             insert,
         };
         let mut after = self.data.clone();
+        for name in &mut after.names {
+            if name.sheet != id {
+                continue;
+            }
+            let first = edit.endpoint(name.range.first(), name.range.last());
+            let last = edit.endpoint(name.range.last(), name.range.first());
+            match (first, last) {
+                (Some(a), Some(b)) => name.range = super::CellRange::new(a, b),
+                _ if insert => return Err(WorkbookEditError::Limit),
+                _ => name.sheet = 0, // Deleted entire named range; remove below.
+            }
+        }
+        after.names.retain(|n| n.sheet != 0);
         for named in &mut after.sheets {
             let previous = self.data.sheet(named.id).expect("existing sheet");
             let mut next = Sheet::default();
@@ -1450,6 +1595,7 @@ impl Workbook {
         }
         let mut next = self.data.clone();
         next.sheets.retain(|s| s.id != id);
+        next.names.retain(|n| n.sheet != id && n.scope != Some(id));
         rewrite_book(&mut next, &original.name, "#REF!")?;
         self.structure(next)
     }

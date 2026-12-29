@@ -54,11 +54,21 @@ const base = import.meta.env.BASE_URL;
   <label><input id="data-header" type="checkbox" checked disabled> Header row</label>
   <button id="sort-asc" disabled>Sort ↑</button><button id="sort-desc" disabled>Sort ↓</button>
   <label>Filter equals <input id="data-filter" maxlength="16384" placeholder="Value (blank is allowed)" disabled></label><button id="filter-apply" disabled>Filter selection</button><button id="filter-clear" disabled>Clear filter</button><span id="filter-count" aria-live="polite"></span>
+  <button id="name-manager" disabled>Name manager</button>
   <button id="freeze-apply" title="Freeze rows above and columns left of active cell" disabled>Freeze panes</button><button id="freeze-clear" disabled>Unfreeze</button>
   <label>Find <input id="data-find" maxlength="16384" disabled></label><button id="find-next" disabled>Find next</button>
   <label>Replace <input id="data-replace" maxlength="16384" disabled></label><label><input type="checkbox" id="find-case" disabled> Match case</label><button id="replace-all" disabled>Replace all</button>
   <label>Validation list <input id="validation-list" maxlength="4096" placeholder="Yes, No, Maybe" disabled></label><button id="validation-add" disabled>Add dropdown</button><button id="validation-clear" disabled>Clear validation</button>
 </section>
+<dialog id="names-dialog" aria-labelledby="names-title"><h2 id="names-title">Name manager</h2>
+  <p>Name a selected range for use in formulas. Worksheet names take precedence over workbook names.</p>
+  <div class="name-entry"><label>Range name <input id="name-input" maxlength="128"></label>
+    <label>Scope <select id="name-scope"><option value="0">Workbook</option><option value="local">This worksheet</option></select></label>
+    <span id="name-range"></span><button id="name-add" type="button">Define name</button></div>
+  <p id="name-status" role="status"></p>
+  <div class="name-list"><table><thead><tr><th>Name</th><th>Scope</th><th>Range</th><th>Actions</th></tr></thead><tbody id="name-list"></tbody></table></div>
+  <form method="dialog"><button>Close</button></form>
+</dialog>
 <section class="formula-row" aria-label="Formula bar">
   <label>Go to cell <input id="address" value="A1" maxlength="24" title="Cell or range, for example A1:B5" disabled></label><button id="go" disabled>Go</button>
   <label class="formula">fx <input id="formula" aria-label="Cell input or formula" placeholder="Type a value or =SUM(A1:A4)" maxlength="16384" disabled></label>
@@ -86,7 +96,7 @@ const base = import.meta.env.BASE_URL;
   </div>
   <div id="charts" class="chart-gallery"></div>
 </section>
-<details><summary>Formula reference</summary><p>Start a formula with =. Arithmetic (+, −, ×, ÷), comparisons, text concatenation (&amp;), cell references, SUM, AVERAGE, MIN, MAX, COUNT, IF, SUMIF, COUNTIF, XLOOKUP, LEN, UPPER, LOWER, TRIM, LEFT, RIGHT, MID, CONCAT, DATE, YEAR, MONTH, DAY and DAYS are supported. XLOOKUP uses exact matching; SUMIF and COUNTIF support text/number comparisons. Examples: <code>=SUM(B2:B5)</code>, <code>=Sheet2!A1</code>, <code>=SUM('Sales data'!A1:A10)</code>. Double apostrophes inside quoted names. Worksheet names are matched without ASCII letter case. CSV is per worksheet; workbook files preserve all worksheets. A workbook download preserves formulas; CSV export contains calculated values.</p><p>Use the arrow keys to move, Shift+arrows or drag to select a range, Ctrl/Command+C/X/V to copy, cut or paste, Enter to edit, Escape to cancel, and Delete to clear. Use dollar signs to anchor a formula reference, for example $A$1. Scroll through all 1,048,576 rows and 16,384 columns (A–XFD), or go directly to a cell by typing its address. Type a range such as A1:B5 to select it without dragging, then use the Edit ribbon for in-app copy, cut, paste, fill or axis operations. Workbooks stay in this browser unless downloaded.</p></details>
+<details><summary>Formula reference</summary><p>Start a formula with =. Arithmetic (+, −, ×, ÷), comparisons, text concatenation (&amp;), cell references, SUM, AVERAGE, MIN, MAX, COUNT, IF, SUMIF, COUNTIF, SUMIFS, COUNTIFS, INDEX, MATCH, LET, XLOOKUP, LEN, UPPER, LOWER, TRIM, LEFT, RIGHT, MID, CONCAT, DATE, YEAR, MONTH, DAY and DAYS are supported. XLOOKUP uses exact matching; SUMIF and COUNTIF support text/number comparisons. Examples: <code>=SUM(B2:B5)</code>, <code>=Sheet2!A1</code>, <code>=SUM('Sales data'!A1:A10)</code>. Double apostrophes inside quoted names. Worksheet names are matched without ASCII letter case. CSV is per worksheet; workbook files preserve all worksheets. A workbook download preserves formulas; CSV export contains calculated values.</p><p>Use the arrow keys to move, Shift+arrows or drag to select a range, Ctrl/Command+C/X/V to copy, cut or paste, Enter to edit, Escape to cancel, and Delete to clear. Use dollar signs to anchor a formula reference, for example $A$1. Scroll through all 1,048,576 rows and 16,384 columns (A–XFD), or go directly to a cell by typing its address. Type a range such as A1:B5 to select it without dragging, then use the Edit ribbon for in-app copy, cut, paste, fill or axis operations. Workbooks stay in this browser unless downloaded.</p></details>
 </main>
 <footer>Original clean-room spreadsheet project · Multiple worksheets · <a href="https://github.com/intrepion/clean-room-Microsoft-Excel-rust-OpenAI-ChatGPT-dot">Source</a></footer>
 <script>
@@ -99,6 +109,7 @@ type Engine={
   cw_sheet_count:()=>number;cw_sheet_id:(i:number)=>number;cw_sheet_active:()=>number;cw_sheet_name:(id:number)=>number;cw_sheet_select:(id:number)=>number;cw_sheet_add:()=>number;cw_sheet_rename:()=>number;cw_sheet_delete:()=>number;cw_sheet_move:(i:number)=>number;
   cw_set_many:()=>number;cw_set_many_styled:()=>number;cw_translate:(rows:number,cols:number)=>number;cw_copy_range:(r1:number,c1:number,r2:number,c2:number,r:number,c:number)=>number;
   cw_edit_axis:(axis:number,index:number,insert:number)=>number;
+  cw_define_name:(r1:number,c1:number,r2:number,c2:number,scope:number)=>number;cw_remove_name:(scope:number)=>number;cw_names:()=>number;
   cw_sort:(r1:number,c1:number,r2:number,c2:number,key:number,descending:number)=>number;cw_find:(r:number,c:number,caseSensitive:number)=>number;cw_replace:(caseSensitive:number)=>number;
   cw_validation:(r1:number,c1:number,r2:number,c2:number,add:number)=>number;cw_validation_choices:(r:number,c:number)=>number;
   cw_filter:(r1:number,c1:number,r2:number,c2:number,key:number,add:number)=>number;cw_hidden_rows:()=>number;cw_filter_active:()=>number;cw_freeze:(rows:number,cols:number)=>number;cw_frozen:()=>number;cw_merges:()=>number;cw_merge:(r1:number,c1:number,r2:number,c2:number,merge:number)=>number;cw_transfer:(from:number,r1:number,c1:number,r2:number,c2:number,r:number,c:number,cut:number)=>number;
@@ -119,7 +130,7 @@ track.style.width=ROW_HEADER+MAX_COLS*COL_WIDTH+'px';
 track.style.height=Math.min(16000000,COL_HEADER+MAX_ROWS*ROW_HEIGHT)+'px';
 let scrollFrame=0,viewSignature="";
 const JSON_MAX=8*1024*1024;
-const storage='cellweave.workbook.v2', styledStorage='cellweave.workbook.v3', legacyStorage='cellweave.workbook.v1';
+const storage='cellweave.workbook.v2', styledStorage='cellweave.workbook.v3', advancedStorage='cellweave.workbook.v4', legacyStorage='cellweave.workbook.v1';
 let engine:Engine, row=0,col=0,dirty=false,anchorRow=0,anchorCol=0;
 const RANGE_MAX=100000;
 type Edit=[number,number,string,number[]?];
@@ -436,7 +447,7 @@ function goto(){
     select(range.top,range.left);select(range.bottom,range.right,true,true);report('Selected '+rangeText(range)+'.');
   }catch(e){report(String(e));}
 }
-function save(){try{const data=workbook();if(JSON.parse(data).version===3){localStorage.setItem(styledStorage,data);}else{localStorage.setItem(storage,data);localStorage.removeItem(styledStorage);}dirty=false;report('Workbook saved locally.');}catch(e){report('Could not save locally: '+String(e));}}
+function save(){try{const data=workbook(),version=JSON.parse(data).version;if(version===4){localStorage.setItem(advancedStorage,data);}else if(version===3){localStorage.setItem(styledStorage,data);localStorage.removeItem(advancedStorage);}else{localStorage.setItem(storage,data);localStorage.removeItem(styledStorage);localStorage.removeItem(advancedStorage);}dirty=false;report('Workbook saved locally.');}catch(e){report('Could not save locally: '+String(e));}}
 function download(name:string,content:string|Uint8Array,type:string){const url=URL.createObjectURL(new Blob([typeof content==='string'?content:new Uint8Array(content)],{type}));const a=document.createElement('a');a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}
 function replaceAllowed(){return !dirty||confirm('Replace the current unsaved workbook?');}
 function sample(){if(!replaceAllowed())return;engine.cw_clear();copied=null;for(const [r,c,v] of [
@@ -448,7 +459,7 @@ function sample(){if(!replaceAllowed())return;engine.cw_clear();copied=null;for(
 ] as [number,number,string][])set(r,c,v);
   render();select(0,0);updateSheetTools();report('Example loaded. Change a quantity to recalculate.');
 }
-const formulaFunctions=['SUM','SUMIF','AVERAGE','MIN','MAX','COUNT','COUNTIF','IF','XLOOKUP','LEN','UPPER','LOWER','TRIM','LEFT','RIGHT','MID','CONCAT','DATE','YEAR','MONTH','DAY','DAYS'];
+const formulaFunctions=['SUM','SUMIF','AVERAGE','MIN','MAX','COUNT','COUNTIF','IF','XLOOKUP','LEN','UPPER','LOWER','TRIM','LEFT','RIGHT','MID','CONCAT','DATE','YEAR','MONTH','DAY','DAYS','SUMIFS','COUNTIFS','INDEX','MATCH','LET'];
 const suggestions=byId('formula-suggestions');
 let suggested:string[]=[],suggestionIndex=0;
 function hideSuggestions(){suggestions.hidden=true;suggestions.replaceChildren();suggested=[];formula.setAttribute('aria-expanded','false');}
@@ -474,7 +485,33 @@ function updateDataSelection(){
 }
 function dataResult(message:string){dirty=true;render();select(row,col,true);updateHistory();report(message);}
 function keyColumn(){return parseAddress(byId<HTMLInputElement>('data-key').value.trim()+'1')[1];}
-function wire(){
+function updateNameManager(){
+  const names=sheetNames(),sheetLabel=(id:number)=>names.find(s=>s.id===id)?.name??'Missing worksheet';
+  const active=engine.cw_sheet_active(),range=selectedRange();
+  byId('name-range').textContent=sheetLabel(active)+'!'+rangeText(range);
+  const records=decoder.decode(output(engine.cw_names())).trim().split('\n').filter(Boolean);
+  byId('name-list').replaceChildren(...records.map(record=>{
+    const [name,scopeText,sheetText,first,last]=record.split('\t'),scope=Number(scopeText),sheet=Number(sheetText);
+    const tr=document.createElement('tr');
+    for(const value of [name,scope?sheetLabel(scope):'Workbook',sheetLabel(sheet)+'!'+first+':'+last]){
+      const td=document.createElement('td');td.textContent=value;tr.append(td);
+    }
+    const actions=document.createElement('td'),go=document.createElement('button'),remove=document.createElement('button');
+    go.type=remove.type='button';go.textContent='Go to';remove.textContent='Delete';go.setAttribute('aria-label','Go to '+name);remove.setAttribute('aria-label','Delete '+name);
+    go.addEventListener('click',()=>{const [r,c]=parseAddress(first),[r2,c2]=parseAddress(last);if(engine.cw_sheet_select(sheet)){byId<HTMLDialogElement>('names-dialog').close();render();select(r,c);select(r2,c2,true,true);updateSheetTools();report('Selected '+name);}});
+    remove.addEventListener('click',()=>{input(name);if(engine.cw_remove_name(scope)){dirty=true;render();updateHistory();updateNameManager();byId('name-status').textContent='Deleted '+name+'.';}});
+    actions.append(go,remove);tr.append(actions);return tr;
+  }));
+}
+function wire(){ 
+  byId('name-manager').addEventListener('click',()=>{updateNameManager();byId('name-status').textContent='';byId<HTMLDialogElement>('names-dialog').showModal();});
+  byId('name-add').addEventListener('click',()=>{try{
+    const r=selectedRange(),scope=byId<HTMLSelectElement>('name-scope').value==='local'?engine.cw_sheet_active():0;
+    const name=byId<HTMLInputElement>('name-input').value.trim();input(name);
+    if(!engine.cw_define_name(r.top,r.left,r.bottom,r.right,scope))throw Error('Enter a valid name (not a cell address) within workbook limits.');
+    dirty=true;render();updateHistory();updateNameManager();byId('name-status').textContent='Defined '+name+'.';
+  }catch(e){byId('name-status').textContent=String(e);}});
+
   const ribbonTabs=Array.from(byId('ribbon-tabs').querySelectorAll<HTMLButtonElement>('[role="tab"]'));
   const activateRibbon=(index:number,focus=false)=>{
     ribbonTabs.forEach((tab,i)=>{
@@ -622,7 +659,7 @@ async function start(){
     const base=document.body.dataset.base!;const url=base.replace(/\/?$/,'/')+enginePath;
     const response=await fetch(url);if(!response.ok)throw Error('Calculation engine download failed.');
     const runtime=await WebAssembly.instantiate(await response.arrayBuffer());engine=runtime.instance.exports as unknown as Engine;
-    let saved=false;try{const data=localStorage.getItem(styledStorage)??localStorage.getItem(storage)??localStorage.getItem(legacyStorage);if(data){restore(data);saved=true;}}catch(e){report('Local workbook not restored: '+String(e));}
+    let saved=false;try{const data=localStorage.getItem(advancedStorage)??localStorage.getItem(styledStorage)??localStorage.getItem(storage)??localStorage.getItem(legacyStorage);if(data){restore(data);saved=true;}}catch(e){report('Local workbook not restored: '+String(e));}
     wire();render();select(0,0);for(const el of document.querySelectorAll<HTMLInputElement|HTMLButtonElement|HTMLSelectElement>('button[disabled],input[disabled],select[disabled]'))el.disabled=false;updateSheetTools();renderCharts();
     byId('runtime').textContent='Local engine ready';
     if(saved)report('Restored local workbook.');
@@ -632,6 +669,8 @@ async function start(){
 void start();
 </script>
 <style is:global>
+#names-dialog{max-width:min(680px,calc(100% - 24px));border:1px solid #9ab6a7;border-radius:8px;color:#213a37;padding:20px}#names-dialog::backdrop{background:#183d3588}#names-dialog h2{margin-top:0}.name-entry{display:flex;flex-wrap:wrap;align-items:end;gap:8px}.name-entry label{display:flex;flex-direction:column;gap:4px}.name-entry input,.name-entry select{padding:8px;max-width:200px}.name-list{overflow:auto;max-height:50vh;margin-bottom:12px}.name-list table{border-collapse:collapse;width:100%}.name-list td,.name-list th{padding:8px;border-bottom:1px solid #c6dbd1;text-align:left}.name-list button{margin:2px}
+
 *{box-sizing:border-box}body{margin:0;font-family:system-ui,sans-serif;color:#213a37;background:#f0f5f2}
 .top{display:flex;align-items:center;gap:12px;padding:14px 24px;background:#133b35;color:#fff}.mark{font-size:32px;color:#a8d8bf}.top strong{font-size:20px;letter-spacing:.03em}.sub{display:block;font-size:12px;color:#b5d8d0}#runtime{margin-left:auto;font-size:13px;color:#d4eae2}.toolbar,.formula-row{display:flex;gap:8px;flex-wrap:wrap;align-items:end;padding:12px 16px;background:white;border-bottom:1px solid #c6dbd1}.formula-row{align-items:center}.formula-row label{display:flex;gap:8px;align-items:center;font-size:13px}.formula-row input{padding:8px;border:1px solid #b6ccc2;border-radius:5px;min-width:0}.formula-row #address{width:92px}.formula{flex:1;min-width:220px}.formula input{flex:1;width:100%}button,.file{font:inherit;font-size:13px;color:#21433a;border:1px solid #b6ccc2;background:#fff;border-radius:5px;padding:8px 12px;cursor:pointer;min-height:36px}button:disabled{opacity:.45}.primary{background:#236751;color:white;font-weight:650}.file{position:relative;overflow:hidden}.file input{position:absolute;width:100%;height:100%;inset:0;opacity:0;cursor:pointer}.file:focus-within,button:focus-visible,input:focus-visible,td:focus-visible{outline:3px solid #277dbe;outline-offset:-2px}.workspace{padding:12px 16px}.sheet-scroll{overflow:auto;height:62vh;border:1px solid #a9bbb3;background:white;min-height:240px;position:relative;overscroll-behavior:contain;overflow-anchor:none;scrollbar-color:#829b91 #e7eeea;scrollbar-width:auto}.sheet-scroll::-webkit-scrollbar{width:14px;height:14px}.sheet-scroll::-webkit-scrollbar-track,.sheet-scroll::-webkit-scrollbar-corner{background:#e7eeea}.sheet-scroll::-webkit-scrollbar-thumb{background:#829b91;border:3px solid #e7eeea;border-radius:8px}.sheet-track{position:relative;overflow:hidden}table#grid{position:absolute;border-collapse:separate;border-spacing:0;table-layout:fixed;background:white;margin:0}#grid th,#grid td{border-bottom:1px solid #b4c2bb;border-right:1px solid #b4c2bb;height:28px;padding:3px 8px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;width:128px;min-width:128px;max-width:128px;text-align:left;font-size:14px;line-height:20px;font-weight:400;color:#213a37}#grid thead th{background:#e1ebe6;text-align:center;font-weight:600;color:#36574b}#grid tr th:first-child{width:66px;min-width:66px;max-width:66px;background:#e1ebe6;text-align:right;font-weight:600;color:#36574b}#grid td[aria-selected=true]{background:#e7f4e9;position:relative}#grid td[data-active]{outline:2px solid #236751;outline-offset:-2px}#grid td[data-fill-handle]::after{content:'';position:absolute;width:8px;height:8px;right:0;bottom:0;background:#236751;cursor:crosshair}#grid td[aria-selected=true]:focus-visible{outline:3px solid #236751;outline-offset:-3px}#grid td{cursor:cell}.sheet-tools{display:flex;flex-wrap:wrap;gap:6px;padding:8px 16px;align-items:center}.sheet-tabs{display:flex;gap:4px;max-width:100%;overflow:auto}.sheet-tabs button[aria-pressed=true]{border-bottom:3px solid #236751;font-weight:650}.sheet-tools label{display:flex;gap:6px;align-items:center;font-size:13px}.sheet-tools input{width:150px;max-width:100%;padding:8px;border:1px solid #b6ccc2;border-radius:5px}.bottom{display:flex;align-items:center;gap:15px;padding:3px 16px 10px;font-size:13px;flex-wrap:wrap}.tab{padding:8px 20px;background:white;border-bottom:3px solid #236751;font-weight:650}#result{margin-left:auto}.format-tools{display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:8px 16px;border-bottom:1px solid #c6dbd1;background:#f9fcfa}.format-tools label{display:flex;align-items:center;gap:4px;font-size:12px}.format-tools input,.format-tools select{min-height:32px;border:1px solid #b6ccc2;border-radius:4px;max-width:140px;background:white;color:inherit}.format-tools input[type=number]{width:64px;padding:4px}.format-tools input[type=color]{width:32px;padding:2px}.format-tools button[aria-pressed=true]{background:#d7ecd9;border-color:#236751}#grid th[data-column]{position:relative}#grid th[data-column]::after{content:'';position:absolute;right:0;top:0;bottom:0;width:8px;cursor:col-resize}#grid td[aria-selected=true]{box-shadow:inset 0 0 0 1px #77a58e}#grid td .cell-value{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#grid td[data-wrap] .cell-value{white-space:pre-wrap;overflow-wrap:anywhere}#grid [data-frozen-row]{border-bottom-color:#54947c}#grid [data-frozen-col]{border-right-color:#54947c}#validation-picker[hidden]{display:none}.chart-workspace{margin:8px 16px 20px;padding:16px;background:#fff;border:1px solid #c6dbd1;border-radius:8px}.chart-heading{display:flex;justify-content:space-between;align-items:center;gap:10px}.chart-heading h2{font-size:18px;margin:0}.chart-heading p{font-size:13px;color:#52675d;margin:4px 0 10px}.chart-tools{padding:8px 0 12px}.chart-tools input{padding:6px 8px;width:144px}.chart-gallery{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,440px),1fr));gap:14px;padding-top:12px}.chart-card{min-width:0;padding:14px;border:1px solid #d9e4de;border-radius:6px;background:#fcfdfc}.chart-card header{display:grid;grid-template-columns:1fr auto;gap:4px 12px;align-items:start}.chart-card h3{font-size:17px;margin:0;overflow-wrap:anywhere;grid-column:1}.chart-card header span{font-size:12px;color:#52675d;grid-column:1}.chart-card header button{grid-column:2;grid-row:1/3}.chart-card svg{display:block;width:100%;height:auto;min-height:160px}.chart-legend{list-style:none;display:flex;gap:8px 14px;flex-wrap:wrap;margin:0;padding:0;font-size:12px}.chart-legend li{display:flex;align-items:center;gap:5px;overflow-wrap:anywhere}.chart-legend li span{display:inline-block;width:10px;height:10px;border-radius:2px;flex:none}.chart-data-table{width:100%;border-collapse:collapse;margin-top:8px;font-size:12px}.chart-data-table th,.chart-data-table td{border:1px solid #c6dbd1;padding:4px 8px;overflow-wrap:anywhere}.chart-card details{overflow:auto;max-height:300px;padding:10px 0}.chart-empty,.chart-note{font-size:13px;color:#52675d}.chart-workspace #chart-count{font-size:12px;color:#52675d}.data-tools input:not([type=checkbox]){width:110px}#formula-suggestions{flex-basis:100%;display:flex;gap:4px;flex-wrap:wrap;padding:4px;background:#f0f5f2;border-radius:5px}#formula-suggestions[hidden]{display:none}#formula-suggestions [aria-selected=true]{background:#d7ecd9;border-color:#236751}details,footer{padding:12px 20px;font-size:13px}footer{color:#557168}a{color:#165c49}@media(max-width:640px){.top{padding:12px}.toolbar,.formula-row{padding:8px}.formula{flex-basis:100%}.workspace{padding:8px}.sheet-scroll{height:58vh}}
 

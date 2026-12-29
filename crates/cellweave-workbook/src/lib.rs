@@ -1,5 +1,7 @@
 //! Portable workbook interchange (v1 single sheet, v2 named worksheets, v3 presentation).
-use cellweave_core::{Address, CellStyle, MAX_PRESENTATION_ITEMS, Sheet, SheetId, Workbook};
+use cellweave_core::{
+    Address, CellRange, CellStyle, MAX_PRESENTATION_ITEMS, NamedRange, Sheet, SheetId, Workbook,
+};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeSet, fmt};
 
@@ -150,6 +152,65 @@ struct V3Output<'a> {
     version: u32,
     title: &'static str,
     sheets: Vec<V3SheetOutput<'a>>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    names: Vec<NameRecord>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct V4Input {
+    version: u32,
+    #[serde(default)]
+    title: Option<String>,
+    sheets: Vec<V3SheetInput>,
+    names: Vec<NameRecord>,
+}
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct NameRecord {
+    name: String,
+    scope: Option<SheetId>,
+    sheet: SheetId,
+    first: String,
+    last: String,
+}
+impl NameRecord {
+    fn decode(self) -> Result<NamedRange, WorkbookError> {
+        Ok(NamedRange {
+            name: self.name,
+            scope: self.scope,
+            sheet: self.sheet,
+            range: CellRange::new(
+                Address::parse(&self.first).ok_or(WorkbookError::Address)?,
+                Address::parse(&self.last).ok_or(WorkbookError::Address)?,
+            ),
+        })
+    }
+}
+fn decode_v4(json: &str) -> Result<Workbook, WorkbookError> {
+    let doc: V4Input = serde_json::from_str(json).map_err(|_| WorkbookError::Format)?;
+    debug_assert_eq!(doc.version, 4);
+    let _ = doc.title;
+    if doc.sheets.is_empty()
+        || doc.sheets.len() > cellweave_core::MAX_SHEETS
+        || doc.names.len() > cellweave_core::MAX_NAMES
+    {
+        return Err(WorkbookError::Limit);
+    }
+    let sheets = doc
+        .sheets
+        .into_iter()
+        .map(decode_presentation)
+        .collect::<Result<Vec<_>, _>>()?;
+    let names = doc
+        .names
+        .into_iter()
+        .map(NameRecord::decode)
+        .collect::<Result<Vec<_>, _>>()?;
+    Workbook::from_sheets_and_names(sheets, names).map_err(|e| match e {
+        cellweave_core::WorkbookEditError::Limit => WorkbookError::Limit,
+        _ => WorkbookError::Sheet,
+    })
 }
 #[derive(Serialize)]
 struct V3SheetOutput<'a> {
@@ -267,8 +328,22 @@ fn decode_v3(json: &str) -> Result<Workbook, WorkbookError> {
 }
 fn encode_v3(book: &Workbook) -> Result<String, WorkbookError> {
     serde_json::to_string(&V3Output {
-        version: 3,
+        version: if book.named_ranges().next().is_some() {
+            4
+        } else {
+            3
+        },
         title: "Workbook",
+        names: book
+            .named_ranges()
+            .map(|n| NameRecord {
+                name: n.name.clone(),
+                scope: n.scope,
+                sheet: n.sheet,
+                first: n.range.first().to_string(),
+                last: n.range.last().to_string(),
+            })
+            .collect(),
         sheets: book
             .sheets()
             .map(|(id, name, sheet)| V3SheetOutput {
@@ -361,11 +436,14 @@ pub fn decode_workbook(json: &str) -> Result<Workbook, WorkbookError> {
             })
         }
         3 => decode_v3(json),
+        4 => decode_v4(json),
         _ => Err(WorkbookError::Version),
     }
 }
 pub fn encode_workbook(book: &Workbook) -> Result<String, WorkbookError> {
-    let out = if book.sheets().any(|(_, _, s)| s.has_presentation()) {
+    let out = if book.named_ranges().next().is_some()
+        || book.sheets().any(|(_, _, s)| s.has_presentation())
+    {
         encode_v3(book)?
     } else {
         serde_json::to_string(&V2Output {
@@ -841,5 +919,69 @@ mod snapshot_tests {
         assert_eq!(v["title"], "Report");
         assert_eq!(chart_snapshot(&b, 999, 0), Err(WorkbookError::Sheet));
         assert_eq!(chart_snapshot(&b, id, 1), Err(WorkbookError::Address));
+    }
+}
+
+#[cfg(test)]
+mod named_range_tests {
+    use super::*;
+    #[test]
+    fn v4_names_roundtrip_and_atomic_validation() {
+        let mut book = Workbook::default();
+        let first = book.first_sheet();
+        let data = book.add_sheet("Data").unwrap();
+        let a = |s| Address::parse(s).unwrap();
+        book.set(data, a("A1"), "42").unwrap();
+        book.define_name("Price", None, data, CellRange::new(a("A1"), a("A1")))
+            .unwrap();
+        book.define_name("Price", Some(first), data, CellRange::new(a("A1"), a("A1")))
+            .unwrap();
+        book.set(first, a("A1"), "=Price+1").unwrap();
+        let encoded = encode_workbook(&book).unwrap();
+        assert!(encoded.contains("\"version\":4"));
+        let reopened = decode_workbook(&encoded).unwrap();
+        assert_eq!(reopened.value(first, a("A1")).to_string(), "43");
+        assert_eq!(reopened.named_ranges().count(), 2);
+        assert!(!reopened.can_undo());
+        assert_eq!(encode_workbook(&reopened).unwrap(), encoded);
+        let mut bad: serde_json::Value = serde_json::from_str(&encoded).unwrap();
+        bad["names"][0]["sheet"] = 999.into();
+        assert_eq!(
+            decode_workbook(&bad.to_string()).err(),
+            Some(WorkbookError::Sheet)
+        );
+        bad["names"][0]["first"] = "XFE9".into();
+        assert_eq!(
+            decode_workbook(&bad.to_string()).err(),
+            Some(WorkbookError::Address)
+        );
+        let mut bad: serde_json::Value = serde_json::from_str(&encoded).unwrap();
+        bad["names"][0]["last"] = "A0".into();
+        assert_eq!(
+            decode_workbook(&bad.to_string()).err(),
+            Some(WorkbookError::Address)
+        );
+        let mut bad: serde_json::Value = serde_json::from_str(&encoded).unwrap();
+        bad["names"] = serde_json::json!([bad["names"][0].clone(), bad["names"][0].clone()]);
+        assert_eq!(
+            decode_workbook(&bad.to_string()).err(),
+            Some(WorkbookError::Sheet)
+        );
+        let mut bad: serde_json::Value = serde_json::from_str(&encoded).unwrap();
+        bad["names"] =
+            serde_json::json!(vec![bad["names"][0].clone(); cellweave_core::MAX_NAMES + 1]);
+        assert_eq!(
+            decode_workbook(&bad.to_string()).err(),
+            Some(WorkbookError::Limit)
+        );
+        bad["sheets"] = serde_json::json!([]);
+        assert_eq!(
+            decode_workbook(&bad.to_string()).err(),
+            Some(WorkbookError::Limit)
+        );
+        assert_eq!(
+            decode_workbook("{\"version\":4}").err(),
+            Some(WorkbookError::Format)
+        );
     }
 }

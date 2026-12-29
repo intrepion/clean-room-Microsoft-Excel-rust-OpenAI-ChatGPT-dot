@@ -388,3 +388,108 @@ fn date_formula_serials_and_validation() {
         assert_eq!(s.value(a), expected, "{formula}");
     }
 }
+
+#[test]
+fn advanced_criteria_and_lookup_formulas() {
+    let mut s = Sheet::default();
+    for (address, input) in [
+        ("A1", "West"),
+        ("A2", "East"),
+        ("A3", "West"),
+        ("A4", "West"),
+        ("B1", "10"),
+        ("B2", "20"),
+        ("B3", "30"),
+        ("B4", "40"),
+        ("C1", "2"),
+        ("C2", "2"),
+        ("C3", "1"),
+        ("C4", "2"),
+        ("D1", "40"),
+        ("D2", "30"),
+        ("D3", "20"),
+        ("D4", "10"),
+    ] {
+        set(&mut s, address, input);
+    }
+    for (formula, expected) in [
+        ("=SUMIFS(B1:B4,A1:A4,\"west\",C1:C4,2)", Value::Number(50.)),
+        (
+            "=COUNTIFS(A1:A4,\"West\",B1:B4,\">=30\")",
+            Value::Number(2.),
+        ),
+        ("=COUNTIFS(A1:A4,\"South\",C1:C4,2)", Value::Number(0.)),
+        ("=SUMIFS(B1:B4,A1:A4,\"East\")", Value::Number(20.)),
+        ("=COUNTIFS(A1:A4,\"West\")", Value::Number(3.)),
+        ("=INDEX(A1:C4,2,1)", Value::Text("East".into())),
+        ("=INDEX(B1:B4,3)", Value::Number(30.)),
+        ("=INDEX(A1:D1,3)", Value::Number(2.)),
+        ("=INDEX(B1:B4,MATCH(30,B1:B4,0))", Value::Number(30.)),
+        ("=MATCH(\"west\",A1:A4,0)", Value::Number(1.)),
+        ("=MATCH(25,B1:B4)", Value::Number(2.)),
+        ("=MATCH(25,D1:D4,-1)", Value::Number(2.)),
+        ("=MATCH(30,D1:D4,-1)", Value::Number(2.)),
+        ("=MATCH(41,D1:D4,-1)", Value::Error(CellError::NotAvailable)),
+        ("=MATCH(3,B1:B4,0)", Value::Error(CellError::NotAvailable)),
+        ("=MATCH(3,B1:B4)", Value::Error(CellError::NotAvailable)),
+        ("=MATCH(3,B1:B4,2)", Value::Error(CellError::Value)),
+        ("=MATCH(3,A1:C4)", Value::Error(CellError::Value)),
+        ("=MATCH(1)", Value::Error(CellError::Parse)),
+        ("=MATCH(1,foo)", Value::Error(CellError::Ref)),
+        ("=INDEX(A1:C4,2)", Value::Error(CellError::Value)),
+        ("=INDEX(A1:C4,5,1)", Value::Error(CellError::Ref)),
+        ("=INDEX(A1:C4,1,4)", Value::Error(CellError::Ref)),
+        ("=INDEX(A1:C4,0,1)", Value::Error(CellError::Value)),
+        ("=INDEX(A1:C4,1.2,1)", Value::Error(CellError::Value)),
+        ("=INDEX(A1:C4,4294967296,1)", Value::Error(CellError::Value)),
+        ("=INDEX(A1:C4,1,0)", Value::Error(CellError::Value)),
+        ("=INDEX(A1:C4)", Value::Error(CellError::Parse)),
+        (
+            "=COUNTIFS(A1:A4,\"West\",B1:B3,2)",
+            Value::Error(CellError::Value),
+        ),
+        (
+            "=SUMIFS(B1:B4,A1:A3,\"West\")",
+            Value::Error(CellError::Value),
+        ),
+        ("=COUNTIFS(A1:A4)", Value::Error(CellError::Parse)),
+        ("=SUMIFS(B1:B4,A1:A4)", Value::Error(CellError::Parse)),
+        ("=SUMIFS(A1:A4,A1:A4,\"West\")", Value::Number(0.)),
+    ] {
+        set(&mut s, "F1", formula);
+        assert_eq!(value(&s, "F1"), expected, "{formula}");
+    }
+}
+
+#[test]
+fn let_lexical_scope_and_dependency_tracking() {
+    let mut s = Sheet::default();
+    set(&mut s, "A1", "3");
+    set(&mut s, "A2", "=LET(rate,2,LET(rate,rate+1,rate)*rate+A1)");
+    assert_eq!(value(&s, "A2"), Value::Number(9.));
+    set(&mut s, "A1", "5");
+    assert_eq!(value(&s, "A2"), Value::Number(11.));
+    set(&mut s, "A3", "=LET(rate,2,amount,rate*4,SUM(amount,rate))");
+    assert_eq!(value(&s, "A3"), Value::Number(10.));
+    set(&mut s, "A4", "=LET(rate,2,RATE)");
+    assert_eq!(value(&s, "A4"), Value::Number(2.));
+    set(&mut s, "B4", "=LET(label,\"hello\",label&\" world\")");
+    assert_eq!(value(&s, "B4"), Value::Text("hello world".into()));
+    set(&mut s, "B5", "=LET(_n,2,_n)");
+    assert_eq!(value(&s, "B5"), Value::Number(2.));
+    set(&mut s, "A5", "=rate");
+    set(&mut s, "A6", "=LET(rate,1,A5)");
+    assert_eq!(value(&s, "A6"), Value::Error(CellError::Ref));
+    for (formula, error) in [
+        ("=LET(rate,1)", CellError::Parse),
+        ("=LET(rate,1,other,2)", CellError::Parse),
+        ("=LET(A1,1,1)", CellError::Name),
+        ("=LET(TRUE,1,1)", CellError::Name),
+        ("=LET(1x,1,1)", CellError::Name),
+        ("=LET(rate!,1,1)", CellError::Name),
+        ("=LET(rate,1/0,1)", CellError::DivZero),
+    ] {
+        set(&mut s, "B1", formula);
+        assert_eq!(value(&s, "B1"), Value::Error(error), "{formula}");
+    }
+}
