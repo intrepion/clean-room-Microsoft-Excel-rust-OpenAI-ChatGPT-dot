@@ -594,6 +594,11 @@ test('print scale shrinks or enlarges pagination and persists through XLSX',asyn
  await page.getByRole('button',{name:'Page layout / print'}).click();await expect(page.getByLabel('Print scale (%)')).toHaveValue('50');await expect(page.getByLabel('Page footer')).toHaveValue('Internal');await expect(page.getByLabel('Page numbers')).toBeChecked();
  await page.getByLabel('Print scale (%)').fill('200');await page.getByRole('button',{name:'Apply and preview'}).click();
  const count=await page.locator('.print-paper').count();expect(count).toBeGreaterThan(2);await expect(page.locator('.print-page-number').last()).toHaveText('Page '+count+' of '+count);
+ await page.getByRole('button',{name:'Close preview'}).click();await page.getByRole('button',{name:'Page layout / print'}).click();
+ await page.getByLabel('Fit one page wide (ignore column breaks)').check();await expect(page.getByLabel('Print scale (%)')).toBeDisabled();await page.getByLabel('Column breaks before').fill('E');
+ await page.getByRole('button',{name:'Apply and preview'}).click();await expect(page.locator('.print-paper')).toHaveCount(1);await expect(page.locator('#print-page-count')).toContainText('fit ');
+ await page.getByRole('button',{name:'Close preview'}).click();const fitDownload=page.waitForEvent('download');await page.getByRole('button',{name:'Download XLSX'}).click();await page.locator('#xlsx-import').setInputFiles(await (await fitDownload).path());await page.getByRole('button',{name:'Page layout / print'}).click();
+ await expect(page.getByLabel('Fit one page wide (ignore column breaks)')).toBeChecked();await expect(page.getByLabel('Column breaks before')).toHaveValue('E');
 });
 
 test('disjoint selections format and clear atomically, and paste special retains chosen properties',async({page})=>{

@@ -1987,7 +1987,7 @@ pub extern "C" fn cw_print_settings() -> *const u8 {
             .map_or_else(String::new, |r| format!("{}:{}", r.first(), r.last()));
         let list = |v: &[u32]| v.iter().map(u32::to_string).collect::<Vec<_>>().join(",");
         s.output = format!(
-            "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
+            "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
             p.paper,
             u8::from(p.landscape),
             u8::from(p.gridlines),
@@ -1998,7 +1998,8 @@ pub extern "C" fn cw_print_settings() -> *const u8 {
             p.scale,
             print_label_hex(&p.header),
             print_label_hex(&p.footer),
-            u8::from(p.page_numbers)
+            u8::from(p.page_numbers),
+            u8::from(p.fit_width)
         )
         .into_bytes();
         s.output.as_ptr()
@@ -2012,6 +2013,10 @@ pub extern "C" fn cw_print_configure(mode: u32) -> u32 {
             return None;
         }
         let fields: Vec<_> = text.split('|').collect();
+        let fit_width = fields.get(11).copied().unwrap_or("0");
+        if fields.len() > 12 {
+            return None;
+        }
         let (
             paper,
             landscape,
@@ -2024,7 +2029,7 @@ pub extern "C" fn cw_print_configure(mode: u32) -> u32 {
             header,
             footer,
             page_numbers,
-        ) = match fields.as_slice() {
+        ) = match &fields[..fields.len().min(11)] {
             [paper, landscape, gridlines, margins, area, rows, cols] => (
                 *paper, *landscape, *gridlines, *margins, *area, *rows, *cols, 100, "", "", "0",
             ),
@@ -2117,6 +2122,7 @@ pub extern "C" fn cw_print_configure(mode: u32) -> u32 {
             header: print_label_decode(header)?,
             footer: print_label_decode(footer)?,
             page_numbers: flag(page_numbers)?,
+            fit_width: flag(fit_width)?,
         })
     }
     STATE.with_borrow_mut(|s| {
@@ -2153,6 +2159,14 @@ pub extern "C" fn cw_print_plan() -> *const u8 {
         s.output.as_ptr()
     })
 }
+#[unsafe(no_mangle)]
+pub extern "C" fn cw_print_effective_scale() -> u32 {
+    STATE.with_borrow(|s| {
+        s.book
+            .print_plan(s.active, None)
+            .map_or(0, |p| u32::from(p.scale))
+    })
+}
 #[cfg(test)]
 mod print_abi {
     use super::*;
@@ -2164,23 +2178,29 @@ mod print_abi {
     fn print_layout_wire_and_bounds() {
         cw_clear();
         assert!(!cw_print_settings().is_null());
-        STATE.with_borrow(|s| assert_eq!(s.output, b"0|0|1|500,500,500,500||||100|||0"));
+        STATE.with_borrow(|s| assert_eq!(s.output, b"0|0|1|500,500,500,500||||100|||0|0"));
         input(b"1|1|0|100,200,300,400|A1:C40|20|1");
         assert_eq!(cw_print_configure(1), 1);
         assert!(!cw_print_plan().is_null());
         assert_eq!(cw_output_len(), 80);
         assert!(!cw_print_settings().is_null());
-        STATE.with_borrow(|s| assert_eq!(s.output, b"1|1|0|100,200,300,400|A1:C40|20|1|100|||0"));
+        STATE.with_borrow(|s| assert_eq!(s.output, b"1|1|0|100,200,300,400|A1:C40|20|1|100|||0|0"));
         input(b"0|0|1|500,500,500,500||||50");
         assert_eq!(cw_print_configure(1), 1);
         assert!(!cw_print_settings().is_null());
-        STATE.with_borrow(|s| assert_eq!(s.output, b"0|0|1|500,500,500,500||||50|||0"));
-        input(b"0|0|1|500,500,500,500||||50|e99baa7c|6162|1");
+        STATE.with_borrow(|s| assert_eq!(s.output, b"0|0|1|500,500,500,500||||50|||0|0"));
+        input(b"0|0|1|500,500,500,500||||50|e99baa7c|6162|1|0");
         assert_eq!(cw_print_configure(1), 1);
         assert!(!cw_print_settings().is_null());
-        STATE.with_borrow(|s| assert_eq!(s.output, b"0|0|1|500,500,500,500||||50|e99baa7c|6162|1"));
+        STATE.with_borrow(|s| {
+            assert_eq!(s.output, b"0|0|1|500,500,500,500||||50|e99baa7c|6162|1|0")
+        });
+        input(b"0|0|1|500,500,500,500|A1:J20|||100|||0|1");
+        assert_eq!(cw_print_configure(1), 1);
+        assert!((10..100).contains(&cw_print_effective_scale()));
         for raw in [
             &b"bad"[..],
+            b"0|0|1|500,500,500,500||||50|||0|9",
             b"0|0|1|500,500,500,500||||50|a||0",
             b"0|0|1|500,500,500,500||||50|zz||0",
             b"0|0|1|500,500,500,500||||50|ff||0",
@@ -2209,6 +2229,7 @@ mod print_abi {
         input(b"0|0|1|500,500,500,500|A1:XFD1048576||");
         assert_eq!(cw_print_configure(1), 1);
         assert!(cw_print_plan().is_null());
+        assert_eq!(cw_print_effective_scale(), 0);
         assert_eq!(cw_print_configure(0), 1);
         assert!(!cw_print_plan().is_null());
     }

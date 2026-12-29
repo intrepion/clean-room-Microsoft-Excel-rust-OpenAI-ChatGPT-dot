@@ -140,6 +140,8 @@ struct PrintRecord {
     column_breaks: Vec<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     scale: Option<u16>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    fit_width: bool,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     header: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -160,6 +162,7 @@ impl From<&cellweave_core::PrintSettings> for PrintRecord {
             row_breaks: p.row_breaks.clone(),
             column_breaks: p.column_breaks.clone(),
             scale: (p.scale != 100).then_some(p.scale),
+            fit_width: p.fit_width,
             header: p.header.clone(),
             footer: p.footer.clone(),
             page_numbers: p.page_numbers,
@@ -186,6 +189,7 @@ impl PrintRecord {
             row_breaks: self.row_breaks,
             column_breaks: self.column_breaks,
             scale: self.scale.unwrap_or(100),
+            fit_width: self.fit_width,
             header: self.header,
             footer: self.footer,
             page_numbers: self.page_numbers,
@@ -1512,6 +1516,7 @@ mod print_codec_tests {
             row_breaks: vec![4],
             column_breaks: vec![2],
             scale: 75,
+            fit_width: true,
             header: "Revenue | Q1".into(),
             footer: "2026".into(),
             page_numbers: true,

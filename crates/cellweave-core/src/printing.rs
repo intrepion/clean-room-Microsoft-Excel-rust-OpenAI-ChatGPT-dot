@@ -21,6 +21,7 @@ pub struct PrintSettings {
     pub gridlines: bool,
     /// Print percentage (10–400). Does not change worksheet geometry.
     pub scale: u16,
+    pub fit_width: bool,
     pub header: String,
     pub footer: String,
     pub page_numbers: bool,
@@ -36,6 +37,7 @@ impl Default for PrintSettings {
             margins: [500; 4],
             gridlines: true,
             scale: 100,
+            fit_width: false,
             header: String::new(),
             footer: String::new(),
             page_numbers: false,
@@ -123,6 +125,7 @@ pub struct PrintPlan {
     pub area: CellRange,
     pub pages: Vec<CellRange>,
     pub hidden_rows: BTreeSet<u32>,
+    pub scale: u16,
 }
 
 fn sections(
@@ -169,11 +172,31 @@ pub(super) fn paginate(
     let (w, h) = settings.dimensions().expect("validated size");
     let [left, right, top, bottom] = settings.margins.map(u32::from);
     // Leave two pixels for table borders and physical rounding.
-    let scale = u32::from(settings.scale);
-    let width = ((w - left - right) * 96 / 1000 - 2) * 100 / scale;
-    let height = ((h - top - bottom) * 96 / 1000 - 2) * 100 / scale;
+    let available_width = (w - left - right) * 96 / 1000 - 2;
+    let available_height = (h - top - bottom) * 96 / 1000 - 2;
     let rows = sheet.row_heights();
     let hidden_cols: BTreeSet<_> = sheet.hidden_axes(super::Axis::Column).into_iter().collect();
+    let col_width = |c| {
+        if hidden_cols.contains(&c) {
+            0
+        } else {
+            u32::from(sheet.column_width(c))
+        }
+    };
+    let scale = if settings.fit_width {
+        let total: u32 = (area.first().col()..=area.last().col())
+            .map(col_width)
+            .sum();
+        let scale = (available_width * 100 / total.max(1)).min(100);
+        if scale < 10 {
+            return Err(WorkbookEditError::Limit);
+        }
+        scale
+    } else {
+        u32::from(settings.scale)
+    };
+    let width = available_width * 100 / scale;
+    let height = available_height * 100 / scale;
     let row_bands = sections(
         area.first().row(),
         area.last().row(),
@@ -190,15 +213,13 @@ pub(super) fn paginate(
     let col_bands = sections(
         area.first().col(),
         area.last().col(),
-        &settings.column_breaks,
-        width,
-        |c| {
-            if hidden_cols.contains(&c) {
-                0
-            } else {
-                u32::from(sheet.column_width(c))
-            }
+        if settings.fit_width {
+            &[]
+        } else {
+            &settings.column_breaks
         },
+        width,
+        col_width,
     )?;
     if row_bands.len() * col_bands.len() > MAX_PRINT_PAGES {
         return Err(WorkbookEditError::Limit);
@@ -216,6 +237,7 @@ pub(super) fn paginate(
         area,
         pages,
         hidden_rows,
+        scale: scale as u16,
     })
 }
 impl Workbook {
@@ -385,6 +407,35 @@ mod tests {
         p.footer.clear();
         p.page_numbers = false;
         assert!(p.validate().is_ok());
+    }
+    #[test]
+    fn fit_width_uses_visible_columns_and_retains_manual_breaks() {
+        let mut w = Workbook::default();
+        let id = w.first_sheet();
+        let mut p = PrintSettings {
+            area: Some(range("A1", "J20")),
+            fit_width: true,
+            column_breaks: vec![4],
+            row_breaks: vec![10],
+            ..PrintSettings::default()
+        };
+        w.set_print_settings(id, Some(p.clone())).unwrap();
+        let plan = w.print_plan(id, None).unwrap();
+        assert!(plan.scale < 100);
+        assert_eq!(plan.pages, vec![range("A1", "J10"), range("A11", "J20")]);
+        assert_eq!(
+            w.sheet(id).unwrap().print_settings().unwrap().column_breaks,
+            vec![4]
+        );
+        w.hide_axis(id, Axis::Column, 2, 9, true).unwrap();
+        assert_eq!(w.print_plan(id, None).unwrap().scale, 100);
+        w.hide_axis(id, Axis::Column, 2, 9, false).unwrap();
+        p.area = Some(range("A1", "B3"));
+        w.set_print_settings(id, Some(p.clone())).unwrap();
+        assert_eq!(w.print_plan(id, None).unwrap().scale, 100);
+        p.area = Some(range("A1", "XFD1"));
+        w.set_print_settings(id, Some(p)).unwrap();
+        assert!(w.print_plan(id, None).is_err());
     }
     #[test]
     fn percent_scale_changes_page_capacity_and_rejects_invalid_values() {

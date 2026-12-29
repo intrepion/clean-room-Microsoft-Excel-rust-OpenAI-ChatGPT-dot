@@ -163,6 +163,7 @@ const base = import.meta.env.BASE_URL;
     <label>Paper <select id="print-paper" aria-label="Paper"><option value="0">US Letter</option><option value="1">A4</option><option value="2">US Legal</option></select></label>
     <label>Orientation <select id="print-orientation" aria-label="Orientation"><option value="0">Portrait</option><option value="1">Landscape</option></select></label>
     <label>Print scale (%) <input id="print-scale" type="number" min="10" max="400" step="1"></label>
+    <label><input type="checkbox" id="print-fit"> Fit one page wide (ignore column breaks)</label>
     <label>Page header <input id="print-header" maxlength="128" placeholder="Report title"></label>
     <label>Page footer <input id="print-footer" maxlength="128" placeholder="Report note"></label>
     <label><input type="checkbox" id="print-numbers"> Page numbers</label>
@@ -253,7 +254,7 @@ type Engine={
   cw_define_table:(r1:number,c1:number,r2:number,c2:number)=>number;cw_table_edit:(mode:number)=>number;cw_tables:()=>number;cw_table_workflow:(mode:number,key:number,operator:number)=>number;
   cw_define_name:(r1:number,c1:number,r2:number,c2:number,scope:number)=>number;cw_remove_name:(scope:number)=>number;cw_names:()=>number;
   cw_format_ranges:(field:number,value:number)=>number;cw_styles_only:()=>number;cw_value_kind:(r:number,c:number)=>number;
-  cw_print_settings:()=>number;cw_print_configure:(mode:number)=>number;cw_print_plan:()=>number;
+  cw_print_settings:()=>number;cw_print_configure:(mode:number)=>number;cw_print_plan:()=>number;cw_print_effective_scale:()=>number;
   cw_formula_refs:(r:number,c:number)=>number;cw_dependents:(r:number,c:number)=>number;
   cw_data_tool:(r1:number,c1:number,r2:number,c2:number,kind:number)=>number;
   cw_sort:(r1:number,c1:number,r2:number,c2:number,key:number,descending:number)=>number;cw_find:(r:number,c:number,caseSensitive:number)=>number;cw_replace:(caseSensitive:number)=>number;
@@ -751,7 +752,8 @@ const readPrint=()=>decoder.decode(output(engine.cw_print_settings())).split('|'
 const printHex=(text:string)=>Array.from(new TextEncoder().encode(text),v=>v.toString(16).padStart(2,'0')).join('');
 const printLabel=(hex:string)=>decoder.decode(Uint8Array.from(hex.match(/../g)??[],v=>parseInt(v,16)));
 function showPrintSettings(){
-  const [paper,orientation,gridlines,margins,area,rows,cols,scale,header,footer,numbers]=readPrint();
+  const [paper,orientation,gridlines,margins,area,rows,cols,scale,header,footer,numbers,fit]=readPrint();
+  printInput('fit').checked=fit==='1';printInput('scale').disabled=fit==='1';
   printInput('scale').value=scale;printInput('header').value=printLabel(header);printInput('footer').value=printLabel(footer);printInput('numbers').checked=numbers==='1';
   printInput('paper').value=paper;printInput('orientation').value=orientation;printInput('gridlines').checked=gridlines==='1';
   margins.split(',').forEach((v,i)=>byId<HTMLInputElement>('margin-'+marginNames[i]).value=String(Number(v)/1000));
@@ -767,7 +769,7 @@ function printPayload(){
   const breaks=(id:string,parse:(v:string)=>number)=>{const t=printInput(id).value.trim();return t?[...new Set(t.split(',').map(v=>parse(v.trim())))].sort((a,b)=>a-b).join(','):'';};
   const rows=breaks('row-breaks',v=>{if(!/^\d+$/.test(v))throw Error('Enter row numbers separated by commas.');return Number(v)-1;});
   const cols=breaks('col-breaks',v=>parseAddress(v+'1')[1]);
-  return [printInput('paper').value,printInput('orientation').value,Number(printInput('gridlines').checked),margins.join(','),area,rows,cols,printInput('scale').value,printHex(printInput('header').value),printHex(printInput('footer').value),Number(printInput('numbers').checked)].join('|');
+  return [printInput('paper').value,printInput('orientation').value,Number(printInput('gridlines').checked),margins.join(','),area,rows,cols,printInput('scale').value,printHex(printInput('header').value),printHex(printInput('footer').value),Number(printInput('numbers').checked),Number(printInput('fit').checked)].join('|');
 }
 function closePrint(){
   printDocument.hidden=true;delete document.body.dataset.printing;byId('print-pages').replaceChildren();document.getElementById('print-page-style')?.remove();
@@ -775,7 +777,8 @@ function closePrint(){
 function printPreview(){
   const ptr=engine.cw_print_plan();if(!ptr)throw Error('Print area exceeds the page or cell limit, or a cell is wider than the page. Choose a smaller area, landscape paper or narrower columns.');
   const [area,...pages]=readRecords(ptr,4);if(!pages.length)throw Error('No visible rows to print.');
-  const [paper,orientation,gridlines,margins,,,,scale,headerHex,footerHex,numbers]=readPrint();
+  const [paper,orientation,gridlines,margins,,,,,headerHex,footerHex,numbers,fit]=readPrint();
+  const scale=engine.cw_print_effective_scale();
   const header=printLabel(headerHex),footer=printLabel(footerHex);
   const dimensions=[[8.5,11],[8.268,11.693],[8.5,14]][Number(paper)];
   const [w,h]=orientation==='1'?[dimensions[1],dimensions[0]]:dimensions;
@@ -795,7 +798,7 @@ function printPreview(){
       if(numbers==='1'){const counter=document.createElement('span');counter.className='print-page-number';counter.textContent='Page '+(index+1)+' of '+pages.length;line.append(counter);}
       page.append(line);
     }
-    const table=document.createElement('table');table.className='print-table';table.classList.toggle('print-gridlines',gridlines==='1');table.style.zoom=String(Number(scale)/100);
+    const table=document.createElement('table');table.className='print-table';table.classList.toggle('print-gridlines',gridlines==='1');table.style.zoom=String(scale/100);
     table.style.width=Array.from({length:right-left+1},(_,i)=>hiddenCols.has(left+i)?0:widthPixels[left+i]).reduce((a,b)=>a+b,0)+'px';
     const cg=document.createElement('colgroup');for(let c=left;c<=right;c++){if(hiddenCols.has(c))continue;const col=document.createElement('col');col.style.width=widthPixels[c]+'px';cg.append(col);}table.append(cg);
     const tbody=document.createElement('tbody');
@@ -816,7 +819,7 @@ function printPreview(){
     }
     table.append(tbody);page.append(table);fragment.append(page);
   });
-  byId('print-pages').replaceChildren(fragment);byId('print-page-count').textContent=pages.length+' page(s) · '+label(area[0],area[1])+':'+label(area[2],area[3]);
+  byId('print-pages').replaceChildren(fragment);byId('print-page-count').textContent=pages.length+' page(s) · '+label(area[0],area[1])+':'+label(area[2],area[3])+(fit==='1'?' · fit '+scale+'%':'');
   printDocument.hidden=false;document.body.dataset.printing='true';printDialog.close();printDocument.scrollTop=0;byId('print-now').focus();
 }
 function configurePrint(){
@@ -986,6 +989,7 @@ function wire(){
   byId('chart-remove').addEventListener('click',()=>{if(chartSelection>=0&&engine.cw_chart_remove(chartSelection)){dirty=true;setChartEditor(-1);renderCharts();updateHistory();report('Chart removed.');}});
 
   byId('page-setup').addEventListener('click',showPrintSettings);
+  printInput('fit').addEventListener('change',()=>{printInput('scale').disabled=printInput('fit').checked;});
   byId('print-selection').addEventListener('click',()=>{try{printInput('area').value=rangeText(singleRange());}catch(err){byId('print-status').textContent=String(err);}});
   byId('print-preview').addEventListener('click',configurePrint);
   byId('print-reset').addEventListener('click',()=>{if(engine.cw_print_configure(0)){dirty=true;updateHistory();printDialog.close();closePrint();showPrintSettings();}});

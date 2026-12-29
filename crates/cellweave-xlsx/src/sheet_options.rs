@@ -94,6 +94,12 @@ fn read_print(root: &Node, sheet: &mut Sheet) -> Result<()> {
     }
     if let Some(setup) = root.child("pageSetup") {
         present = true;
+        p.fit_width = root
+            .child("sheetPr")
+            .and_then(|p| p.child("pageSetUpPr"))
+            .is_some_and(|p| matches!(p.attr("fitToPage"), Some("1" | "true")))
+            && number(setup, "fitToWidth", "1")? == 1
+            && number(setup, "fitToHeight", "1")? == 0;
         p.scale = number(setup, "scale", "100")?
             .try_into()
             .map_err(|_| XlsxError::Unsupported)?;
@@ -147,7 +153,12 @@ fn write_print(xml: &mut String, sheet: &Sheet) -> Result<()> {
         let [l, r, t, b] = p.margins.map(|m| f64::from(m) / 1000.);
         let paper = [1, 9, 5][p.paper as usize];
         let orientation = if p.landscape { "landscape" } else { "portrait" };
-        write!(xml,r#"<printOptions gridLines="{}"/><pageMargins left="{l:.3}" right="{r:.3}" top="{t:.3}" bottom="{b:.3}" header="0.25" footer="0.25"/><pageSetup paperSize="{paper}" orientation="{orientation}" scale="{}"/>"#,u8::from(p.gridlines),p.scale).unwrap();
+        let fit = if p.fit_width {
+            r#" fitToWidth="1" fitToHeight="0""#
+        } else {
+            ""
+        };
+        write!(xml,r#"<printOptions gridLines="{}"/><pageMargins left="{l:.3}" right="{r:.3}" top="{t:.3}" bottom="{b:.3}" header="0.25" footer="0.25"/><pageSetup paperSize="{paper}" orientation="{orientation}" scale="{}"{fit}/>"#,u8::from(p.gridlines),p.scale).unwrap();
         if !p.header.is_empty() || !p.footer.is_empty() || p.page_numbers {
             let label = |text: &str| {
                 if text.is_empty() {
@@ -537,6 +548,9 @@ pub(super) fn read_options(root: &Node, sheet: &mut Sheet, dxfs: &[Option<u32>])
     Ok(())
 }
 pub(super) fn write_before_data(xml: &mut String, sheet: &Sheet) {
+    if sheet.print_settings().is_some_and(|p| p.fit_width) {
+        xml.push_str(r#"<sheetPr><pageSetUpPr fitToPage="1"/></sheetPr>"#);
+    }
     let (rows, cols) = sheet.frozen();
     if rows != 0 || cols != 0 {
         let cell = Address::new(rows, cols).expect("bounded freeze");
@@ -820,6 +834,7 @@ mod print_layout_tests {
             row_breaks: vec![8, 19],
             column_breaks: vec![3],
             scale: 75,
+            fit_width: true,
             header: "Revenue & expenses | 2026".into(),
             footer: "Report <A>".into(),
             page_numbers: true,
