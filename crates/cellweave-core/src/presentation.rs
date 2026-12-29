@@ -76,13 +76,14 @@ fn date_label(serial: f64) -> Option<String> {
 pub(super) struct Presentation {
     pub styles: BTreeMap<Address, CellStyle>,
     pub widths: BTreeMap<u32, u16>,
+    pub conditions: Vec<ConditionalRule>,
 }
 impl Presentation {
     pub fn len(&self) -> usize {
-        self.styles.len() + self.widths.len()
+        self.styles.len() + self.widths.len() + self.conditions.len()
     }
     pub fn weight(&self) -> usize {
-        self.styles.len() * 96 + self.widths.len() * 32
+        self.styles.len() * 96 + self.widths.len() * 32 + self.conditions.len() * 64
     }
     pub fn set_style(&mut self, address: Address, style: CellStyle) -> Result<(), CellError> {
         if style == CellStyle::default() {
@@ -132,7 +133,28 @@ impl Presentation {
                 return Err(CellError::Limit);
             }
         }
+        for rule in &self.conditions {
+            if let (Some(first), Some(last)) = (
+                edit.endpoint(rule.first, rule.last),
+                edit.endpoint(rule.last, rule.first),
+            ) {
+                next.add_condition(ConditionalRule {
+                    first,
+                    last,
+                    ..*rule
+                })?;
+            } else if edit.insert {
+                return Err(CellError::Limit);
+            }
+        }
         Ok(next)
+    }
+    pub fn add_condition(&mut self, rule: ConditionalRule) -> Result<(), CellError> {
+        if self.conditions.len() >= 256 || self.len() >= MAX_PRESENTATION_ITEMS {
+            return Err(CellError::Limit);
+        }
+        self.conditions.push(rule);
+        Ok(())
     }
 }
 
@@ -158,5 +180,78 @@ impl Presentation {
             }
         }
         heights
+    }
+}
+
+/// Numeric conditional fill rule. Rules apply in insertion order, last match wins.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ConditionalRule {
+    first: Address,
+    last: Address,
+    comparison: u8,
+    threshold_bits: u64,
+    background: u32,
+}
+impl ConditionalRule {
+    pub fn new(
+        a: Address,
+        b: Address,
+        comparison: u8,
+        threshold: f64,
+        background: u32,
+    ) -> Option<Self> {
+        if comparison > 5 || !threshold.is_finite() || background > 0xffffff {
+            return None;
+        }
+        Some(Self {
+            first: Address {
+                row: a.row.min(b.row),
+                col: a.col.min(b.col),
+            },
+            last: Address {
+                row: a.row.max(b.row),
+                col: a.col.max(b.col),
+            },
+            comparison,
+            threshold_bits: threshold.to_bits(),
+            background,
+        })
+    }
+    pub fn parts(self) -> (Address, Address, u8, f64, u32) {
+        (
+            self.first,
+            self.last,
+            self.comparison,
+            f64::from_bits(self.threshold_bits),
+            self.background,
+        )
+    }
+    pub fn contains(self, a: Address) -> bool {
+        a.row >= self.first.row
+            && a.row <= self.last.row
+            && a.col >= self.first.col
+            && a.col <= self.last.col
+    }
+    pub(super) fn intersects(self, a: Address, b: Address) -> bool {
+        self.first.row <= a.row.max(b.row)
+            && self.last.row >= a.row.min(b.row)
+            && self.first.col <= a.col.max(b.col)
+            && self.last.col >= a.col.min(b.col)
+    }
+    pub(super) fn matches(self, value: f64) -> bool {
+        let threshold = f64::from_bits(self.threshold_bits);
+        match self.comparison {
+            0 => value > threshold,
+            1 => value < threshold,
+            2 => value == threshold,
+            3 => value != threshold,
+            4 => value >= threshold,
+            _ => value <= threshold,
+        }
+    }
+    pub(super) fn fill(self, style: CellStyle) -> CellStyle {
+        style
+            .with_field(4, self.background)
+            .expect("validated conditional color")
     }
 }

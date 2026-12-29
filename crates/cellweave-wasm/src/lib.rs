@@ -775,3 +775,69 @@ mod styled_batch_abi {
         STATE.with_borrow(|s| assert_eq!(s.output, b"8"));
     }
 }
+
+#[unsafe(no_mangle)]
+pub extern "C" fn cw_display_style(row: u32, col: u32) -> *const u8 {
+    STATE.with_borrow_mut(|s| {
+        s.output.clear();
+        let Some(address) = Address::new(row, col) else {
+            return std::ptr::null();
+        };
+        for word in s.book.display_style(s.active, address).words() {
+            s.output.extend_from_slice(&word.to_le_bytes());
+        }
+        s.output.as_ptr()
+    })
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn cw_condition(
+    r1: u32,
+    c1: u32,
+    r2: u32,
+    c2: u32,
+    comparison: u32,
+    threshold: f64,
+    background: u32,
+) -> u32 {
+    let (Some(first), Some(last), Ok(op)) = (
+        Address::new(r1, c1),
+        Address::new(r2, c2),
+        u8::try_from(comparison),
+    ) else {
+        return 0;
+    };
+    let Some(rule) = cellweave_core::ConditionalRule::new(first, last, op, threshold, background)
+    else {
+        return 0;
+    };
+    STATE.with_borrow_mut(|s| u32::from(s.book.conditional_rule(s.active, rule).is_ok()))
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn cw_conditions_clear(r1: u32, c1: u32, r2: u32, c2: u32) -> u32 {
+    let (Some(first), Some(last)) = (Address::new(r1, c1), Address::new(r2, c2)) else {
+        return 0;
+    };
+    STATE.with_borrow_mut(|s| u32::from(s.book.clear_conditions(s.active, first, last).is_ok()))
+}
+#[cfg(test)]
+mod condition_abi {
+    use super::*;
+    #[test]
+    fn conditional_style_uses_calculated_number() {
+        cw_clear();
+        cw_input(1);
+        STATE.with_borrow_mut(|s| s.input[0] = b'5');
+        assert_eq!(cw_set(0, 0), 1);
+        assert_eq!(cw_condition(0, 0, 0, 0, 0, 4., 0x112233), 1);
+        assert_eq!(cw_condition(0, 0, 0, 0, 256, 4., 0), 0);
+        assert_eq!(cw_condition(0, 0, 0, 0, 0, f64::NAN, 0), 0);
+        assert_eq!(cw_condition(0, 0, u32::MAX, 0, 0, 4., 0), 0);
+        cw_display_style(0, 0);
+        STATE.with_borrow(|s| assert_eq!(s.output[16..20], [0x33, 0x22, 0x11, 0]));
+        assert!(cw_display_style(u32::MAX, 0).is_null());
+        assert_eq!(cw_conditions_clear(0, 0, u32::MAX, 0), 0);
+        assert_eq!(cw_conditions_clear(0, 0, 0, 0), 1);
+        cw_display_style(0, 0);
+        STATE.with_borrow(|s| assert_eq!(s.output[16..20], [0, 0, 0, 1]));
+    }
+}
