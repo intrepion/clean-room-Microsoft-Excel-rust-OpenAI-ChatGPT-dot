@@ -140,3 +140,14 @@ Omarchy ARM64 release build measured 6,088 / 6,200 / 6,156 µs for 1,000
 planning calls (about 6.1 µs per plan on that host). These are layout-only
 measurements, not browser rendering or PDF export measurements. The existing
 serial CI benchmark job also runs this workload three times.
+
+### v0.8 service analytics
+
+`cargo run --release --locked -p cellweave-workbook --example service_analysis_bench`
+uses the original 12-ticket dashboard and 64 deterministic edits, verifies
+conditional average/min/max, percentile, and positive/negative stacked data
+after each edit. Expected digest `8bdc6b3f8099e7c5`. On Omarchy ARM64,
+three release-only runs took 2,873 / 2,848 / 2,811 µs for all 64 edits and
+queries (roughly 44 µs per combined iteration). The existing serial CI
+benchmark job now includes this workload. It measures the shared Rust
+calculation/model path, not a UI frame or PDF generation.

@@ -17,6 +17,7 @@ mutants=[
  ('advanced_formulas.rs','multi_criteria','if !criterion.matches(&v) {','if criterion.matches(&v) {'),
  ('arrays.rs','spill_collision','!self.source.input(cell).is_empty() || state.children.contains_key(&cell)','state.children.contains_key(&cell)'),
  ('pivot.rs','pivot_sum','self.sum += n;','self.sum -= n;'),
+ ('lib.rs','boolean_function_inversion','return Ok(Value::Bool(name == "TRUE"));','return Ok(Value::Bool(name == "FALSE"));'),
  ('advanced_formulas.rs','conditional_minimum','self.total.min(number)','self.total.max(number)'),
  ('professional_formulas.rs','percentile_interpolation','numbers[high] * fraction','numbers[low] * fraction'),
  ('presentation.rs','stack_mixed_sign','&mut negative[i]','&mut positive[i]'),

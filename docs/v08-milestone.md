@@ -74,3 +74,35 @@ working-day and review-date calculations, synthetic holidays, and closed/open
 and above/below-target stacked columns/bars. It works offline and is covered
 by browser and XLSX round-trip tests. Regenerate with
 `python3 scripts/generate-service-analysis.py`.
+
+### Independent interoperability
+
+LibreOffice Calc on Omarchy opened the original exported service-analysis XLSX,
+forced recalculation, and verified the 13 dashboard results (North average 7,
+min 2, max 12, P90 11.9, median 7.5, correlation .237, 4 working days,
+review serial 46034, Watch and four ticket counts). Changing the region to
+South and one ticket to 15 hours produced average 10, min 5, max 15, Review.
+Calc resaved both native stacked chart types. Its resave used TRUE() in the
+IFS fallback, so we added zero-argument TRUE/FALSE support with a regression
+test rather than accepting stale cached output. Cellweave reimported the
+resave including both stacked charts, then recalculated South back to average
+8 and Watch after editing the same ticket. Microsoft Excel itself was not run.
+
+Optional independent reproduction (local LibreOffice/UNO only):
+
+```sh
+qa=$(mktemp -d)
+cargo run --locked -p cellweave-xlsx --example interop -- service "$qa/service.xlsx"
+python3 scripts/verify-service-analysis.py "$qa"
+cargo run --locked -p cellweave-xlsx --example interop -- verify-service "$qa/resaved.xlsx"
+```
+
+Local verification before the consolidated PR: 229 Rust tests; all six
+coverage gates (core 7667/7862 lines and 2216/2422 branches, WASM 100% both,
+XLSX 4478/4572 lines and 902/994 branches); 30/30 intentional mutants killed;
+Clippy and formatting; 60/60 browser checks at both root and Pages subpath.
+Real v0.7 artifact upgrade preserved multi-sheet formulas and print settings
+through offline reload. Native release-mode offscreen GL smoke verified all
+eight chart modes and deterministic redraw. npm audit found no vulnerabilities;
+Cargo audit reported only the pre-existing allowed ttf-parser maintenance
+warning. No new dependencies or downloadable releases.

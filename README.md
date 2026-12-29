@@ -18,6 +18,8 @@ An original, clean-room spreadsheet application inspired by the general capabili
 - Bounded standard XLSX interchange for supported cells, formulas, worksheets, styles and charts; [exact compatibility limits](docs/xlsx.md). Native desktop uses the same XLSX codec, with range editing, internal clipboard, variable row/column geometry, frozen/filter views, worksheet commands and all eight raw-wgpu chart previews. The web UI is still the leading client (system clipboard, UI controls, full font styling and autocomplete).
 - Original UI, no spreadsheet UI framework and no third-party calculation library.
 
+v0.8 adds conditional averages/extrema, decisions, percentile/quartile/correlation and working-day arithmetic, as well as an original service analysis workbook with stacked charts. The analysis sample and supported XLSX mappings are documented in [v0.8](docs/v08-milestone.md).
+
 The browser and desktop open legacy v1 and v2 workbooks; v3 preserves sparse presentation metadata; v4 preserves named ranges, tables and pivot definitions; v5 adds sparse worksheet layout, numeric validation and richer conditional formatting. Legacy iOS/Android candidate clients remain single-sheet and reject newer formats rather than silently discard sheets. Macros and collaboration are not implemented. v0.8 is a development milestone; public downloadable releases remain at the previous version until v1.0. See [desktop](crates/cellweave-desktop/README.md), [iOS/iPadOS](ios/README.md) and [Android](android/README.md) build instructions.
 
 [Native release candidate and signing plan](docs/releases.md) · [GitHub Releases](https://github.com/intrepion/clean-room-Microsoft-Excel-rust-OpenAI-ChatGPT-dot/releases)

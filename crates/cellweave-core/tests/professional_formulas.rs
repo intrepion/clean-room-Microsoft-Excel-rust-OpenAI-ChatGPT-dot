@@ -372,6 +372,10 @@ fn decision_formulas_only_evaluate_selected_branches() {
     let mut s = Sheet::default();
     for (formula, result) in [
         ("=IFS(FALSE,1/0,TRUE,42,TRUE,Z1)", n(42.)),
+        ("=IFS(FALSE(),1/0,TRUE(),42)", n(42.)),
+        ("=TRUE()", Value::Bool(true)),
+        ("=FALSE()", Value::Bool(false)),
+        ("=TRUE(1)", e(CellError::Parse)),
         ("=IFS(FALSE,1)", e(CellError::NotAvailable)),
         ("=IFS(TRUE)", e(CellError::Parse)),
         ("=IFS(1/0,1)", e(CellError::DivZero)),

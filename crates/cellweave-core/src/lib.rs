@@ -1073,6 +1073,13 @@ impl<'a> Parser<'a, '_, '_> {
     }
     fn function(&mut self, name: &str) -> Result<Value, CellError> {
         let name = name.to_ascii_uppercase();
+        // Spreadsheet interchange may spell Boolean literals as zero-argument functions.
+        if matches!(name.as_str(), "TRUE" | "FALSE") {
+            if !self.arguments()?.is_empty() {
+                return Err(CellError::Parse);
+            }
+            return Ok(Value::Bool(name == "TRUE"));
+        }
         if matches!(name.as_str(), "SUM" | "AVERAGE" | "MIN" | "MAX" | "COUNT") {
             return self.aggregate(&name).map(Value::Number);
         }
