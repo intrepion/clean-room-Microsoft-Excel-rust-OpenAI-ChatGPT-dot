@@ -81,9 +81,9 @@ fn dim(v: Value) -> Result<u32, CellError> {
     }
     Ok(n as u32)
 }
-pub(super) fn possible_array(input: &str) -> bool {
+pub(super) fn array_hints(input: &str) -> (bool, bool) {
     let Some(mut formula) = input.strip_prefix('=') else {
-        return false;
+        return (false, false);
     };
     let mut let_binding = false;
     let mut range_syntax = false;
@@ -116,18 +116,51 @@ pub(super) fn possible_array(input: &str) -> bool {
                 .iter()
                 .any(|name| token.eq_ignore_ascii_case(name))
             {
-                return true;
+                return (true, false);
             }
             let_binding |= token.eq_ignore_ascii_case("LET");
         }
         if rest.trim_start().starts_with('#')
             && token.as_bytes().last().is_some_and(u8::is_ascii_digit)
         {
-            return true;
+            return (true, false);
         }
         formula = rest;
     }
-    let_binding && range_syntax
+    (let_binding && range_syntax, let_binding && !range_syntax)
+}
+#[cfg(test)]
+fn possible_array(input: &str) -> bool {
+    array_hints(input).0
+}
+/// Only LET formulas indexed as potentially dependent on workbook names need
+/// this check. Skip string literals, sheet qualifiers and function identifiers.
+pub(super) fn let_uses_range(mut input: &str, book: &super::BookData, scope: SheetId) -> bool {
+    while !input.is_empty() {
+        let ch = input.chars().next().expect("nonempty");
+        if matches!(ch, '"' | '\'') {
+            input = &input[super::references::quoted_end(input, ch).unwrap_or(input.len())..];
+            continue;
+        }
+        let count = input
+            .bytes()
+            .take_while(|b| b.is_ascii_alphanumeric() || *b == b'_')
+            .count();
+        if count == 0 {
+            input = &input[ch.len_utf8()..];
+            continue;
+        }
+        let (token, rest) = input.split_at(count);
+        if !rest.trim_start().starts_with(['(', '!'])
+            && book
+                .named_range(scope, token)
+                .is_some_and(|(_, range)| range.area() > 1)
+        {
+            return true;
+        }
+        input = rest;
+    }
+    false
 }
 fn push_bounded(values: &mut Vec<Value>, value: Value, bytes: &mut usize) -> Result<(), CellError> {
     *bytes = bytes.saturating_add(weight(&value));
@@ -696,5 +729,106 @@ mod tests {
         assert!(possible_array("=A1#"));
         assert!(!possible_array("=A1+1"));
         assert!(possible_array("=sort(A1:A2)"));
+    }
+}
+
+#[cfg(test)]
+mod additional_array_edges {
+    use super::*;
+    use crate::{Sheet, Workbook};
+    fn a(s: &str) -> Address {
+        Address::parse(s).unwrap()
+    }
+    #[test]
+    fn array_comparison_concat_and_shape_errors_propagate() {
+        let mut sheet = Sheet::default();
+        let formulas = [
+            ("=SEQUENCE(3,2)+SEQUENCE(2,2)", CellError::Value),
+            ("=SEQUENCE(2,2)+SEQUENCE(2,3)", CellError::Value),
+            ("=SEQUENCE(2,3)+SEQUENCE(2,2)", CellError::Value),
+            ("=SORT(1 2)", CellError::Parse),
+            ("=FILTER(A2:Sheet2!A3,TRUE)", CellError::Ref),
+        ];
+        for (formula, error) in formulas {
+            sheet.set(a("Z1"), formula).unwrap();
+            assert_eq!(sheet.value(a("Z1")), Value::Error(error), "{formula}");
+        }
+        sheet.set(a("A1"), "=SORT(SEQUENCE(3))").unwrap();
+        assert_eq!(sheet.value(a("A3")), Value::Number(3.));
+        sheet
+            .set(a("C1"), "=UNIQUE(SEQUENCE(2,3,5,0),TRUE)")
+            .unwrap();
+        assert_eq!(sheet.value(a("C2")), Value::Number(5.));
+        assert_eq!(sheet.value(a("D1")), Value::Blank);
+        for (f, expected) in [
+            ("=(SEQUENCE(2)/0)>0", CellError::DivZero),
+            ("=0<(SEQUENCE(2)/0)", CellError::DivZero),
+            ("=(SEQUENCE(2)/0)&\"x\"", CellError::DivZero),
+            ("=\"x\"&(SEQUENCE(2)/0)", CellError::DivZero),
+        ] {
+            sheet.set(a("F1"), f).unwrap();
+            assert_eq!(sheet.value(a("F1")), Value::Error(expected), "{f}");
+        }
+        sheet.set(a("H1"), &"x".repeat(9000)).unwrap();
+        sheet.set(a("H2"), &"y".repeat(9000)).unwrap();
+        sheet.set(a("J1"), "=H1&H2").unwrap();
+        assert_eq!(sheet.value(a("J1")), Value::Error(CellError::Limit));
+        sheet.set(a("J1"), "=CONCAT(H1,H2)").unwrap();
+        assert_eq!(sheet.value(a("J1")), Value::Error(CellError::Limit));
+        sheet.set(a("J1"), "=SEQUENCE(600)&H1").unwrap();
+        assert_eq!(sheet.value(a("J1")), Value::Error(CellError::Limit));
+        let child = ArrayValue::new(1, 1, vec![Value::Number(1.)])
+            .unwrap()
+            .into_value();
+        assert_eq!(ArrayValue::new(1, 1, vec![child]), Err(CellError::Value));
+        assert!(!possible_array("=LET(x,unknown#,x)"));
+    }
+    #[test]
+    fn global_spill_limits_are_independent_of_sheet_cell_storage() {
+        let mut sheet = Sheet::default();
+        for c in 0..13 {
+            sheet
+                .set(Address::new(0, c).unwrap(), "=SEQUENCE(8192)")
+                .unwrap();
+        }
+        assert_eq!(sheet.value(a("A8192")), Value::Number(8192.));
+        assert_eq!(sheet.value(a("M1")), Value::Error(CellError::Limit));
+        let mut sheet = Sheet::default();
+        sheet.set(a("A1"), &"x".repeat(9000)).unwrap();
+        sheet.set(a("A2"), "=SEQUENCE(1,300)&A1").unwrap();
+        sheet.set(a("A3"), "=SEQUENCE(1,300)&A1").unwrap();
+        assert!(matches!(sheet.value(a("A2")), Value::Text(_)));
+        assert_eq!(sheet.value(a("A3")), Value::Error(CellError::Limit));
+        let mut sheet = Sheet::default();
+        for c in 0..257 {
+            sheet
+                .set(Address::new(0, c).unwrap(), "=SEQUENCE(1)")
+                .unwrap();
+        }
+        assert_eq!(sheet.value(a("A1")), Value::Error(CellError::Limit));
+        sheet.set(Address::new(0, 256).unwrap(), "").unwrap();
+        assert_eq!(sheet.value(a("A1")), Value::Number(1.));
+    }
+    #[test]
+    fn named_and_table_array_sources_and_collision_policy() {
+        let mut w = Workbook::default();
+        let id = w.first_sheet();
+        let other = w.add_sheet("Other").unwrap();
+        w.set(id, a("A1"), "Amount").unwrap();
+        w.set(id, a("A2"), "3").unwrap();
+        w.set(id, a("A3"), "8").unwrap();
+        w.define_name("Revenue", None, id, CellRange::new(a("A2"), a("A3")))
+            .unwrap();
+        w.define_table("Sales", id, CellRange::new(a("A1"), a("A3")))
+            .unwrap();
+        w.set(other, a("A1"), "=SORT(Revenue)").unwrap();
+        assert_eq!(w.value(other, a("A2")), Value::Number(8.));
+        w.set(other, a("C1"), "=FILTER(Revenue,Revenue>3)").unwrap();
+        assert_eq!(w.value(other, a("C1")), Value::Number(8.));
+        w.set(id, a("A2"), "=SEQUENCE(2)").unwrap();
+        assert_eq!(w.value(id, a("A2")), Value::Error(CellError::Spill));
+        w.set(other, a("D1"), "=FILTER(Sheet1!B1:Other!B2,TRUE)")
+            .unwrap();
+        assert_eq!(w.value(other, a("D1")), Value::Error(CellError::Ref));
     }
 }

@@ -11,9 +11,13 @@ mutants=[
  ('lib.rs','criteria_inversion','if !criteria.matches(&value) {','if criteria.matches(&value) {'),
  ('lib.rs','lookup_mismatch','compare_values(&needle, &value).is_eq()', 'compare_values(&needle, &value).is_ne()'),
  ('references.rs','cut_reference_offset','self.source.translate(address, self.target),','address,'),
- ('workbook.rs','sort_direction','if descending { order.reverse() } else { order }','if descending { order } else { order.reverse() }'),
- ('workbook.rs','filter_inversion','!v.to_string().eq_ignore_ascii_case(rule.query())','v.to_string().eq_ignore_ascii_case(rule.query())'),
+ ('workbook.rs','sort_direction','if *descending { order.reverse() } else { order }','if *descending { order } else { order.reverse() }'),
+ ('presentation.rs','filter_inversion','return v.to_string().eq_ignore_ascii_case(query);','return !v.to_string().eq_ignore_ascii_case(query);'),
  ('lib.rs','validation_bypass','is_some_and(|rule| !rule.allows(input))','is_some_and(|rule| false && !rule.allows(input))'),
+ ('advanced_formulas.rs','multi_criteria','if !criterion.matches(&v) {','if criterion.matches(&v) {'),
+ ('arrays.rs','spill_collision','!self.source.input(cell).is_empty() || state.children.contains_key(&cell)','state.children.contains_key(&cell)'),
+ ('pivot.rs','pivot_sum','self.sum += n;','self.sum -= n;'),
+ ('printing.rs','manual_page_break','breaks.binary_search(&i).is_ok()','breaks.binary_search(&i).is_err()'),
  ('lib.rs','wrong_worksheet','let sheet = self.ctx.source.resolve(&name).ok_or(CellError::Ref)?;','let sheet = default;'),
 ]
 out=root/'target/mutation'

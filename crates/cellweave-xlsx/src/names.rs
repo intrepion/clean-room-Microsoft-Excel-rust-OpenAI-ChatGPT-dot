@@ -238,3 +238,30 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod print_area_errors {
+    use super::*;
+    use crate::parse_xml;
+    #[test]
+    fn multi_area_duplicate_and_wrong_scope_print_names_are_rejected() {
+        let mut sheets = vec![
+            (1, "One".into(), Sheet::default()),
+            (2, "Two".into(), Sheet::default()),
+        ];
+        let a =
+            r#"<definedName name="_xlnm.Print_Area" localSheetId="0">One!$A$1:$B$9</definedName>"#;
+        for items in [
+            format!("{a}{a}"),
+            a.replace("localSheetId=\"0\"", "localSheetId=\"1\""),
+            a.replace("One!$A$1:$B$9", "One!$A$1,One!$C$2"),
+            a.replace("localSheetId=\"0\"", "localSheetId=\"2\""),
+        ] {
+            let root = parse_xml(&format!(
+                "<workbook><definedNames>{items}</definedNames></workbook>"
+            ))
+            .unwrap();
+            assert!(read_print_areas(&root, &mut sheets).is_err());
+        }
+    }
+}

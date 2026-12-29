@@ -158,6 +158,7 @@ fn finite(n: f64) -> Result<f64, CellError> {
 pub struct Sheet {
     cells: BTreeMap<Address, String>,
     array_candidates: BTreeSet<Address>,
+    named_let_candidates: BTreeSet<Address>,
     bytes: usize,
     presentation: presentation::Presentation,
 }
@@ -294,10 +295,16 @@ impl Sheet {
             return Err(CellError::Limit);
         }
         self.bytes = bytes;
-        if arrays::possible_array(input) {
+        let (direct, named) = arrays::array_hints(input);
+        if direct {
             self.array_candidates.insert(address);
         } else {
             self.array_candidates.remove(&address);
+        }
+        if named {
+            self.named_let_candidates.insert(address);
+        } else {
+            self.named_let_candidates.remove(&address);
         }
         if input.is_empty() {
             self.cells.remove(&address);
@@ -350,9 +357,14 @@ impl<'s> Source<'s> {
         }
     }
     fn array_candidates(self, sheet: SheetId) -> impl Iterator<Item = Address> + 's {
-        self.sheet(sheet)
-            .into_iter()
-            .flat_map(|s| s.array_candidates.iter().copied())
+        self.sheet(sheet).into_iter().flat_map(move |s| {
+            s.array_candidates
+                .iter()
+                .copied()
+                .chain(s.named_let_candidates.iter().copied().filter(
+                move |a| matches!(self,Self::Book(book) if book.named_array_candidate(sheet,*a)),
+            ))
+        })
     }
     fn all_array_candidates(self) -> std::vec::IntoIter<CellRef> {
         match self {
@@ -371,6 +383,7 @@ impl<'s> Source<'s> {
     fn is_array_candidate(self, a: CellRef) -> bool {
         self.sheet(a.sheet)
             .is_some_and(|s| s.array_candidates.contains(&a.address))
+            || matches!(self,Self::Book(book) if book.named_array_candidate(a.sheet,a.address))
     }
     fn spill_blocked(self, id: SheetId, range: CellRange) -> bool {
         self.sheet(id)
@@ -952,7 +965,7 @@ impl<'a> Parser<'a, '_, '_> {
                 ')' if depth == 0 => {
                     let last = source[start..i].trim();
                     if !last.is_empty() || !args.is_empty() {
-                        if last.is_empty() {
+                        if last.is_empty() || args.len() >= 256 {
                             return Err(CellError::Parse);
                         }
                         args.push(last);
@@ -1107,6 +1120,13 @@ impl<'a> Parser<'a, '_, '_> {
         } else {
             (field, 0)
         };
+        if mode == 1
+            && (sheet != self.sheet
+                || !table.contains(self.origin)
+                || self.origin.row == table.first().row)
+        {
+            return Err(CellError::Value);
+        }
         let mut found = None;
         for col in table.first().col..=table.last().col {
             let address = Address {
@@ -1120,12 +1140,6 @@ impl<'a> Parser<'a, '_, '_> {
         }
         let col = found.ok_or(CellError::Ref)?;
         let (first, last) = if mode == 1 {
-            if sheet != self.sheet
-                || !table.contains(self.origin)
-                || self.origin.row == table.first().row
-            {
-                return Err(CellError::Value);
-            }
             (self.origin.row, self.origin.row)
         } else if mode == 2 {
             if !totals {

@@ -74,3 +74,20 @@ The browser tests download and reopen actual binary workbooks. See
 [xlsx.md](xlsx.md) for supported features and interoperability checks.
 The native desktop uses the same XLSX codec; file actions test confirmation,
 invalid-file rollback, formatted value preservation and non-overwrite saves.
+
+### v0.4 analytics and print verification
+
+The expanded mutation smoke gate detects 16 intentional faults, including
+multi-criteria inversion, overwrite of spill blockers, incorrect pivot sums,
+and missing/manual page breaks. Existing sort/filter mutations follow the
+refactored code paths. The independent spreadsheet fixture can be generated
+with `cargo run --locked --release -p cellweave-xlsx --example interop_fixture -- /tmp/cellweave-interop.xlsx`
+(or append `dynamic` for dynamic arrays; the exporter refuses to overwrite an
+existing file). For PDF preview, the browser integration test generates a
+four-page A4 landscape PDF and checks its page count. The Omarchy run also
+checked PDF dimensions and calculated text with Poppler tools.
+
+Measured local v0.4 Rust coverage: core 6068/6221 lines (97.54%) and 1697/1846
+branches (91.93%); XLSX 3009/3076 lines (97.82%) and 639/690 branches (92.61%);
+WASM 1914/1914 and 184/184; workbook 988/1004 and 76/82; desktop
+1116/1126 and 168/168; mobile 130/130 and 12/12. All existing gates passed.

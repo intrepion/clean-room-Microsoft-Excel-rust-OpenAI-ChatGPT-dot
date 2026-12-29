@@ -2313,3 +2313,334 @@ fn disjoint_formatting_is_one_transaction_and_no_inputs_change() {
     assert_eq!(w.input(id, a("B1")), "");
     assert_eq!(w.sheet(id).unwrap().style(a("B1")).words()[0], 2);
 }
+
+#[test]
+fn advanced_formula_edge_cases_preserve_error_semantics() {
+    use cellweave_core::CellRange;
+    let mut w = Workbook::default();
+    let id = w.first_sheet();
+    let other = w.add_sheet("Other").unwrap();
+    let r = |x, y| CellRange::new(a(x), a(y));
+    for (a1, v) in [
+        ("A1", "5"),
+        ("A2", "2"),
+        ("A3", "3"),
+        ("B1", "12"),
+        ("B2", "4"),
+        ("B3", "8"),
+        ("J1", "Header"),
+        ("J2", "4"),
+        ("K1", "Other"),
+        ("K2", "8"),
+    ] {
+        w.set(id, a(a1), v).unwrap();
+    }
+    w.define_name("Revenue", None, id, r("A1", "A3")).unwrap();
+    w.define_name("Huge", None, id, r("A1", "XFD1048576"))
+        .unwrap();
+    w.define_table("ReportTable", id, r("J1", "K2")).unwrap();
+    for (formula, expected) in [
+        ("=MATCH(4,A1:B3,1)", Value::Error(CellError::Value)),
+        ("=MATCH(6,A1:A3,1)", Value::Number(1.)),
+        ("=MATCH(1,A2:A3,-1)", Value::Number(1.)),
+        ("=Revenue", Value::Error(CellError::Value)),
+        ("=SUM(Huge)", Value::Error(CellError::Limit)),
+        ("=INDEX(Huge,1)", Value::Error(CellError::Limit)),
+        ("=INDEX(Revenue+1,1)", Value::Error(CellError::Ref)),
+        (
+            r#"=SUMIF(A1:A2,">0",A1:B2)"#,
+            Value::Error(CellError::Value),
+        ),
+        ("=XLOOKUP(2,A1:A2,A1:B2)", Value::Error(CellError::Value)),
+        ("=INDEX(A1:Other!B2,1)", Value::Error(CellError::Ref)),
+        (r#"=COUNTIF(A1:A3,"1e309")"#, Value::Number(0.)),
+        ("=LET(Revenue,10,SUM(Revenue))", Value::Number(10.)),
+        ("=FALSE", Value::Bool(false)),
+    ] {
+        w.set(id, a("G1"), formula).unwrap();
+        assert_eq!(w.value(id, a("G1")), expected, "{formula}");
+    }
+    for formula in [
+        format!("=LET({},1,1)", "x".repeat(129)),
+        format!("=CONCAT({})", vec!["1"; 257].join(",")),
+        format!("=CONCAT({})", vec!["1"; 258].join(",")),
+        format!("=FILTER({}1{},1)", "[".repeat(65), "]".repeat(65)),
+        format!("=IF({}1{},1,0)", "(".repeat(65), ")".repeat(65)),
+    ] {
+        w.set(id, a("G1"), &formula).unwrap();
+        assert!(matches!(w.value(id, a("G1")), Value::Error(_)), "{formula}");
+    }
+    w.set(other, a("A1"), "=ReportTable[@Header]").unwrap();
+    assert_eq!(w.value(other, a("A1")), Value::Error(CellError::Value));
+    w.set(id, a("K1"), "=ReportTable[@Header]").unwrap();
+    assert_eq!(w.value(id, a("K1")), Value::Error(CellError::Value));
+    assert_eq!(Value::Bool(false).to_string(), "FALSE");
+    // Expanding Unicode uppercase can exceed the byte limit.
+    w.set(id, a("G2"), &"ŉ".repeat(8000)).unwrap();
+    w.set(id, a("G1"), "=UPPER(G2)").unwrap();
+    assert_eq!(w.value(id, a("G1")), Value::Error(CellError::Limit));
+    // Deep cell chains are bounded independently of expression nesting.
+    let edits = (1..=70)
+        .map(|i| {
+            (
+                a(&format!("M{i}")),
+                if i == 70 {
+                    "1".into()
+                } else {
+                    format!("=M{}", i + 1)
+                },
+            )
+        })
+        .collect::<Vec<_>>();
+    w.set_many(id, &edits).unwrap();
+    assert_eq!(w.value(id, a("M1")), Value::Error(CellError::Limit));
+}
+#[test]
+fn named_table_pivot_metadata_limits_and_cross_sheet_repairs() {
+    use cellweave_core::{
+        Axis, CellRange, MAX_NAMES, MAX_PIVOTS, MAX_TABLES, NamedRange, PivotSpec, Sheet,
+        TableSpec, WorkbookEditError,
+    };
+    let mut w = Workbook::default();
+    let id = w.first_sheet();
+    let other = w.add_sheet("Other").unwrap();
+    let r = |x, y| CellRange::new(a(x), a(y));
+    let name = NamedRange {
+        name: "NameOne".into(),
+        scope: None,
+        sheet: id,
+        range: r("A1", "A1"),
+    };
+    let p = PivotSpec {
+        name: "PivotOne".into(),
+        sheet: id,
+        range: r("A1", "B2"),
+        row_group: 0,
+        column_group: None,
+        value: 1,
+        aggregate: 0,
+        filter: None,
+        table: None,
+    };
+    let make_sheets = || vec![(id, "Sheet1".into(), Sheet::default())];
+    assert!(
+        Workbook::from_sheets_with_analytics(
+            make_sheets(),
+            vec![name.clone(); MAX_NAMES + 1],
+            vec![],
+            vec![]
+        )
+        .is_err()
+    );
+    assert!(
+        Workbook::from_sheets_with_analytics(
+            make_sheets(),
+            vec![],
+            vec![],
+            vec![p.clone(); MAX_PIVOTS + 1]
+        )
+        .is_err()
+    );
+    assert!(
+        Workbook::from_sheets_with_analytics(
+            make_sheets(),
+            vec![],
+            vec![],
+            vec![p.clone(), p.clone()]
+        )
+        .is_err()
+    );
+    let table = TableSpec {
+        name: "TableOne".into(),
+        sheet: id,
+        range: r("A1", "B2"),
+        totals: false,
+    };
+    assert!(
+        Workbook::from_sheets_with_analytics(
+            make_sheets(),
+            vec![],
+            vec![table.clone(); MAX_TABLES + 1],
+            vec![]
+        )
+        .is_err()
+    );
+    for i in 0..MAX_NAMES {
+        w.define_name(&format!("_name_{i}"), None, id, r("A1", "A1"))
+            .unwrap();
+    }
+    assert_eq!(
+        w.define_name("_overflow", None, id, r("A1", "A1")),
+        Err(WorkbookEditError::Limit)
+    );
+    w.define_name("_name_0", None, id, r("A1", "A1")).unwrap();
+    w.define_name("_name_0", None, id, r("B1", "B1")).unwrap();
+    assert!(w.define_table("_name_0", id, r("A1", "B2")).is_err());
+    for i in 0..MAX_PIVOTS {
+        w.define_pivot(PivotSpec {
+            name: format!("Pivot {i}"),
+            ..p.clone()
+        })
+        .unwrap();
+    }
+    assert_eq!(w.define_pivot(p.clone()), Err(WorkbookEditError::Limit));
+    w.remove_pivot("Pivot 0").unwrap();
+    assert!(
+        w.define_pivot(PivotSpec {
+            name: "Bad\nName".into(),
+            ..p.clone()
+        })
+        .is_err()
+    );
+    // A name on a different worksheet is unaffected by structural edits.
+    w.remove_name("_name_1", None).unwrap();
+    w.define_name("_other", Some(other), other, r("A1", "A1"))
+        .unwrap();
+    w.edit_axis(id, Axis::Row, 1, true).unwrap();
+    assert_eq!(
+        w.named_ranges().find(|n| n.name == "_other").unwrap().sheet,
+        other
+    );
+    w.remove_name("_name_2", None).unwrap();
+    w.define_name("_far", None, id, r("XFD1048576", "XFD1048576"))
+        .unwrap();
+    assert!(w.edit_axis(id, Axis::Row, 0, true).is_err());
+    w.remove_name("_far", None).unwrap();
+    w.delete_sheet(other).unwrap();
+    assert!(w.named_ranges().all(|n| n.scope != Some(other)));
+    // Create a dense set of valid disjoint tables using only short headers.
+    let mut t = Workbook::default();
+    let id = t.first_sheet();
+    let other = t.add_sheet("Other").unwrap();
+    for i in 0..MAX_TABLES {
+        let row = i as u32 * 3;
+        let h = Address::new(row, 0).unwrap();
+        t.set(id, h, "Amount").unwrap();
+        let extent = CellRange::new(h, Address::new(row + 1, 0).unwrap());
+        t.define_table(&format!("_table_{i}"), id, extent).unwrap();
+    }
+    t.set(id, a("D1"), "Amount").unwrap();
+    assert_eq!(
+        t.define_table("_overflow", id, r("D1", "D2")),
+        Err(WorkbookEditError::Limit)
+    );
+    t.remove_table("_table_63").unwrap();
+    assert_eq!(
+        t.define_table("_overlap", id, r("A1", "A2")),
+        Err(WorkbookEditError::DuplicateName)
+    );
+    t.set(id, a("D1"), &"x".repeat(129)).unwrap();
+    assert!(t.define_table("_long", id, r("D1", "D2")).is_err());
+    t.set(id, a("D1"), "Amount").unwrap();
+    t.define_table("_fresh", id, r("D1", "D2")).unwrap();
+    assert_eq!(
+        t.move_range(id, r("D1", "D2"), id, a("A1")),
+        Err(WorkbookEditError::PartialReference)
+    );
+    t.move_range(id, r("D1", "D2"), other, a("A1")).unwrap();
+    assert!(t.tables().any(|t| t.sheet == other));
+    t.edit_axis(id, Axis::Row, 1, false).unwrap();
+    assert!(!t.tables().any(|t| t.name == "_table_0"));
+    t.edit_axis(other, Axis::Column, 0, false).unwrap();
+    assert!(!t.tables().any(|t| t.name == "_fresh"));
+}
+#[test]
+fn bounded_data_tools_and_metadata_conflicts() {
+    use cellweave_core::{Axis, CellRange, FilterRule, PivotSpec, WorkbookEditError};
+    let mut w = Workbook::default();
+    let id = w.first_sheet();
+    let other = w.add_sheet("Other").unwrap();
+    let r = |x, y| CellRange::new(a(x), a(y));
+    w.set(id, a("A1"), "Group").unwrap();
+    w.set(id, a("B1"), "Value").unwrap();
+    w.set(id, a("A2"), "East").unwrap();
+    w.set(id, a("B2"), "1").unwrap();
+    let p = PivotSpec {
+        name: "P".into(),
+        sheet: id,
+        range: r("A1", "B2"),
+        row_group: 0,
+        column_group: None,
+        value: 1,
+        aggregate: 0,
+        filter: None,
+        table: None,
+    };
+    w.define_pivot(p.clone()).unwrap();
+    assert_eq!(
+        w.edit_axis(id, Axis::Column, 1, false),
+        Err(WorkbookEditError::PartialReference)
+    );
+    w.edit_axis(other, Axis::Column, 0, true).unwrap();
+    w.edit_axis(id, Axis::Row, 0, false).unwrap();
+    assert!(w.pivot_spec("P").is_err());
+    w.undo().unwrap();
+    w.merge(other, r("A1", "B1")).unwrap();
+    assert_eq!(
+        w.materialize_pivot("P", other, a("A1")),
+        Err(WorkbookEditError::PartialReference)
+    );
+    w.set(other, a("D1"), "a,b").unwrap();
+    w.merge(other, r("E1", "F1")).unwrap();
+    assert!(w.text_to_columns(other, r("D1", "D1"), ',').is_err());
+    w.set(id, a("B2"), "text").unwrap();
+    w.filter(
+        id,
+        Some(FilterRule::advanced(r("A1", "B2"), vec![(1, 1, "3".into())]).unwrap()),
+    )
+    .unwrap();
+    assert_eq!(w.hidden_rows(id).unwrap(), vec![1]);
+    assert!(
+        FilterRule::advanced(r("A1", "L2"), (0..9).map(|i| (i, 0, "a".into())).collect()).is_none()
+    );
+    w.set(id, a("M1"), &"x".repeat(9000)).unwrap();
+    let edits = (1..=600)
+        .map(|i| (a(&format!("N{i}")), "=M1".to_owned()))
+        .collect::<Vec<_>>();
+    w.set_many(id, &edits).unwrap();
+    assert_eq!(
+        w.sort_rows_by(id, r("N1", "N600"), &[(13, false)]),
+        Err(WorkbookEditError::Limit)
+    );
+    w.set(id, a("P1"), &"a".repeat(9000)).unwrap();
+    assert_eq!(
+        w.replace_all(id, "a", "aaa", true),
+        Err(WorkbookEditError::Limit)
+    );
+}
+
+#[test]
+fn let_named_array_is_discovered_and_partial_spill_moves_are_rejected() {
+    use cellweave_core::{CellRange, WorkbookEditError};
+    let mut w = Workbook::default();
+    let id = w.first_sheet();
+    let r = |x, y| CellRange::new(a(x), a(y));
+    w.set(id, a("A1"), "4").unwrap();
+    w.set(id, a("A2"), "8").unwrap();
+    w.set(id, a("C1"), "=LET(values,Revenue,values)").unwrap();
+    assert!(matches!(w.value(id, a("C1")), Value::Error(_)));
+    w.define_name("Revenue", None, id, r("A1", "A2")).unwrap();
+    assert_eq!(w.value(id, a("C2")), Value::Number(8.));
+    assert_eq!(w.spill_shape(id, a("C1")), Some((2, 1)));
+    assert_eq!(
+        w.move_range(id, r("C1", "C1"), id, a("E1")),
+        Err(WorkbookEditError::PartialReference)
+    );
+    w.set(id, a("F1"), "1").unwrap();
+    assert_eq!(
+        w.move_range(id, r("F1", "F1"), id, a("C1")),
+        Err(WorkbookEditError::PartialReference)
+    );
+    w.move_range(id, r("C1", "C2"), id, a("E1")).unwrap();
+    assert_eq!(w.value(id, a("E2")), Value::Number(8.));
+    w.set(id, a("A2"), "12").unwrap();
+    assert_eq!(w.value(id, a("E2")), Value::Number(12.));
+    w.remove_name("Revenue", None).unwrap();
+    assert_eq!(w.value(id, a("E2")), Value::Blank);
+    // A quoted name is not a reference; and scalar LETs do not enter the spill index.
+    w.define_name("Revenue", None, id, r("A1", "A2")).unwrap();
+    w.set(id, a("G1"), r#"=LET(x,"Revenue",x)"#).unwrap();
+    assert_eq!(w.value(id, a("G1")), Value::Text("Revenue".into()));
+    w.set(id, a("G2"), "=LET(local,2,local*3)").unwrap();
+    assert_eq!(w.value(id, a("G2")), Value::Number(6.));
+}
