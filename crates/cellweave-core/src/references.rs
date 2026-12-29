@@ -72,6 +72,12 @@ pub fn translate_formula(input: &str, rows: i32, cols: i32) -> String {
             continue;
         }
         let first = rest.chars().next().unwrap();
+        if first == '[' {
+            let end = bracket_end(rest);
+            out.push_str(&rest[..end]);
+            rest = &rest[end..];
+            continue;
+        }
         if matches!(first, '\'' | '"') {
             // Quotes are doubled within sheet names and string literals.
             let mut chars = rest[first.len_utf8()..].char_indices().peekable();
@@ -231,6 +237,22 @@ fn word_len(input: &str) -> usize {
         .take_while(|b| b.is_ascii_alphanumeric() || matches!(*b, b'$' | b'_'))
         .count()
 }
+pub(super) fn bracket_end(input: &str) -> usize {
+    let mut depth = 0;
+    for (i, c) in input.char_indices() {
+        match c {
+            '[' => depth += 1,
+            ']' => {
+                depth -= 1;
+                if depth == 0 {
+                    return i + 1;
+                }
+            }
+            _ => {}
+        }
+    }
+    input.len()
+}
 pub(super) fn quoted_end(input: &str, quote: char) -> Option<usize> {
     let mut chars = input[1..].char_indices().peekable();
     while let Some((i, ch)) = chars.next() {
@@ -305,6 +327,12 @@ pub(super) fn rewrite_axis(input: &str, local: &str, target: &str, edit: &AxisEd
             continue;
         }
         let first = rest.chars().next().unwrap();
+        if first == '[' {
+            let end = bracket_end(rest);
+            out.push_str(&rest[..end]);
+            rest = &rest[end..];
+            continue;
+        }
         // Preserve string literals; qualified single quotes are parsed by span.
         if first == '"' {
             let end = quoted_end(rest, '"').unwrap_or(rest.len());
@@ -556,6 +584,12 @@ pub(super) fn rewrite_move(
             continue;
         }
         let first = rest.chars().next().unwrap();
+        if first == '[' {
+            let end = bracket_end(rest);
+            out.push_str(&rest[..end]);
+            rest = &rest[end..];
+            continue;
+        }
         if first == '"' {
             let end = quoted_end(rest, '"').unwrap_or(rest.len());
             out.push_str(&rest[..end]);

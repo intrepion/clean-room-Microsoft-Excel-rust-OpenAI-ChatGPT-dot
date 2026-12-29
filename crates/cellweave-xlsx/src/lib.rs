@@ -510,6 +510,10 @@ fn add_part(
         .map_err(|_| XlsxError::Package)
 }
 pub fn encode_xlsx(book: &Workbook) -> Result<Vec<u8>> {
+    if book.tables().next().is_some() {
+        // Until OOXML table parts are implemented, never discard table metadata.
+        return Err(XlsxError::Unsupported);
+    }
     use fmt::Write as _;
     let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
     let mut total = 0;
