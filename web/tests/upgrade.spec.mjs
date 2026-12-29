@@ -3,6 +3,17 @@ import {createServer} from 'node:http';
 import {readFile} from 'node:fs/promises';
 import {resolve,extname,sep} from 'node:path';
 
+async function savedSnapshot(page){
+ return await page.evaluate(()=>new Promise((resolve,reject)=>{
+  const req=indexedDB.open('cellweave-workbooks',1);
+  req.onerror=()=>reject(req.error);
+  req.onsuccess=()=>{
+   const db=req.result,tx=db.transaction('workbooks','readonly'),get=tx.objectStore('workbooks').get(document.body.dataset.base.replace(/\/?$/,'/'));
+   get.onsuccess=()=>resolve(JSON.parse(get.result.saved));
+   get.onerror=()=>reject(get.error);tx.oncomplete=()=>db.close();
+  };
+ }));
+}
 // Model the previous install's stable-WASM cache and network-first navigation.
 // The deliberately incompatible old engine must not be returned to the new shell.
 test('existing v1 service worker upgrades to fresh engine without clearing data',async({page,context,baseURL})=>{
@@ -41,9 +52,9 @@ test('existing v1 service worker upgrades to fresh engine without clearing data'
   await expect(page.getByRole('button',{name:'Add sheet'})).toBeEnabled();
   await expect(page.locator('td[data-r="0"][data-c="2"]')).toHaveText('12');
   await page.getByLabel('Worksheet name').fill('Data');await page.getByRole('button',{name:'Add sheet'}).click();
-  await page.getByRole('button',{name:'Save locally'}).click();
+  await page.getByRole('button',{name:'Save locally'}).click();await expect(page.locator('#result')).toContainText('saved locally');
   expect(await page.evaluate(()=>localStorage.getItem('cellweave.workbook.v1'))).toBe(fixture);
-  expect(await page.evaluate(()=>JSON.parse(localStorage.getItem('cellweave.workbook.v2')).sheets.length)).toBe(2);
+  expect((await savedSnapshot(page)).sheets.length).toBe(2);
   await expect(page.locator('#runtime')).toHaveText('Offline ready',{timeout:20000});
   await context.setOffline(true);await page.reload();await expect(page.getByRole('button',{name:'Data',exact:true})).toBeVisible();
   await page.getByRole('button',{name:'Sheet1',exact:true}).click();await expect(page.locator('td[data-r="0"][data-c="2"]')).toHaveText('12');

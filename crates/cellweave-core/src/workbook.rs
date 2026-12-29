@@ -1969,6 +1969,53 @@ impl Workbook {
             .find(|(_, text)| contains(text))
             .map(|(a, _)| a))
     }
+    /// Workbook order, then row-major occupied cells; wrap back to the anchor.
+    pub fn find_next_workbook(
+        &self,
+        id: SheetId,
+        query: &str,
+        after: Address,
+        case_sensitive: bool,
+    ) -> Result<Option<(SheetId, Address)>, WorkbookEditError> {
+        let Some(index) = self.data.sheets.iter().position(|s| s.id == id) else {
+            return Err(WorkbookEditError::MissingSheet);
+        };
+        if query.is_empty() || query.len() > super::MAX_INPUT {
+            return Err(WorkbookEditError::Limit);
+        }
+        let query = if case_sensitive {
+            query.to_owned()
+        } else {
+            query.to_ascii_lowercase()
+        };
+        let matches = |text: &str| {
+            if case_sensitive {
+                text.contains(&query)
+            } else {
+                text.to_ascii_lowercase().contains(&query)
+            }
+        };
+        let current = &self.data.sheets[index].sheet;
+        if let Some((address, _)) = current
+            .cells()
+            .find(|(a, text)| *a > after && matches(text))
+        {
+            return Ok(Some((id, address)));
+        }
+        for named in self.data.sheets[index + 1..]
+            .iter()
+            .chain(&self.data.sheets[..index])
+        {
+            if let Some((address, _)) = named.sheet.cells().find(|(_, text)| matches(text)) {
+                return Ok(Some((named.id, address)));
+            }
+        }
+        Ok(current
+            .cells()
+            .find(|(a, text)| *a <= after && matches(text))
+            .map(|(address, _)| (id, address)))
+    }
+
     /// Replace literal occurrences across occupied raw inputs, not displayed
     /// calculated text. The entire operation validates before changing cells.
     pub fn replace_all(
@@ -1979,49 +2026,33 @@ impl Workbook {
         case_sensitive: bool,
     ) -> Result<usize, WorkbookEditError> {
         let sheet = self.sheet(id).ok_or(WorkbookEditError::MissingSheet)?;
-        if query.is_empty()
-            || query.len() > super::MAX_INPUT
-            || replacement.len() > super::MAX_INPUT
-        {
-            return Err(WorkbookEditError::Limit);
-        }
-        let needle = if case_sensitive {
-            query.to_owned()
-        } else {
-            query.to_ascii_lowercase()
-        };
-        let mut edits = Vec::new();
-        let mut total = 0;
-        for (address, raw) in sheet.cells() {
-            let folded = if case_sensitive {
-                raw.to_owned()
-            } else {
-                raw.to_ascii_lowercase()
-            };
-            if !folded.contains(&needle) {
-                continue;
-            }
-            let mut changed = String::new();
-            let mut start = 0;
-            for (i, _) in folded.match_indices(&needle) {
-                if changed.len() + i - start + replacement.len() > super::MAX_INPUT {
-                    return Err(WorkbookEditError::Limit);
-                }
-                changed.push_str(&raw[start..i]);
-                changed.push_str(replacement);
-                start = i + needle.len();
-            }
-            changed.push_str(&raw[start..]);
-            total += changed.len();
-            if changed.len() > super::MAX_INPUT || total > MAX_BOOK_INPUT {
-                return Err(WorkbookEditError::Limit);
-            }
-            if changed != raw {
-                edits.push((address, changed));
-            }
-        }
+        let edits = replacement_edits(sheet, query, replacement, case_sensitive)?;
         let count = edits.len();
+        let edits = edits
+            .into_iter()
+            .map(|(a, _, v)| (a, v))
+            .collect::<Vec<_>>();
         self.set_many(id, &edits)?;
+        Ok(count)
+    }
+    /// Replace raw inputs on all sheets, validating every sheet before an
+    /// atomic workbook history entry. No new addresses or table rows are added.
+    pub fn replace_all_workbook(
+        &mut self,
+        query: &str,
+        replacement: &str,
+        case_sensitive: bool,
+    ) -> Result<usize, WorkbookEditError> {
+        let mut staged = self.data.clone();
+        let mut count = 0;
+        for named in &mut staged.sheets {
+            let edits = replacement_edits(&named.sheet, query, replacement, case_sensitive)?;
+            count += edits.len();
+            apply_batch(&mut named.sheet, &edits, true).map_err(|_| WorkbookEditError::Limit)?;
+        }
+        if count > 0 {
+            self.structure(staged)?;
+        }
         Ok(count)
     }
 
@@ -2869,6 +2900,53 @@ impl Workbook {
         self.undo.push_back(change);
         Ok(())
     }
+}
+
+fn replacement_edits(
+    sheet: &Sheet,
+    query: &str,
+    replacement: &str,
+    case_sensitive: bool,
+) -> Result<Vec<(Address, String, String)>, WorkbookEditError> {
+    if query.is_empty() || query.len() > super::MAX_INPUT || replacement.len() > super::MAX_INPUT {
+        return Err(WorkbookEditError::Limit);
+    }
+    let needle = if case_sensitive {
+        query.to_owned()
+    } else {
+        query.to_ascii_lowercase()
+    };
+    let mut edits = Vec::new();
+    let mut total = 0;
+    for (address, raw) in sheet.cells() {
+        let folded = if case_sensitive {
+            raw.to_owned()
+        } else {
+            raw.to_ascii_lowercase()
+        };
+        if !folded.contains(&needle) {
+            continue;
+        }
+        let mut changed = String::new();
+        let mut start = 0;
+        for (i, _) in folded.match_indices(&needle) {
+            if changed.len() + i - start + replacement.len() > super::MAX_INPUT {
+                return Err(WorkbookEditError::Limit);
+            }
+            changed.push_str(&raw[start..i]);
+            changed.push_str(replacement);
+            start = i + needle.len();
+        }
+        changed.push_str(&raw[start..]);
+        total += changed.len();
+        if changed.len() > super::MAX_INPUT || total > MAX_BOOK_INPUT {
+            return Err(WorkbookEditError::Limit);
+        }
+        if changed != raw {
+            edits.push((address, raw.to_owned(), changed));
+        }
+    }
+    Ok(edits)
 }
 
 fn apply_batch(

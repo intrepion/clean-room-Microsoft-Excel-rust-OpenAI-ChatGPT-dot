@@ -1049,6 +1049,39 @@ pub extern "C" fn cw_replace(case_sensitive: u32) -> u32 {
     })
 }
 #[unsafe(no_mangle)]
+pub extern "C" fn cw_find_workbook(row: u32, col: u32, case_sensitive: u32) -> *const u8 {
+    STATE.with_borrow_mut(|s| {
+        s.output.clear();
+        let (Some(a), Ok(query)) = (Address::new(row, col), std::str::from_utf8(&s.input)) else {
+            return std::ptr::null();
+        };
+        let Ok(found) = s
+            .book
+            .find_next_workbook(s.active, query, a, case_sensitive != 0)
+        else {
+            return std::ptr::null();
+        };
+        if let Some((sheet, address)) = found {
+            s.output = format!("{sheet}\t{address}").into_bytes();
+        }
+        s.output.as_ptr()
+    })
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn cw_replace_workbook(case_sensitive: u32) -> u32 {
+    STATE.with_borrow_mut(|s| {
+        let Some((query, replacement)) = std::str::from_utf8(&s.input)
+            .ok()
+            .and_then(|text| text.split_once('\0'))
+        else {
+            return u32::MAX;
+        };
+        s.book
+            .replace_all_workbook(query, replacement, case_sensitive != 0)
+            .map_or(u32::MAX, |n| n as u32)
+    })
+}
+#[unsafe(no_mangle)]
 pub extern "C" fn cw_validation(r1: u32, c1: u32, r2: u32, c2: u32, add: u32) -> u32 {
     let (Some(first), Some(last)) = (Address::new(r1, c1), Address::new(r2, c2)) else {
         return 0;
@@ -1144,6 +1177,37 @@ mod data_tools_abi {
     }
     fn out() -> Vec<u8> {
         STATE.with_borrow(|s| s.output.clone())
+    }
+    #[test]
+    fn workbook_find_replace_abi() {
+        cw_clear();
+        input(b"Cat");
+        assert_eq!(cw_set(0, 0), 1);
+        input(b"Other");
+        let other = cw_sheet_add();
+        assert_ne!(other, 0);
+        assert_eq!(cw_sheet_active(), other);
+        input(b"cat");
+        assert_eq!(cw_set(1, 0), 1);
+        input(b"cat");
+        assert!(!cw_find_workbook(0, 0, 0).is_null());
+        assert_eq!(out(), format!("{other}\tA2").as_bytes());
+        input(b"CAT");
+        assert!(!cw_find_workbook(0, 0, 1).is_null());
+        assert!(out().is_empty());
+        assert!(cw_find_workbook(u32::MAX, 0, 0).is_null());
+        input(b"");
+        assert!(cw_find_workbook(0, 0, 0).is_null());
+        assert_eq!(cw_replace_workbook(0), u32::MAX);
+        input(b"\0x");
+        assert_eq!(cw_replace_workbook(1), u32::MAX);
+        input(b"cat\0dog");
+        assert_eq!(cw_replace_workbook(0), 2);
+        cw_get(1, 0, 0);
+        assert_eq!(out(), b"dog");
+        assert_eq!(cw_undo(), 1);
+        cw_get(1, 0, 0);
+        assert_eq!(out(), b"cat");
     }
     #[test]
     fn table_tools_and_bad_inputs() {

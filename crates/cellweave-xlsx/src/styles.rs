@@ -55,9 +55,17 @@ pub(super) fn write_styles(book: &Workbook) -> Result<Styles> {
     xml.push_str(r#"<diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>"#);
     write!(xml, r#"<cellXfs count="{n}">"#).unwrap();
     for (id, &[flags, _, _, _, bg, align, format]) in ordered.iter().enumerate() {
-        let fmt = [0, 2, 4, 10, 14][format as usize];
-        // Currency gets a standard custom code below (not built-in 4, which is numeric).
-        let fmt = if format == 2 { 164 } else { fmt };
+        let fmt = match format {
+            0 => 0,
+            1 => 2,
+            2 => 164,
+            3 => 10,
+            4 => 14,
+            6 => 11,
+            7 => 21,
+            8 => 46,
+            _ => 200 + format,
+        };
         let fill = if bg == 0x1000000 { 0 } else { id + 2 };
         let border = usize::from(flags & 16 != 0);
         let horizontal = ["general", "left", "center", "right"][align as usize];
@@ -67,10 +75,23 @@ pub(super) fn write_styles(book: &Workbook) -> Result<Styles> {
     xml.push_str(r#"</cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>"#);
     // numFmts precedes fonts in the schema.
     let index = xml.find("<fonts").unwrap();
-    xml.insert_str(
-        index,
-        r#"<numFmts count="1"><numFmt numFmtId="164" formatCode="$0.00"/></numFmts>"#,
-    );
+    let mut formats = BTreeMap::from([(164, "$0.00".to_string())]);
+    for words in &ordered {
+        if let Some(code) = professional_code(words[6]) {
+            formats.insert(200 + words[6], code);
+        }
+    }
+    let mut format_xml = format!(r#"<numFmts count="{}">"#, formats.len());
+    for (id, code) in formats {
+        let code = super::xml_text(&code)?;
+        write!(
+            format_xml,
+            r#"<numFmt numFmtId="{id}" formatCode="{code}"/>"#
+        )
+        .unwrap();
+    }
+    format_xml.push_str("</numFmts>");
+    xml.insert_str(index, &format_xml);
     let mut colors = BTreeMap::new();
     for (_, _, sheet) in book.sheets() {
         for rule in sheet.conditional_rules() {
@@ -180,22 +201,50 @@ fn border(n: &Node, w: &mut [u32; 7]) -> Option<()> {
     }
     Some(())
 }
+fn professional_code(kind: u32) -> Option<String> {
+    if kind == 5 {
+        return Some(r##""$"#,##0.00;("$"#,##0.00);"$ —""##.into());
+    }
+    let (prefix, places, suffix) = match kind {
+        10..=16 => ("0", kind - 10, ""),
+        20..=26 => ("#,##0", kind - 20, ""),
+        30..=36 => ("0", kind - 30, "%"),
+        40..=46 => ("$0", kind - 40, ""),
+        _ => return None,
+    };
+    let decimals = if places > 0 {
+        format!(".{}", "0".repeat(places as usize))
+    } else {
+        String::new()
+    };
+    Some(format!("{prefix}{decimals}{suffix}"))
+}
 fn format_code(id: usize, custom: &BTreeMap<usize, &str>) -> Option<u32> {
     if let Some(code) = custom.get(&id) {
         return match *code {
             "General" => Some(0),
-            "0.00" | "#,##0.00" => Some(1),
+            "0.00" => Some(1),
+            "#,##0.00" => Some(22),
             "$0.00" | "$#,##0.00" | r"\$0.00" | r##""$"#,##0.00"## => Some(2),
             "0.00%" => Some(3),
+            "0.00E+00" => Some(6),
+            "hh:mm:ss" | "h:mm:ss" => Some(7),
+            "[h]:mm:ss" => Some(8),
             "yyyy-mm-dd" | "mm-dd-yy" | "m/d/yy" | "m/d/yyyy" => Some(4),
-            _ => None,
+            _ => (5..=46).find(|&kind| professional_code(kind).is_some_and(|v| v == *code)),
         };
     }
     match id {
         0 => Some(0),
+        1 => Some(10),
         2 | 4 => Some(1),
+        3 => Some(20),
+        9 => Some(30),
         10 => Some(3),
+        11 => Some(6),
         14..=17 => Some(4),
+        21 => Some(7),
+        46 => Some(8),
         _ => None,
     }
 }

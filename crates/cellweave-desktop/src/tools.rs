@@ -155,7 +155,21 @@ impl Editor {
                 a,
                 b,
                 6,
-                choice(arg, &["general", "number", "currency", "percent", "date"])?,
+                choice(
+                    arg,
+                    &[
+                        "general",
+                        "number",
+                        "currency",
+                        "percent",
+                        "date",
+                        "accounting",
+                        "scientific",
+                        "time",
+                        "elapsed",
+                    ],
+                )
+                .or_else(|_| number::<u32>(arg))?,
             ),
             "sort" => self
                 .book
@@ -314,6 +328,33 @@ impl Editor {
             "clear-list" => self.book.clear_validation(id, r),
             "choose" => {
                 self.set_cell(self.selected, arg)?;
+                return Ok(());
+            }
+            "find-book" => {
+                let (sheet, found) = self
+                    .book
+                    .find_next_workbook(id, arg, self.selected.address(), false)
+                    .map_err(error)?
+                    .ok_or("No matching input")?;
+                self.select_sheet(sheet);
+                self.select(
+                    Position {
+                        row: found.row(),
+                        col: found.col(),
+                    },
+                    g,
+                );
+                self.status = format!("Found {found}");
+                return Ok(());
+            }
+            "replace-book" => {
+                let (from, to) = pair(arg)?;
+                let count = self
+                    .book
+                    .replace_all_workbook(from.trim(), to.trim(), false)
+                    .map_err(error)?;
+                self.changed();
+                self.status = format!("Replaced {count} cells");
                 return Ok(());
             }
             "find" => {
