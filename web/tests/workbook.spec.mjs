@@ -309,3 +309,44 @@ test('typed formulas, lookup, conditions, date and autocomplete use the shared e
  await formula.press('End');await formula.pressSequentially('B1:B2,">5")');await formula.press('Enter');await expect(cell(page,3,2)).toHaveText('1');
  await edit(page,4,2,'=DATE(2024,2,29)');await page.getByLabel('Number format').selectOption('4');await expect(cell(page,4,2)).toHaveText('2024-02-29');
 });
+
+test('sorting, filtering, and literal find/replace operate on the shared workbook',async({page})=>{
+ await ready(page);for(const [r,c,v] of [[0,0,'Name'],[0,1,'Group'],[1,0,'Zed'],[1,1,'No'],[2,0,'Ana'],[2,1,'Yes'],[3,0,'Ben'],[3,1,'No']])await edit(page,r,c,v);
+ await cell(page,0,0).click();await page.keyboard.press('Shift+ArrowRight');for(let i=0;i<3;i++)await page.keyboard.press('Shift+ArrowDown');
+ await page.getByRole('button',{name:'Sort ↑',exact:true}).click();await expect(cell(page,1,0)).toHaveText('Ana');await expect(cell(page,2,0)).toHaveText('Ben');await expect(cell(page,3,0)).toHaveText('Zed');
+ await cell(page,0,0).click();await page.keyboard.press('Shift+ArrowRight');for(let i=0;i<3;i++)await page.keyboard.press('Shift+ArrowDown');
+ await page.getByLabel('Key column').fill('B');await page.getByLabel('Filter equals').fill('No');await page.getByRole('button',{name:'Filter selection',exact:true}).click();
+ await expect(cell(page,1,0)).toHaveCount(0);await expect(cell(page,2,0)).toHaveText('Ben');await expect(cell(page,3,0)).toHaveText('Zed');
+ await cell(page,0,0).click();await page.keyboard.press('ArrowDown');await expect(cell(page,2,0)).toBeFocused();
+ await page.getByRole('button',{name:'Clear filter',exact:true}).click();await expect(cell(page,1,0)).toHaveText('Ana');
+ await page.getByLabel('Find',{exact:true}).fill('zed');await page.getByRole('button',{name:'Find next',exact:true}).click();await expect(cell(page,3,0)).toBeFocused();
+ await page.getByLabel('Replace',{exact:true}).fill('Zoe');await page.getByRole('button',{name:'Replace all',exact:true}).click();await expect(cell(page,3,0)).toHaveText('Zoe');
+ await page.getByRole('button',{name:'Undo',exact:true}).click();await expect(cell(page,3,0)).toHaveText('Zed');
+});
+test('freeze panes keep headers in view even at the far edge and survive offline save',async({page})=>{
+ await ready(page);await edit(page,0,0,'Pinned');await edit(page,0,1,'Heading');await edit(page,1,0,'Key');
+ await cell(page,1,1).click();await page.getByRole('button',{name:'Freeze panes',exact:true}).click();
+ await page.getByLabel('Go to cell').fill('XFD1048576');await page.getByRole('button',{name:'Go',exact:true}).click();
+ await expect(cell(page,0,0)).toBeVisible();await expect(cell(page,0,0)).toHaveText('Pinned');await expect(cell(page,1048575,16383)).toBeVisible();
+ await expect(cell(page,0,16383)).toBeVisible();await expect(cell(page,1048575,0)).toBeVisible();
+ await page.getByRole('button',{name:'Save locally'}).click();
+ await page.reload();await ready(page);await page.getByLabel('Go to cell').fill('L300');await page.getByRole('button',{name:'Go',exact:true}).click();await expect(cell(page,0,0)).toBeVisible();await expect(cell(page,299,11)).toBeVisible();
+ await page.getByRole('button',{name:'Unfreeze',exact:true}).click();await expect(cell(page,0,0)).toHaveCount(0);
+});
+test('validation dropdown rejects invalid direct entry and roundtrips',async({page})=>{
+ await ready(page);await cell(page,0,0).click();await page.keyboard.press('Shift+ArrowDown');
+ await page.getByLabel('Validation list').fill('Yes, No');await page.getByRole('button',{name:'Add dropdown',exact:true}).click();
+ await cell(page,0,0).click();await page.getByLabel('Allowed value').selectOption('Yes');await expect(cell(page,0,0)).toHaveText('Yes');
+ await cell(page,1,0).click();await page.getByLabel('Cell input or formula').fill('invalid');await page.getByRole('button',{name:'Apply',exact:true}).click();await expect(cell(page,1,0)).toHaveText('');
+ await page.getByLabel('Allowed value').selectOption('No');await expect(cell(page,1,0)).toHaveText('No');
+ await page.getByRole('button',{name:'Save locally'}).click();await page.reload();await ready(page);await cell(page,1,0).click();await expect(page.getByLabel('Allowed value')).toHaveValue('No');
+ await page.getByRole('button',{name:'Clear validation',exact:true}).click();await expect(page.getByLabel('Allowed value')).not.toBeVisible();
+});
+
+test('filter hides rows dynamically after edit and stops safely at the formula budget',async({page})=>{
+ await ready(page);await edit(page,0,0,'group');await edit(page,1,0,'Yes');await edit(page,2,0,'No');
+ await cell(page,0,0).click();await page.keyboard.press('Shift+ArrowDown');await page.keyboard.press('Shift+ArrowDown');
+ await page.getByLabel('Filter equals').fill('Yes');await page.getByRole('button',{name:'Filter selection',exact:true}).click();await expect(cell(page,2,0)).toHaveCount(0);await expect(page.locator('#filter-count')).toHaveText('1 hidden');
+ await edit(page,1,0,'=SUM(A1:XFD1048576)');await expect(page.locator('#filter-count')).toHaveText('Filter paused');await expect(page.locator('#result')).toContainText('Filter paused');await expect(cell(page,2,0)).toHaveText('No');
+ await page.getByRole('button',{name:'Undo',exact:true}).click();await expect(page.locator('#filter-count')).toHaveText('1 hidden');await expect(cell(page,2,0)).toHaveCount(0);
+});

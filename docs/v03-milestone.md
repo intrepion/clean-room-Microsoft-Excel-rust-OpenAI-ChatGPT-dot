@@ -107,3 +107,20 @@ Release benchmark: 64 vs 131072 recalculations, unchanged digest
 273d84c39ced23ef; 5.49–5.69 ms incremental vs 86.28–87.69 ms cold.
 Next: sort/filter/freeze panes/find-replace/validation, then XLSX/chart/demo
 work, desktop model/UI parity where practical. No release or merge yet.
+
+## Checkpoint (Dec 28, 6:52 PM PST)
+
+Data tools: stable direction-aware row sorting with values/styles and
+relative formulas, raw-input find with wrap and atomic replace all, bounded
+exact-value table filter with visible header and live recalculation, freeze
+panes (up to 16 rows/8 columns, clipped for narrow viewports), and validated
+list dropdowns. The shared model persists freeze/filter/validation in v3,
+applies validation to all edits, translates structural changes, and copies
+or moves complete validation ranges. Filter/sort use a shared operation
+work budget; a later expensive filter formula visibly pauses filtering.
+Browser tests 30/30 at root and Pages; coverage 3045/3118 core lines,
+833/910 branches, WASM 1069/1069 and 110/110; 12/12 mutation faults killed.
+Next: persistent editable charts and examples, then XLSX interoperability.
+Investigated ZIP/XML crates: use a narrowly featured portable ZIP dependency
+and a streaming XML parser, bounded decompression and strict package
+relationships, with explicit unsupported-feature behavior. No new release.

@@ -108,16 +108,32 @@ pub(super) struct Presentation {
     pub widths: BTreeMap<u32, u16>,
     pub conditions: Vec<ConditionalRule>,
     pub merges: Vec<CellRange>,
+    pub validations: Vec<ValidationRule>,
+    pub filter: Option<FilterRule>,
+    pub frozen: (u32, u32),
 }
 impl Presentation {
     pub fn len(&self) -> usize {
-        self.styles.len() + self.widths.len() + self.conditions.len() + self.merges.len()
+        self.styles.len()
+            + self.widths.len()
+            + self.conditions.len()
+            + self.merges.len()
+            + self.validations.len()
+            + usize::from(self.filter.is_some())
+            + usize::from(self.frozen != (0, 0))
     }
     pub fn weight(&self) -> usize {
         self.styles.len() * 96
             + self.widths.len() * 32
             + self.conditions.len() * 64
             + self.merges.len() * 32
+            + self
+                .validations
+                .iter()
+                .map(ValidationRule::weight)
+                .sum::<usize>()
+            + self.filter.as_ref().map_or(0, |f| 64 + f.query.len())
+            + 32
     }
     pub fn set_style(&mut self, address: Address, style: CellStyle) -> Result<(), CellError> {
         if style == CellStyle::default() {
@@ -190,12 +206,86 @@ impl Presentation {
                 return Err(CellError::Limit);
             }
         }
+        for rule in &self.validations {
+            if let Some(range) = rule.range.shifted(edit) {
+                next.add_validation(ValidationRule {
+                    range,
+                    choices: rule.choices.clone(),
+                })?;
+            } else if edit.insert {
+                return Err(CellError::Limit);
+            }
+        }
+        if let Some(filter) = &self.filter {
+            if let Some(range) = filter.range.shifted(edit) {
+                let key =
+                    Address::new(filter.range.first().row(), filter.column).expect("valid key");
+                let col = if edit.axis == super::Axis::Column {
+                    edit.move_address(key).map(Address::col)
+                } else {
+                    Some(filter.column)
+                };
+                if let Some(column) = col {
+                    next.filter = FilterRule::new(range, column, filter.query.clone());
+                }
+            } else if edit.insert {
+                return Err(CellError::Limit);
+            }
+        }
+        let mut frozen = self.frozen;
+        let count = match edit.axis {
+            super::Axis::Row => &mut frozen.0,
+            super::Axis::Column => &mut frozen.1,
+        };
+        if edit.index < *count {
+            if edit.insert {
+                *count += 1;
+            } else {
+                *count -= 1;
+            }
+        }
+        next.set_frozen(frozen.0, frozen.1)?;
         Ok(next)
+    }
+    pub fn set_frozen(&mut self, rows: u32, cols: u32) -> Result<(), CellError> {
+        if rows > 16 || cols > 8 || self.merges.iter().any(|r| crosses_freeze(*r, rows, cols)) {
+            return Err(CellError::Value);
+        }
+        self.frozen = (rows, cols);
+        Ok(())
+    }
+    pub fn add_validation(&mut self, rule: ValidationRule) -> Result<(), CellError> {
+        if self.validations.len() >= 256 || self.len() >= MAX_PRESENTATION_ITEMS {
+            return Err(CellError::Limit);
+        }
+        if self
+            .validations
+            .iter()
+            .any(|other| other.range.intersects(rule.range))
+        {
+            return Err(CellError::Value);
+        }
+        self.validations.push(rule);
+        Ok(())
+    }
+    pub fn set_filter(&mut self, filter: Option<FilterRule>) -> Result<(), CellError> {
+        if let Some(rule) = &filter
+            && self.merges.iter().any(|r| rows_intersect(*r, rule.range))
+        {
+            return Err(CellError::Value);
+        }
+        self.filter = filter;
+        Ok(())
     }
     pub fn add_merge(&mut self, range: CellRange) -> Result<(), CellError> {
         if range.area() < 2
             || range.area() > MAX_PRESENTATION_ITEMS as u64
             || self.merges.iter().any(|r| r.intersects(range))
+            || crosses_freeze(range, self.frozen.0, self.frozen.1)
+            || self
+                .filter
+                .as_ref()
+                .is_some_and(|f| rows_intersect(range, f.range))
         {
             return Err(CellError::Value);
         }
@@ -309,5 +399,84 @@ impl ConditionalRule {
         style
             .with_field(4, self.background)
             .expect("validated conditional color")
+    }
+}
+
+fn crosses_freeze(range: CellRange, rows: u32, cols: u32) -> bool {
+    (range.first().row() < rows && range.last().row() >= rows)
+        || (range.first().col() < cols && range.last().col() >= cols)
+}
+fn rows_intersect(a: CellRange, b: CellRange) -> bool {
+    a.first().row() <= b.last().row() && a.last().row() >= b.first().row()
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ValidationRule {
+    range: CellRange,
+    choices: Vec<String>,
+}
+impl ValidationRule {
+    pub fn new(range: CellRange, choices: Vec<String>) -> Option<Self> {
+        if choices.is_empty()
+            || choices.len() > 32
+            || choices.iter().any(|c| {
+                c.is_empty()
+                    || c.len() > 128
+                    || c.starts_with('=')
+                    || c.contains(['\r', '\n'])
+                    || c.contains('\0')
+            })
+        {
+            return None;
+        }
+        let unique: std::collections::BTreeSet<_> = choices.iter().collect();
+        if unique.len() != choices.len() {
+            return None;
+        }
+        Some(Self { range, choices })
+    }
+    pub fn range(&self) -> CellRange {
+        self.range
+    }
+    pub fn choices(&self) -> &[String] {
+        &self.choices
+    }
+    pub fn allows(&self, input: &str) -> bool {
+        input.is_empty() || self.choices.iter().any(|c| c == input)
+    }
+    fn weight(&self) -> usize {
+        64 + self.choices.iter().map(|c| 32 + c.len()).sum::<usize>()
+    }
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FilterRule {
+    range: CellRange,
+    column: u32,
+    query: String,
+}
+impl FilterRule {
+    pub fn new(range: CellRange, column: u32, query: String) -> Option<Self> {
+        if range.first().row() == range.last().row()
+            || range.last().row() - range.first().row() > 10000
+            || column < range.first().col()
+            || column > range.last().col()
+            || query.len() > super::MAX_INPUT
+        {
+            return None;
+        }
+        Some(Self {
+            range,
+            column,
+            query,
+        })
+    }
+    pub fn range(&self) -> CellRange {
+        self.range
+    }
+    pub fn column(&self) -> u32 {
+        self.column
+    }
+    pub fn query(&self) -> &str {
+        &self.query
     }
 }

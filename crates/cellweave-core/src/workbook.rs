@@ -82,8 +82,8 @@ enum Change {
     },
     Presentation {
         sheet: SheetId,
-        before: super::presentation::Presentation,
-        after: super::presentation::Presentation,
+        before: Box<super::presentation::Presentation>,
+        after: Box<super::presentation::Presentation>,
     },
     Structure {
         before: BookData,
@@ -468,8 +468,14 @@ impl Workbook {
                 source.contains_range(super::CellRange::new(a, b))
             })
             .collect();
+        let validations: Vec<_> = sheet
+            .validations()
+            .filter(|r| source.contains_range(r.range()))
+            .cloned()
+            .collect();
         if merges.is_empty()
             && rules.is_empty()
+            && validations.is_empty()
             && !target_sheet.merged_ranges().any(|r| r.intersects(dest))
         {
             return self.set_many_styled(to, &edits, &formats);
@@ -477,6 +483,12 @@ impl Workbook {
         let mut after = self.data.clone();
         let staged = after.sheet_mut(to).expect("target sheet");
         staged.presentation.merges.retain(|r| !r.intersects(dest));
+        if !validations.is_empty() {
+            staged
+                .presentation
+                .validations
+                .retain(|r| !dest.contains_range(r.range()));
+        }
         for (address, _) in &edits {
             staged
                 .set(*address, "")
@@ -517,6 +529,19 @@ impl Workbook {
                         bg,
                     )
                     .expect("translated rule"),
+                )
+                .map_err(|_| WorkbookEditError::Limit)?;
+        }
+        for rule in validations {
+            let r = rule.range();
+            let moved = super::CellRange::new(
+                source.translate(r.first(), target),
+                source.translate(r.last(), target),
+            );
+            staged
+                .add_validation(
+                    super::ValidationRule::new(moved, rule.choices().to_vec())
+                        .expect("translated validation"),
                 )
                 .map_err(|_| WorkbookEditError::Limit)?;
         }
@@ -587,6 +612,11 @@ impl Workbook {
                 source.contains_range(super::CellRange::new(a, b))
             })
             .collect();
+        let moved_validations: Vec<_> = source_sheet
+            .validations()
+            .filter(|r| source.contains_range(r.range()))
+            .cloned()
+            .collect();
         for named in &mut after.sheets {
             named.sheet.cells.clear();
             named.sheet.bytes = 0;
@@ -606,6 +636,11 @@ impl Workbook {
                     .presentation
                     .conditions
                     .retain(|rule| !moved_rules.contains(rule));
+                named
+                    .sheet
+                    .presentation
+                    .validations
+                    .retain(|r| !source.contains_range(r.range()));
             }
             if named.id == to {
                 named
@@ -618,6 +653,13 @@ impl Workbook {
                     .presentation
                     .merges
                     .retain(|r| !r.intersects(dest));
+                if !moved_validations.is_empty() {
+                    named
+                        .sheet
+                        .presentation
+                        .validations
+                        .retain(|r| !dest.contains_range(r.range()));
+                }
             }
         }
         for named in &self.data.sheets {
@@ -673,7 +715,162 @@ impl Workbook {
                 )
                 .map_err(|_| WorkbookEditError::Limit)?;
         }
+        for rule in moved_validations {
+            let r = rule.range();
+            let moved = super::CellRange::new(
+                source.translate(r.first(), target),
+                source.translate(r.last(), target),
+            );
+            target_sheet
+                .add_validation(
+                    super::ValidationRule::new(moved, rule.choices().to_vec())
+                        .expect("translated validation"),
+                )
+                .map_err(|_| WorkbookEditError::Limit)?;
+        }
         self.structure(after)
+    }
+
+    /// Stable sort by a column within a selected rectangle. Blank keys stay
+    /// last in either direction. Inputs and formats travel together, relative
+    /// references in moved formulas are translated just like a row copy.
+    pub fn sort_rows(
+        &mut self,
+        id: SheetId,
+        range: super::CellRange,
+        key: u32,
+        descending: bool,
+    ) -> Result<(), WorkbookEditError> {
+        let sheet = self.sheet(id).ok_or(WorkbookEditError::MissingSheet)?;
+        if range.area() > MAX_BOOK_CELLS as u64
+            || key < range.first().col()
+            || key > range.last().col()
+        {
+            return Err(WorkbookEditError::Limit);
+        }
+        if sheet.merged_ranges().any(|r| r.intersects(range)) {
+            return Err(WorkbookEditError::MergedCells);
+        }
+        let first = range.first().row();
+        let last = range.last().row();
+        let mut ordered = self.row_values(id, first, last, key)?;
+        ordered.sort_by(|(_, a), (_, b)| {
+            let rank = |v: &Value| match v {
+                Value::Blank => 2,
+                Value::Error(_) => 1,
+                _ => 0,
+            };
+            let rank_order = rank(a).cmp(&rank(b));
+            if !rank_order.is_eq() {
+                return rank_order;
+            }
+            let order = super::compare_values(a, b);
+            if descending { order.reverse() } else { order }
+        });
+        let (mut inputs, mut styles) = (Vec::new(), Vec::new());
+        for (offset, (from, _)) in ordered.into_iter().enumerate() {
+            let to = first + offset as u32;
+            if from == to {
+                continue;
+            }
+            for col in range.first().col()..=range.last().col() {
+                let address = Address { row: from, col };
+                let dest = Address { row: to, col };
+                inputs.push((
+                    dest,
+                    super::translate_formula(sheet.input(address), to as i32 - from as i32, 0),
+                ));
+                styles.push((dest, sheet.style(address)));
+            }
+        }
+        self.set_many_styled(id, &inputs, &styles)
+    }
+    /// Find the next occupied cell containing a literal in the raw input.
+    /// Starts after the anchor and wraps once; ASCII case folding is optional.
+    pub fn find_next(
+        &self,
+        id: SheetId,
+        query: &str,
+        after: Address,
+        case_sensitive: bool,
+    ) -> Result<Option<Address>, WorkbookEditError> {
+        let sheet = self.sheet(id).ok_or(WorkbookEditError::MissingSheet)?;
+        if query.is_empty() || query.len() > super::MAX_INPUT {
+            return Err(WorkbookEditError::Limit);
+        }
+        let query = if case_sensitive {
+            query.to_owned()
+        } else {
+            query.to_ascii_lowercase()
+        };
+        let contains = |text: &str| {
+            if case_sensitive {
+                text.contains(&query)
+            } else {
+                text.to_ascii_lowercase().contains(&query)
+            }
+        };
+        Ok(sheet
+            .cells()
+            .filter(|(a, _)| *a > after)
+            .chain(sheet.cells().filter(|(a, _)| *a <= after))
+            .find(|(_, text)| contains(text))
+            .map(|(a, _)| a))
+    }
+    /// Replace literal occurrences across occupied raw inputs, not displayed
+    /// calculated text. The entire operation validates before changing cells.
+    pub fn replace_all(
+        &mut self,
+        id: SheetId,
+        query: &str,
+        replacement: &str,
+        case_sensitive: bool,
+    ) -> Result<usize, WorkbookEditError> {
+        let sheet = self.sheet(id).ok_or(WorkbookEditError::MissingSheet)?;
+        if query.is_empty()
+            || query.len() > super::MAX_INPUT
+            || replacement.len() > super::MAX_INPUT
+        {
+            return Err(WorkbookEditError::Limit);
+        }
+        let needle = if case_sensitive {
+            query.to_owned()
+        } else {
+            query.to_ascii_lowercase()
+        };
+        let mut edits = Vec::new();
+        let mut total = 0;
+        for (address, raw) in sheet.cells() {
+            let folded = if case_sensitive {
+                raw.to_owned()
+            } else {
+                raw.to_ascii_lowercase()
+            };
+            if !folded.contains(&needle) {
+                continue;
+            }
+            let mut changed = String::new();
+            let mut start = 0;
+            for (i, _) in folded.match_indices(&needle) {
+                if changed.len() + i - start + replacement.len() > super::MAX_INPUT {
+                    return Err(WorkbookEditError::Limit);
+                }
+                changed.push_str(&raw[start..i]);
+                changed.push_str(replacement);
+                start = i + needle.len();
+            }
+            changed.push_str(&raw[start..]);
+            total += changed.len();
+            if changed.len() > super::MAX_INPUT || total > MAX_BOOK_INPUT {
+                return Err(WorkbookEditError::Limit);
+            }
+            if changed != raw {
+                edits.push((address, changed));
+            }
+        }
+        let count = edits.len();
+        self.set_many(id, &edits)?;
+        Ok(count)
     }
 
     /// Insert or delete a row or column, shifting occupied cells and rewriting
@@ -748,8 +945,8 @@ impl Workbook {
         let before = sheet.presentation.clone();
         let change = Change::Presentation {
             sheet: id,
-            before,
-            after: after.clone(),
+            before: Box::new(before),
+            after: Box::new(after.clone()),
         };
         if change.weight() > MAX_HISTORY_BYTES {
             return Err(WorkbookEditError::Limit);
@@ -889,6 +1086,120 @@ impl Workbook {
             .retain(|rule| !rule.intersects(first, last));
         self.presentation_edit(id, after)
     }
+    /// List validation uses exact raw values (blank is always allowed).
+    pub fn add_validation(
+        &mut self,
+        id: SheetId,
+        rule: super::ValidationRule,
+    ) -> Result<(), WorkbookEditError> {
+        let mut staged = self
+            .sheet(id)
+            .ok_or(WorkbookEditError::MissingSheet)?
+            .clone();
+        staged
+            .add_validation(rule)
+            .map_err(|_| WorkbookEditError::Limit)?;
+        self.presentation_edit(id, staged.presentation)
+    }
+    pub fn clear_validation(
+        &mut self,
+        id: SheetId,
+        range: super::CellRange,
+    ) -> Result<(), WorkbookEditError> {
+        let mut after = self
+            .sheet(id)
+            .ok_or(WorkbookEditError::MissingSheet)?
+            .presentation
+            .clone();
+        after.validations.retain(|r| !r.range().intersects(range));
+        self.presentation_edit(id, after)
+    }
+    pub fn freeze(&mut self, id: SheetId, rows: u32, cols: u32) -> Result<(), WorkbookEditError> {
+        let mut after = self
+            .sheet(id)
+            .ok_or(WorkbookEditError::MissingSheet)?
+            .presentation
+            .clone();
+        after
+            .set_frozen(rows, cols)
+            .map_err(|_| WorkbookEditError::Limit)?;
+        self.presentation_edit(id, after)
+    }
+    pub fn filter(
+        &mut self,
+        id: SheetId,
+        rule: Option<super::FilterRule>,
+    ) -> Result<(), WorkbookEditError> {
+        let mut after = self
+            .sheet(id)
+            .ok_or(WorkbookEditError::MissingSheet)?
+            .presentation
+            .clone();
+        if let Some(filter) = &rule {
+            let r = filter.range();
+            self.row_values(id, r.first().row() + 1, r.last().row(), filter.column())?;
+        }
+        after
+            .set_filter(rule)
+            .map_err(|_| WorkbookEditError::MergedCells)?;
+        self.presentation_edit(id, after)
+    }
+    fn row_values(
+        &self,
+        id: SheetId,
+        first: u32,
+        last: u32,
+        column: u32,
+    ) -> Result<Vec<(u32, Value)>, WorkbookEditError> {
+        // Use one shared budget for the operation, rather than a fresh formula
+        // budget for every key. A pathological table cannot monopolize the UI.
+        let mut eval = Evaluation {
+            source: Source::Book(&self.data),
+            visited: None,
+            active: BTreeSet::new(),
+            cache: BTreeMap::new(),
+            work: MAX_WORK * 4,
+            depth: 0,
+        };
+        let mut values = Vec::new();
+        let mut text_bytes = 0;
+        for row in first..=last {
+            let value = match eval.cell(CellRef {
+                sheet: id,
+                address: Address { row, col: column },
+            }) {
+                Ok(v) => v,
+                Err(CellError::Limit) => return Err(WorkbookEditError::Limit),
+                Err(e) => Value::Error(e),
+            };
+            if let Value::Text(text) = &value {
+                text_bytes += text.len();
+                if text_bytes > MAX_BOOK_INPUT {
+                    return Err(WorkbookEditError::Limit);
+                }
+            }
+            values.push((row, value));
+            // Preserve the shared work budget while bounding temporary results.
+            eval.cache.clear();
+        }
+        Ok(values)
+    }
+    /// Evaluates only the bounded table's key column. Rows outside the table
+    /// and the table's header remain visible; hidden rows are not deleted.
+    pub fn hidden_rows(&self, id: SheetId) -> Result<Vec<u32>, WorkbookEditError> {
+        let sheet = self.sheet(id).ok_or(WorkbookEditError::MissingSheet)?;
+        let Some(rule) = sheet.filter() else {
+            return Ok(Vec::new());
+        };
+        let r = rule.range();
+        Ok(self
+            .row_values(id, r.first().row() + 1, r.last().row(), rule.column())?
+            .into_iter()
+            .filter(|(_, v)| !v.to_string().eq_ignore_ascii_case(rule.query()))
+            .map(|(r, _)| r)
+            .collect())
+    }
+
     pub fn resize_column(
         &mut self,
         id: SheetId,
@@ -1053,7 +1364,11 @@ impl Workbook {
                 self.data
                     .sheet_mut(*sheet)
                     .expect("history sheet")
-                    .presentation = if redo { after.clone() } else { before.clone() };
+                    .presentation = if redo {
+                    (**after).clone()
+                } else {
+                    (**before).clone()
+                };
             }
             Change::Structure { before, after } => {
                 self.data = if redo { after.clone() } else { before.clone() };
