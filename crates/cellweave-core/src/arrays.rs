@@ -616,6 +616,7 @@ pub(super) fn build(source: Source<'_>) -> Option<Rc<SpillState>> {
         return None;
     }
     let mut eval = Evaluation {
+        trace: None,
         source,
         visited: None,
         active: BTreeSet::new(),

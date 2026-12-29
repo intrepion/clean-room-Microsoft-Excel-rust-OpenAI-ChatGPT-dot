@@ -856,6 +856,7 @@ impl Workbook {
             return value.clone();
         }
         let mut eval = Evaluation {
+            trace: None,
             source: Source::Book(&self.data),
             spills,
             building: None,
@@ -894,8 +895,38 @@ impl Workbook {
         let mut eval = self.audit_evaluation(MAX_WORK);
         super::references::formula_references(&mut eval, id, origin, formula)
     }
+    /// Explain evaluation of a committed formula without changing data,
+    /// history or the normal incremental calculation cache.
+    pub fn evaluate_formula_steps(
+        &self,
+        id: SheetId,
+        origin: Address,
+    ) -> Result<super::FormulaTrace, CellError> {
+        let sheet = self.sheet(id).ok_or(CellError::Ref)?;
+        if !sheet.input(origin).starts_with('=') {
+            return Err(CellError::Value);
+        }
+        let target = CellRef {
+            sheet: id,
+            address: origin,
+        };
+        let mut eval = self.audit_evaluation(MAX_WORK);
+        eval.trace = Some(super::TraceRecorder {
+            target,
+            steps: Vec::new(),
+            truncated: false,
+        });
+        let result = eval.cell(target).unwrap_or_else(Value::Error).to_string();
+        let trace = eval.trace.take().expect("audit recorder present");
+        Ok(super::FormulaTrace {
+            steps: trace.steps,
+            result,
+            truncated: trace.truncated,
+        })
+    }
     pub(super) fn audit_evaluation(&self, work: usize) -> Evaluation<'_> {
         Evaluation {
+            trace: None,
             source: Source::Book(&self.data),
             spills: self.spill_state(),
             building: None,
@@ -1785,6 +1816,7 @@ impl Workbook {
     ) -> Result<Vec<(u32, Vec<Value>)>, WorkbookEditError> {
         // Share a budget across all columns and rows; don't retain a per-key cache.
         let mut eval = Evaluation {
+            trace: None,
             source: Source::Book(&self.data),
             spills: self.spill_state(),
             building: None,
@@ -2557,6 +2589,7 @@ impl Workbook {
         let first = range.first();
         let last = range.last();
         let mut eval = Evaluation {
+            trace: None,
             source: Source::Book(&self.data),
             spills: self.spill_state(),
             building: None,

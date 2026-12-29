@@ -2872,3 +2872,40 @@ fn workbook_find_replace_wraps_and_is_one_atomic_undo() {
     assert!(book.replace_all_workbook("", "x", false).is_err());
     assert_eq!(book.replace_all_workbook("none", "x", true).unwrap(), 0);
 }
+
+#[test]
+fn formula_evaluation_trace_uses_real_precedence_and_lazy_branching() {
+    use cellweave_core::Workbook;
+    let mut book = Workbook::default();
+    let id = book.sheets().next().unwrap().0;
+    book.set(id, a("A1"), "2").unwrap();
+    book.set(id, a("B1"), "=IF(A1>0,A1+3*4,1/0)").unwrap();
+    let trace = book.evaluate_formula_steps(id, a("B1")).unwrap();
+    assert_eq!(trace.result, "14");
+    assert!(
+        trace
+            .steps
+            .iter()
+            .any(|s| s.expression == "3*4" && s.value == "12")
+    );
+    assert!(
+        trace
+            .steps
+            .iter()
+            .any(|s| s.expression == "A1+3*4" && s.value == "14")
+    );
+    assert!(!trace.steps.iter().any(|s| s.expression == "1/0"));
+    assert!(!trace.truncated);
+    book.set(id, a("B1"), "=1/0").unwrap();
+    assert_eq!(
+        book.evaluate_formula_steps(id, a("B1")).unwrap().result,
+        "#DIV/0!"
+    );
+    assert!(book.evaluate_formula_steps(id, a("A1")).is_err());
+    book.set(id, a("B1"), &format!("={}", vec!["1"; 200].join("+")))
+        .unwrap();
+    let trace = book.evaluate_formula_steps(id, a("B1")).unwrap();
+    assert_eq!(trace.result, "200");
+    assert!(trace.truncated);
+    assert_eq!(trace.steps.len(), 128);
+}

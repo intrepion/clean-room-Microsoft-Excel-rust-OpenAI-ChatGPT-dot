@@ -373,6 +373,7 @@ impl Sheet {
     }
     pub fn value(&self, address: Address) -> Value {
         let mut ctx = Evaluation {
+            trace: None,
             source: Source::Sheet(self),
             spills: arrays::build(Source::Sheet(self)),
             building: None,
@@ -475,7 +476,50 @@ impl<'s> Source<'s> {
         }
     }
 }
+/// Bounded read-only explanation of the actual evaluator, not a second parser.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FormulaStep {
+    pub expression: String,
+    pub value: String,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FormulaTrace {
+    pub steps: Vec<FormulaStep>,
+    pub result: String,
+    pub truncated: bool,
+}
+struct TraceRecorder {
+    target: CellRef,
+    steps: Vec<FormulaStep>,
+    truncated: bool,
+}
+impl TraceRecorder {
+    fn record(&mut self, expression: &str, value: &Value) {
+        if self.steps.len() >= 128 {
+            self.truncated = true;
+            return;
+        }
+        fn bounded(text: &str) -> String {
+            if text.len() <= 256 {
+                return text.to_owned();
+            }
+            let mut end = 256;
+            while !text.is_char_boundary(end) {
+                end -= 1;
+            }
+            format!("{}…", &text[..end])
+        }
+        let step = FormulaStep {
+            expression: bounded(expression.trim()),
+            value: bounded(&value.to_string()),
+        };
+        if self.steps.last() != Some(&step) {
+            self.steps.push(step);
+        }
+    }
+}
 struct Evaluation<'s> {
+    trace: Option<TraceRecorder>,
     source: Source<'s>,
     visited: Option<BTreeSet<CellRef>>,
     active: BTreeSet<CellRef>,
@@ -637,6 +681,17 @@ struct Parser<'a, 's, 'e> {
     ctx: &'e mut Evaluation<'s>,
 }
 impl<'a> Parser<'a, '_, '_> {
+    fn trace_step(&mut self, start: &str, value: &Value) {
+        if let Some(trace) = self.ctx.trace.as_mut()
+            && trace.target
+                == (CellRef {
+                    sheet: self.sheet,
+                    address: self.origin,
+                })
+        {
+            trace.record(&start[..start.len() - self.remainder.len()], value);
+        }
+    }
     fn take(&mut self, c: char) -> bool {
         self.remainder = self.remainder.trim_start();
         if let Some(rest) = self.remainder.strip_prefix(c) {
@@ -656,6 +711,7 @@ impl<'a> Parser<'a, '_, '_> {
         }
     }
     fn expr(&mut self) -> Result<Value, CellError> {
+        let start = self.remainder;
         let mut v = self.concat()?;
         loop {
             let op = ["<>", "<=", ">=", "=", "<", ">"]
@@ -687,9 +743,11 @@ impl<'a> Parser<'a, '_, '_> {
                 },
                 self.ctx,
             )?;
+            self.trace_step(start, &v);
         }
     }
     fn concat(&mut self) -> Result<Value, CellError> {
+        let start = self.remainder;
         let mut v = self.sum()?;
         while self.take('&') {
             let rhs = self.sum()?;
@@ -713,10 +771,12 @@ impl<'a> Parser<'a, '_, '_> {
                 },
                 self.ctx,
             )?;
+            self.trace_step(start, &v);
         }
         Ok(v)
     }
     fn sum(&mut self) -> Result<Value, CellError> {
+        let start = self.remainder;
         let mut v = self.term()?;
         loop {
             if self.take('+') {
@@ -727,6 +787,7 @@ impl<'a> Parser<'a, '_, '_> {
                     |a, b| Ok(Value::Number(finite(a.number()? + b.number()?)?)),
                     self.ctx,
                 )?;
+                self.trace_step(start, &v);
             } else if self.take('-') {
                 let rhs = self.term()?;
                 v = arrays::map_binary(
@@ -735,12 +796,14 @@ impl<'a> Parser<'a, '_, '_> {
                     |a, b| Ok(Value::Number(finite(a.number()? - b.number()?)?)),
                     self.ctx,
                 )?;
+                self.trace_step(start, &v);
             } else {
                 return Ok(v);
             }
         }
     }
     fn term(&mut self) -> Result<Value, CellError> {
+        let start = self.remainder;
         let mut v = self.atom()?;
         loop {
             if self.take('*') {
@@ -751,6 +814,7 @@ impl<'a> Parser<'a, '_, '_> {
                     |a, b| Ok(Value::Number(finite(a.number()? * b.number()?)?)),
                     self.ctx,
                 )?;
+                self.trace_step(start, &v);
             } else if self.take('/') {
                 let rhs = self.atom()?;
                 v = arrays::map_binary(
@@ -765,6 +829,7 @@ impl<'a> Parser<'a, '_, '_> {
                     },
                     self.ctx,
                 )?;
+                self.trace_step(start, &v);
             } else {
                 return Ok(v);
             }
@@ -776,8 +841,12 @@ impl<'a> Parser<'a, '_, '_> {
             return Err(CellError::Limit);
         }
         self.ctx.depth += 1;
+        let start = self.remainder;
         let result = self.atom_inner();
         self.ctx.depth -= 1;
+        if let Ok(value) = &result {
+            self.trace_step(start, value);
+        }
         result
     }
     fn ident(&mut self) -> &'a str {
@@ -1791,6 +1860,7 @@ impl Sheet {
         }
         let mut output = String::new();
         let mut ctx = Evaluation {
+            trace: None,
             source,
             spills,
             building: None,

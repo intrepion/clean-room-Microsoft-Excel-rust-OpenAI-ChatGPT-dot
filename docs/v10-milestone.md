@@ -34,3 +34,16 @@ sheet. It does not search rendered formula results. Replace validates all
 sheets before committing a single undoable workbook action; validation or
 size errors leave every worksheet unchanged. Desktop equivalents are
 `find-book` and `replace-book`. Existing active-sheet operations are unchanged.
+
+## Formula auditing
+
+Trace precedents lists direct lexical references to the selected committed
+formula, including cross-worksheet ranges and named references. Select a
+reference chip to navigate to it. Evaluate formula uses a read-only recorder
+on the actual evaluator with its existing work/depth budgets, showing
+subexpressions and intermediate values in calculation order. It omits
+unevaluated lazy branches. Only the selected formula's steps are recorded;
+referenced formulas are evaluated normally. Display is bounded to 128 steps
+and 256 bytes per expression/value with explicit truncation. A spill-derived
+cached result or an early error can have no individual steps; the final
+result is still shown. Normal evaluation does not allocate a trace.

@@ -55,12 +55,13 @@ const base = import.meta.env.BASE_URL;
   <label><input id="data-header" type="checkbox" checked disabled> Header row</label>
   <button id="sort-asc" disabled>Sort ↑</button><button id="sort-desc" disabled>Sort ↓</button>
   <label>Filter equals <input id="data-filter" maxlength="16384" placeholder="Value (blank is allowed)" disabled></label><button id="filter-apply" disabled>Filter selection</button><button id="filter-clear" disabled>Clear filter</button><span id="filter-count" aria-live="polite"></span>
-  <button id="trace-dependents" disabled>Trace dependents</button><button id="advanced-data" disabled>Advanced data</button><button id="name-manager" disabled>Name manager</button><button id="table-manager" disabled>Tables</button>
+  <button id="trace-precedents" disabled>Trace precedents</button><button id="evaluate-formula" disabled>Evaluate formula</button><button id="trace-dependents" disabled>Trace dependents</button><button id="advanced-data" disabled>Advanced data</button><button id="name-manager" disabled>Name manager</button><button id="table-manager" disabled>Tables</button>
   <button id="freeze-apply" title="Freeze rows above and columns left of active cell" disabled>Freeze panes</button><button id="freeze-clear" disabled>Unfreeze</button>
   <label>Find <input id="data-find" maxlength="16384" disabled></label><button id="find-next" disabled>Find next</button>
   <label>Replace <input id="data-replace" maxlength="16384" disabled></label><label><input type="checkbox" id="find-case" disabled> Match case</label><label><input type="checkbox" id="find-workbook" disabled> All worksheets</label><button id="replace-all" disabled>Replace all</button>
   <label>Validation list <input id="validation-list" maxlength="4096" placeholder="Yes, No, Maybe" disabled></label><button id="validation-add" disabled>Add dropdown</button><button id="validation-clear" disabled>Clear validation</button><button id="numeric-validation" disabled>Numeric / date validation</button>
 </section>
+<dialog id="evaluate-dialog" aria-labelledby="evaluate-title"><h2 id="evaluate-title">Evaluate formula</h2><p id="evaluate-summary" role="status"></p><p>These are calculation steps from the committed formula, in execution order. References show their calculated values; skipped branches do not execute.</p><ol id="evaluate-steps"></ol><form method="dialog"><button>Close</button></form></dialog>
 <dialog id="templates-dialog" aria-labelledby="templates-title"><h2 id="templates-title">Start from a template</h2>
 <p>Choose a reusable blank workbook with formulas and formatting already in place. Each creates a fresh copy; your current workbook is not changed until you confirm.</p>
 <div class="template-grid"><article><h3>Annual cash flow</h3><p>Enter your opening balance, monthly income and expenses. The forecast tracks running cash and shows an area chart.</p><button id="cash-template" type="button">Use cash flow template</button></article><article><h3>Project tracker</h3><p>Track twenty tasks, owners, status, planned and actual hours. A separate progress sheet summarizes the work.</p><button id="project-template" type="button">Use project tracker template</button></article><article><h3>Service performance report</h3><p>Explore fictional service tickets, regional analysis, working days and stacked charts.</p><button id="service-template" type="button">Use service analysis example</button></article></div>
@@ -258,7 +259,7 @@ type Engine={
   cw_define_name:(r1:number,c1:number,r2:number,c2:number,scope:number)=>number;cw_remove_name:(scope:number)=>number;cw_names:()=>number;
   cw_format_ranges:(field:number,value:number)=>number;cw_styles_only:()=>number;cw_value_kind:(r:number,c:number)=>number;
   cw_print_settings:()=>number;cw_print_configure:(mode:number)=>number;cw_print_plan:()=>number;cw_print_effective_scale:()=>number;
-  cw_formula_refs:(r:number,c:number)=>number;cw_dependents:(r:number,c:number)=>number;
+  cw_formula_refs:(r:number,c:number)=>number;cw_formula_steps:(r:number,c:number)=>number;cw_dependents:(r:number,c:number)=>number;
   cw_data_tool:(r1:number,c1:number,r2:number,c2:number,kind:number)=>number;
   cw_sort:(r1:number,c1:number,r2:number,c2:number,key:number,descending:number)=>number;cw_find:(r:number,c:number,caseSensitive:number)=>number;cw_replace:(caseSensitive:number)=>number;cw_find_workbook:(r:number,c:number,caseSensitive:number)=>number;cw_replace_workbook:(caseSensitive:number)=>number;
   cw_validation:(r1:number,c1:number,r2:number,c2:number,add:number)=>number;cw_validation_choices:(r:number,c:number)=>number;
@@ -624,6 +625,31 @@ function updateFormulaAudit(){
   const raw=encoder.encode(formula.value);input(formula.value);const ptr=engine.cw_formula_refs(row,col);
   const refs=ptr?readRecords(ptr,7).map(([start,end,sheet,top,left,bottom,right],i)=>({sheet,range:{top,left,bottom,right},color:auditColors[i%auditColors.length],token:decoder.decode(raw.slice(start,end))})):[];
   showAudit(refs,argumentHint()||(!ptr?'Reference preview exceeded its work limit.':''));
+}
+function tracePrecedents(){
+ const committed=cell(row,col,true);if(!committed.startsWith('=')){showAudit([],'Select a committed formula.',true);return;}
+ const raw=encoder.encode(committed);input(committed);const ptr=engine.cw_formula_refs(row,col);
+ if(!ptr){showAudit([],'Precedent trace exceeds the work limit.',true);return;}
+ const refs=readRecords(ptr,7).map(([start,end,sheet,top,left,bottom,right],i)=>({sheet,range:{top,left,bottom,right},color:auditColors[i%auditColors.length],token:decoder.decode(raw.slice(start,end))}));
+ showAudit(refs,refs.length+' direct lexical precedent(s) of '+label(row,col),true);
+ const chips=byId('formula-refs');for(const [i,ref] of refs.entries()){
+  const chip=document.createElement('button');chip.type='button';chip.className='reference-chip';chip.style.setProperty('--reference-color',ref.color);
+  chip.textContent=chips.children[i].textContent;chip.addEventListener('click',()=>{if(!engine.cw_sheet_select(ref.sheet))return;render();select(ref.range.top,ref.range.left);select(ref.range.bottom,ref.range.right,true,true);updateSheetTools();});
+  chips.replaceChild(chip,chips.children[i]);
+ }
+}
+function evaluateFormula(){
+ const dialog=byId<HTMLDialogElement>('evaluate-dialog'),list=byId('evaluate-steps');list.replaceChildren();
+ try{
+  const ptr=engine.cw_formula_steps(row,col);if(!ptr)throw Error('Select a committed formula to evaluate.');
+  const bytes=output(ptr),view=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength);
+  const count=view.getUint32(0,true),truncated=Boolean(view.getUint32(4,true));let offset=8;
+  const get=()=>{const length=view.getUint32(offset,true);offset+=4;const text=decoder.decode(bytes.slice(offset,offset+length));offset+=length;return text;};
+  const answer=get();
+  byId('evaluate-summary').textContent=label(row,col)+' = '+answer+(truncated?' · First 128 steps shown.':count===0?' · No individual steps available for this result.':'');
+  for(let i=0;i<count;i++){const item=document.createElement('li');item.textContent=get()+' → '+get();list.append(item);}
+ }catch(e){byId('evaluate-summary').textContent=String(e);}
+ dialog.showModal();
 }
 function traceDependents(){
   const ptr=engine.cw_dependents(row,col);if(!ptr){showAudit([],'Dependent trace exceeds the work or result limit.',true);return;}
@@ -1181,7 +1207,7 @@ function wire(){
     else if(e.key==='Delete'||e.key==='Backspace'){e.preventDefault();try{clearRange();}catch(err){report(String(err));}}
     else if(e.key.length===1&&!e.metaKey&&!e.ctrlKey&&!e.altKey){e.preventDefault();formula.value=e.key;formula.focus();formula.setSelectionRange(1,1);updateSuggestions();}
   });
-  byId('trace-dependents').addEventListener('click',traceDependents);
+  byId('trace-dependents').addEventListener('click',traceDependents);byId('trace-precedents').addEventListener('click',tracePrecedents);byId('evaluate-formula').addEventListener('click',evaluateFormula);
   formula.addEventListener('input',()=>{updateSuggestions();updateFormulaAudit();});
   formula.addEventListener('keyup',()=>{if(!dependentMessage)byId('formula-hint').textContent=argumentHint()||'';});
   formula.addEventListener('click',()=>{if(!dependentMessage)updateFormulaAudit();});
@@ -1318,8 +1344,8 @@ async function start(){
 void start();
 </script>
 <style is:global>
-#paste-dialog,#print-dialog{max-width:min(660px,calc(100% - 24px));max-height:90vh;overflow:auto;border:1px solid #9ab6a7;border-radius:8px;padding:20px;color:#213a37}#print-dialog::backdrop{background:#183d3588}.print-form{display:grid;grid-template-columns:repeat(auto-fit,minmax(165px,1fr));gap:10px;align-items:end}.print-form label{display:flex;flex-direction:column;gap:4px;font-size:13px}.print-form input,.print-form select{min-height:36px;min-width:0;border:1px solid #b6ccc2;border-radius:4px;padding:6px}.print-form label:has(input[type=checkbox]){flex-direction:row;align-items:center}.print-actions{display:flex;gap:8px;align-items:center;margin:12px 0}.print-actions form{margin:0}
-#print-document{position:fixed;inset:0;z-index:50;padding:16px;background:#dce6e1;overflow:auto}#print-document[hidden]{display:none}.print-screen{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:12px}.print-screen h2{margin:0;font-size:20px}.print-paper{position:relative;box-sizing:border-box;overflow:hidden;background:white;box-shadow:0 2px 8px #46635255;margin:12px auto;color:#10251d;print-color-adjust:exact;-webkit-print-color-adjust:exact}.print-label{position:absolute;display:flex;align-items:center;gap:8px;font-size:10pt;line-height:1.1;white-space:nowrap;color:#10251d}.print-label-text{flex:1;min-width:0;text-align:center;text-overflow:ellipsis;overflow:hidden}.print-page-number{flex:none}.print-table{border-collapse:collapse;table-layout:fixed}.print-table td{box-sizing:border-box;border:1px solid transparent;padding:3px 7px;overflow:hidden;vertical-align:middle;white-space:nowrap}.print-table.print-gridlines td{border-color:#bcc7c1}.print-table .cell-value{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.print-table [data-wrap] .cell-value{white-space:pre-wrap;overflow-wrap:anywhere}
+#paste-dialog,#print-dialog,#evaluate-dialog{max-width:min(660px,calc(100% - 24px));max-height:90vh;overflow:auto;border:1px solid #9ab6a7;border-radius:8px;padding:20px;color:#213a37}#print-dialog::backdrop,#evaluate-dialog::backdrop{background:#183d3588}.print-form{display:grid;grid-template-columns:repeat(auto-fit,minmax(165px,1fr));gap:10px;align-items:end}.print-form label{display:flex;flex-direction:column;gap:4px;font-size:13px}.print-form input,.print-form select{min-height:36px;min-width:0;border:1px solid #b6ccc2;border-radius:4px;padding:6px}.print-form label:has(input[type=checkbox]){flex-direction:row;align-items:center}.print-actions{display:flex;gap:8px;align-items:center;margin:12px 0}.print-actions form{margin:0}
+#evaluate-steps{max-height:50vh;overflow:auto;overflow-wrap:anywhere}#print-document{position:fixed;inset:0;z-index:50;padding:16px;background:#dce6e1;overflow:auto}#print-document[hidden]{display:none}.print-screen{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:12px}.print-screen h2{margin:0;font-size:20px}.print-paper{position:relative;box-sizing:border-box;overflow:hidden;background:white;box-shadow:0 2px 8px #46635255;margin:12px auto;color:#10251d;print-color-adjust:exact;-webkit-print-color-adjust:exact}.print-label{position:absolute;display:flex;align-items:center;gap:8px;font-size:10pt;line-height:1.1;white-space:nowrap;color:#10251d}.print-label-text{flex:1;min-width:0;text-align:center;text-overflow:ellipsis;overflow:hidden}.print-page-number{flex:none}.print-table{border-collapse:collapse;table-layout:fixed}.print-table td{box-sizing:border-box;border:1px solid transparent;padding:3px 7px;overflow:hidden;vertical-align:middle;white-space:nowrap}.print-table.print-gridlines td{border-color:#bcc7c1}.print-table .cell-value{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.print-table [data-wrap] .cell-value{white-space:pre-wrap;overflow-wrap:anywhere}
 @media print{body[data-printing]{background:white!important;margin:0!important;padding:0!important;overflow:visible!important}body[data-printing]>:not(#print-document){display:none!important}body[data-printing] #print-document{position:static!important;display:block!important;background:white!important;margin:0!important;padding:0!important;overflow:visible!important}body[data-printing] .print-screen{display:none!important}body[data-printing] .print-paper{margin:0!important;box-shadow:none!important;break-after:page;break-inside:avoid}body[data-printing] .print-paper:last-child{break-after:auto}}
 
 td[data-spill-child]{box-shadow:inset 0 -2px #88abc1;}#pivot-workspace summary{cursor:pointer;font-size:16px}#pivot-workspace p{color:#52665d;font-size:13px}#pivot-result{max-height:420px}#pivot-result tfoot{font-weight:bold;background:#d6e9e3}#pivot-chart{max-width:850px}#names-dialog,#tables-dialog,#data-dialog{max-width:min(680px,calc(100% - 24px));border:1px solid #9ab6a7;border-radius:8px;color:#213a37;padding:20px}#names-dialog::backdrop,#tables-dialog::backdrop,#data-dialog::backdrop{background:#183d3588}#names-dialog h2,#tables-dialog h2{margin-top:0}.name-entry{display:flex;flex-wrap:wrap;align-items:end;gap:8px}.name-entry label{display:flex;flex-direction:column;gap:4px}.name-entry input,.name-entry select{padding:8px;max-width:200px}.name-list{overflow:auto;max-height:50vh;margin-bottom:12px}.name-list table{border-collapse:collapse;width:100%}.name-list td,.name-list th{padding:8px;border-bottom:1px solid #c6dbd1;text-align:left}.name-list button{margin:2px}
