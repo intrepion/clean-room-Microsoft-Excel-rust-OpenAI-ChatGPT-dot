@@ -595,3 +595,56 @@ fn return_and_xmatch_edge_cases() {
         check(&mut s, formula, expected);
     }
 }
+
+#[test]
+fn analytical_formula_limits_and_search_directions() {
+    let mut s = Sheet::default();
+    for (a, v) in [
+        ("A1", "-100"),
+        ("A2", "110"),
+        ("A3", "-100"),
+        ("B1", "=DATE(2026,1,1)"),
+        ("B2", "=DATE(2025,1,1)"),
+        ("C1", "10"),
+        ("C2", "30"),
+        ("C3", "20"),
+        ("D1", "1"),
+        ("E1", "4"),
+        ("F1", "8"),
+        ("G1", "abc"),
+        ("H1", "3"),
+        ("H2", "-2"),
+        ("H3", "-1"),
+    ] {
+        s.set(addr(a), v).unwrap();
+    }
+    for (formula, expected) in [
+        ("=XIRR(A1:A2,B1:B2)", e(CellError::Num)),
+        ("=IRR(A1:A1)", e(CellError::Num)),
+        ("=IRR(H1:H3)", n(0.)),
+        ("=IRR(A1:A2,1000000)", n(0.1)),
+        ("=IRR(A1:A3,0)", e(CellError::Num)),
+        ("=XMATCH(4,D1:F1)", n(2.)),
+        ("=XMATCH(90,D1:F1,1,2)", e(CellError::NotAvailable)),
+        ("=XMATCH(0,D1:F1,-1,2)", e(CellError::NotAvailable)),
+        ("=XMATCH(15,C1:C3,1)", n(3.)),
+        ("=XMATCH(40,C1:C3,-1)", n(2.)),
+        ("=XMATCH(\"?\",D1:F1,2)", e(CellError::NotAvailable)),
+        ("=XMATCH(\"abc?\",G1:G1,2)", e(CellError::NotAvailable)),
+        ("=XMATCH(2,C1:C3,0,2)", e(CellError::Value)),
+        ("=TAKE(SEQUENCE(2))", e(CellError::Parse)),
+        ("=DROP(SEQUENCE(2),1,1,1)", e(CellError::Parse)),
+        ("=SORTBY(SEQUENCE(2))", e(CellError::Parse)),
+        ("=SORTBY(SEQUENCE(2),SEQUENCE(2),2)", e(CellError::Value)),
+        ("=SORTBY(SEQUENCE(2),SEQUENCE(2)/0)", e(CellError::DivZero)),
+        ("=SORTBY(SEQUENCE(2,3),SEQUENCE(1,3),-1)", n(3.)),
+        (
+            "=SORTBY(SEQUENCE(2,3),SEQUENCE(1,3),1,SEQUENCE(2),1)",
+            e(CellError::Value),
+        ),
+        ("=SORTBY(SEQUENCE(2),SEQUENCE(2),)", n(1.)),
+        ("=TAKE(SEQUENCE(2,3),,2)", n(1.)),
+    ] {
+        check(&mut s, formula, expected);
+    }
+}

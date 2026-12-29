@@ -78,20 +78,29 @@ fn chart_xml(
     let last = r.last();
     let addr = |row, col| Address::new(row, col).expect("chart range");
     let tag = match spec.kind() {
-        0 | 1 | 6 | 7 => "barChart",
-        2 => "lineChart",
+        0 | 1 | 6..=8 => "barChart",
+        2 | 9 | 11 => "lineChart",
         3 => "pieChart",
         5 => "areaChart",
         _ => "scatterChart",
     };
     let mut xml = format!(r#"<c:chartSpace xmlns:c="{C}" xmlns:a="{A}" xmlns:r="{REL}"><c:chart>"#);
-    title(&mut xml, spec.title())?;
+    let heading = if spec.kind() == 11 {
+        {
+            const SUFFIX: &str = " (sparkline exported as line chart)";
+            let end = spec.title().floor_char_boundary(128 - SUFFIX.len());
+            format!("{}{SUFFIX}", &spec.title()[..end])
+        }
+    } else {
+        spec.title().into()
+    };
+    title(&mut xml, &heading)?;
     write!(xml, r#"<c:plotArea><c:layout/><c:{tag}>"#).unwrap();
     match spec.kind() {
-        0 | 1 | 6 | 7 => write!(
+        0 | 1 | 6..=8 => write!(
             xml,
             r#"<c:barDir val="{}"/><c:grouping val="{}"/>"#,
-            if matches!(spec.kind(), 0 | 6) {
+            if matches!(spec.kind(), 0 | 6 | 8) {
                 "col"
             } else {
                 "bar"
@@ -103,7 +112,7 @@ fn chart_xml(
             }
         )
         .unwrap(),
-        2 | 5 => xml.push_str(r#"<c:grouping val="standard"/>"#),
+        2 | 5 | 9 | 11 => xml.push_str(r#"<c:grouping val="standard"/>"#),
         3 => xml.push_str(r#"<c:varyColors val="1"/>"#),
         _ => xml.push_str(r#"<c:scatterStyle val="marker"/>"#),
     }
@@ -113,6 +122,10 @@ fn chart_xml(
         addr(last.row(), first.col()),
     )?;
     for (i, series) in data.series.iter().enumerate() {
+        if spec.kind() == 8 && i == 1 {
+            xml.push_str(r#"<c:axId val="101"/><c:axId val="102"/></c:barChart><c:lineChart><c:grouping val="standard"/>"#);
+        }
+        let line = matches!(spec.kind(), 2 | 4 | 9 | 11) || (spec.kind() == 8 && i > 0);
         let col = first.col() + 1 + i as u32;
         let head = addr(first.row(), col);
         let values = reference(name, addr(first.row() + 1, col), addr(last.row(), col))?;
@@ -131,7 +144,7 @@ fn chart_xml(
             "236751", "3977B8", "CA7537", "8B62A5", "9C493D", "4C9896", "8C832D", "626E88",
         ];
         let color = palette[i % palette.len()];
-        if matches!(spec.kind(), 2 | 4) {
+        if line {
             write!(xml,r#"<c:spPr><a:ln w="28575"><a:solidFill><a:srgbClr val="{color}"/></a:solidFill></a:ln></c:spPr>"#).unwrap();
         } else {
             write!(
@@ -140,7 +153,7 @@ fn chart_xml(
             )
             .unwrap();
         }
-        if matches!(spec.kind(), 2 | 4) {
+        if line {
             write!(xml,r#"<c:marker><c:symbol val="circle"/><c:size val="5"/><c:spPr><a:solidFill><a:srgbClr val="{color}"/></a:solidFill></c:spPr></c:marker>"#).unwrap();
         }
         if spec.kind() == 3 {
@@ -148,6 +161,9 @@ fn chart_xml(
                 let color = palette[point % palette.len()];
                 write!(xml,r#"<c:dPt><c:idx val="{point}"/><c:spPr><a:solidFill><a:srgbClr val="{color}"/></a:solidFill></c:spPr></c:dPt>"#).unwrap();
             }
+        }
+        if spec.kind() == 9 {
+            xml.push_str(r#"<c:trendline><c:trendlineType val="linear"/></c:trendline>"#);
         }
         if spec.kind() == 4 {
             xml.push_str("<c:xVal>");
@@ -167,10 +183,14 @@ fn chart_xml(
     if matches!(spec.kind(), 6 | 7) {
         xml.push_str(r#"<c:overlap val="100"/>"#);
     }
-    if spec.kind() != 3 {
-        xml.push_str(r#"<c:axId val="101"/><c:axId val="102"/>"#);
+    if spec.kind() == 8 {
+        xml.push_str(r#"<c:axId val="103"/><c:axId val="104"/></c:lineChart>"#);
+    } else {
+        if spec.kind() != 3 {
+            xml.push_str(r#"<c:axId val="101"/><c:axId val="102"/>"#);
+        }
+        write!(xml, "</c:{tag}>").unwrap();
     }
-    write!(xml, "</c:{tag}>").unwrap();
     if spec.kind() != 3 {
         let (x, y) = if matches!(spec.kind(), 1 | 7) {
             ("l", "b")
@@ -185,6 +205,10 @@ fn chart_xml(
             x,
         );
         axis(&mut xml, "valAx", 102, 101, y);
+        if spec.kind() == 8 {
+            xml.push_str(r#"<c:catAx><c:axId val="103"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="1"/><c:axPos val="b"/><c:tickLblPos val="none"/><c:crossAx val="104"/><c:crosses val="autoZero"/><c:auto val="1"/><c:lblAlgn val="ctr"/><c:lblOffset val="100"/></c:catAx>"#);
+            axis(&mut xml, "valAx", 104, 103, "r");
+        }
     }
     xml.push_str(r#"</c:plotArea><c:legend><c:legendPos val="r"/><c:layout/><c:overlay val="0"/></c:legend><c:plotVisOnly val="0"/><c:dispBlanksAs val="gap"/></c:chart></c:chartSpace>"#);
     Ok(xml)
@@ -253,30 +277,81 @@ fn read_chart(root: &Node, name: &str) -> Result<ChartSpec> {
     let plot = chart.require("plotArea")?;
     let mut types = plot.children.iter().filter(|n| n.name.ends_with("Chart"));
     let n = types.next().ok_or(XlsxError::Unsupported)?;
+    let secondary = types.next();
     if types.next().is_some() {
         return Err(XlsxError::Unsupported);
     }
-    let kind = match n.name.as_str() {
-        "barChart" => {
-            let horizontal = match n.require("barDir")?.attr("val") {
-                Some("col") => 0,
-                Some("bar") => 1,
-                _ => return Err(XlsxError::Unsupported),
-            };
-            match n.child("grouping").and_then(|n| n.attr("val")) {
-                None | Some("clustered") => horizontal,
-                Some("stacked") => horizontal + 6,
-                _ => return Err(XlsxError::Unsupported),
-            }
+    let kind = if let Some(line) = secondary {
+        if n.name != "barChart"
+            || n.require("barDir")?.attr("val") != Some("col")
+            || n.require("grouping")?.attr("val") != Some("clustered")
+            || line.name != "lineChart"
+            || n.named("ser").count() != 1
+            || line.named("ser").count() == 0
+        {
+            return Err(XlsxError::Unsupported);
         }
-        "lineChart" => 2,
-        "pieChart" => 3,
-        "scatterChart" => 4,
-        "areaChart" if n.require("grouping")?.attr("val") == Some("standard") => 5,
-        _ => return Err(XlsxError::Unsupported),
+        let p: Vec<_> = n.named("axId").filter_map(|x| x.attr("val")).collect();
+        let q: Vec<_> = line.named("axId").filter_map(|x| x.attr("val")).collect();
+        if p.len() != 2
+            || q.len() != 2
+            || p.iter().any(|x| q.contains(x))
+            || !q.iter().any(|id| {
+                plot.named("valAx").any(|a| {
+                    a.child("axId").and_then(|x| x.attr("val")) == Some(*id)
+                        && a.child("axPos").and_then(|x| x.attr("val")) == Some("r")
+                })
+            })
+        {
+            return Err(XlsxError::Unsupported);
+        }
+        8
+    } else {
+        match n.name.as_str() {
+            "barChart" => {
+                let horizontal = match n.require("barDir")?.attr("val") {
+                    Some("col") => 0,
+                    Some("bar") => 1,
+                    _ => return Err(XlsxError::Unsupported),
+                };
+                match n.child("grouping").and_then(|n| n.attr("val")) {
+                    None | Some("clustered") => horizontal,
+                    Some("stacked") => horizontal + 6,
+                    _ => return Err(XlsxError::Unsupported),
+                }
+            }
+            "lineChart" => {
+                let count = n
+                    .named("ser")
+                    .filter(|s| s.child("trendline").is_some())
+                    .count();
+                if count == 0 {
+                    2
+                } else if count == n.named("ser").count()
+                    && n.named("ser").all(|s| {
+                        s.named("trendline").count() == 1
+                            && s.child("trendline")
+                                .and_then(|t| t.child("trendlineType"))
+                                .and_then(|t| t.attr("val"))
+                                == Some("linear")
+                    })
+                {
+                    9
+                } else {
+                    return Err(XlsxError::Unsupported);
+                }
+            }
+            "pieChart" => 3,
+            "scatterChart" => 4,
+            "areaChart" if n.require("grouping")?.attr("val") == Some("standard") => 5,
+            _ => return Err(XlsxError::Unsupported),
+        }
     };
     let mut source = None;
-    for s in n.named("ser") {
+    for s in n
+        .named("ser")
+        .chain(secondary.into_iter().flat_map(|n| n.named("ser")))
+    {
         let cat = formula_range(s.require(if kind == 4 { "xVal" } else { "cat" })?, name)?;
         let vals = formula_range(s.require(if kind == 4 { "yVal" } else { "val" })?, name)?;
         let head = formula_range(s.require("tx")?, name)?;
@@ -468,5 +543,107 @@ mod tests {
         num_ref(&mut xml, "Data!A1:A2", &[Some(2.), None]);
         assert!(xml.contains("ptCount val=\"2\""));
         assert!(!xml.contains("idx=\"1\""));
+    }
+}
+
+#[cfg(test)]
+mod advanced_import_edges {
+    use super::*;
+    use crate::parse_xml;
+    fn series(column: &str, trend: &str) -> String {
+        format!(
+            "<ser><tx><strRef><f>Data!{column}1</f></strRef></tx>{trend}<cat><strRef><f>Data!A2:A4</f></strRef></cat><val><numRef><f>Data!{column}2:{column}4</f></numRef></val></ser>"
+        )
+    }
+    fn read(body: &str) -> Result<ChartSpec> {
+        read_chart(
+            &parse_xml(&format!(
+                "<chartSpace><chart><plotArea>{body}</plotArea></chart></chartSpace>"
+            ))?,
+            "Data",
+        )
+    }
+    #[test]
+    fn rejects_incompatible_multi_type_axes_and_trends() {
+        let primary = format!(
+            "<barChart><barDir val='col'/><grouping val='clustered'/>{}<axId val='101'/><axId val='102'/></barChart>",
+            series("B", "")
+        );
+        let second = format!(
+            "<lineChart><grouping val='standard'/>{}<axId val='103'/><axId val='104'/></lineChart>",
+            series("C", "")
+        );
+        let axis = "<valAx><axId val='104'/><axPos val='r'/></valAx>";
+        assert_eq!(read(&format!("{primary}{second}{axis}")).unwrap().kind(), 8);
+        for malformed in [
+            format!("{primary}{second}{second}{axis}"),
+            format!(
+                "{}{}{}",
+                primary.replace("barDir val='col'", "barDir val='bar'"),
+                second,
+                axis
+            ),
+            format!(
+                "{}{}{}",
+                primary.replace("clustered", "stacked"),
+                second,
+                axis
+            ),
+            format!(
+                "{}{}{}",
+                primary,
+                second.replace("lineChart", "scatterChart"),
+                axis
+            ),
+            format!(
+                "{}{}{}",
+                primary.replace(&series("B", ""), ""),
+                second,
+                axis
+            ),
+            format!(
+                "{}{}{}",
+                primary,
+                second.replace(&series("C", ""), ""),
+                axis
+            ),
+            format!(
+                "{}{}{}",
+                primary.replace("<axId val='101'/>", ""),
+                second,
+                axis
+            ),
+            format!(
+                "{}{}{}",
+                primary,
+                second.replace("<axId val='103'/>", ""),
+                axis
+            ),
+            format!("{}{}{}", primary, second.replace("103", "101"), axis),
+            format!("{primary}{second}"),
+        ] {
+            assert_eq!(read(&malformed), Err(XlsxError::Unsupported));
+        }
+        let linear = "<trendline><trendlineType val='linear'/></trendline>";
+        let trends = |a: &str, b: &str| {
+            format!(
+                "<lineChart>{}{}</lineChart>",
+                series("B", a),
+                series("C", b)
+            )
+        };
+        assert_eq!(read(&trends(linear, linear)).unwrap().kind(), 9);
+        assert_eq!(read(&trends(linear, "")), Err(XlsxError::Unsupported));
+        assert_eq!(
+            read(&trends(
+                linear,
+                "<trendline><trendlineType val='poly'/></trendline>"
+            )),
+            Err(XlsxError::Unsupported)
+        );
+        assert_eq!(
+            read(&trends(linear, &format!("{linear}{linear}"))),
+            Err(XlsxError::Unsupported)
+        );
     }
 }

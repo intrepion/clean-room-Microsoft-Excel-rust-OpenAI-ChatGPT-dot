@@ -59,7 +59,7 @@ jobs:
       - run: python3 scripts/mutation-smoke.py
       - run: cargo install cargo-audit --locked --version 0.23.0
       - run: cargo audit
-      - run: cargo build --locked --release -p cellweave-core --example calc_bench --example recalc_bench --example print_bench --example selection_bench
+      - run: cargo build --locked --release -p cellweave-core --example calc_bench --example recalc_bench --example print_bench --example selection_bench --example analysis_bench
       - run: cargo build --locked --release -p cellweave-workbook --example analytics_bench --example professional_bench --example service_analysis_bench
       - run: cargo build --locked --release -p cellweave-xlsx --example interchange_bench
       - run: |
@@ -68,6 +68,7 @@ jobs:
           for i in 1 2 3; do target/release/examples/recalc_bench; done
           for i in 1 2 3; do target/release/examples/print_bench; done
           for i in 1 2 3; do target/release/examples/selection_bench; done
+          for i in 1 2 3; do target/release/examples/analysis_bench; done
           for i in 1 2 3; do target/release/examples/analytics_bench; done
           for i in 1 2 3; do target/release/examples/professional_bench; done
           for i in 1 2 3; do target/release/examples/service_analysis_bench; done

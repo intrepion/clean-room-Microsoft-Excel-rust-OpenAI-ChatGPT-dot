@@ -633,7 +633,10 @@ fn add_part(
 /// Export supported worksheet-based pivots as editable native reports. Other
 /// pivot layouts keep the existing separate values-only report and chart.
 pub fn encode_xlsx(book: &Workbook) -> Result<Vec<u8>> {
-    if book.pivots().next().is_none() {
+    let histograms = book
+        .sheets()
+        .any(|(_, _, s)| s.charts().any(|c| c.kind() == 10));
+    if book.pivots().next().is_none() && !histograms {
         return encode_plain_xlsx(book, &[]);
     }
     let mut sheets: Vec<_> = book
@@ -647,6 +650,78 @@ pub fn encode_xlsx(book: &Workbook) -> Result<Vec<u8>> {
         .ok_or(XlsxError::Workbook)?;
     let mut serial = 0;
     let mut native = Vec::new();
+    let mut histogram_serial = 0;
+    for (id, _, original) in book.sheets() {
+        let histogram_indices: Vec<_> = original
+            .charts()
+            .enumerate()
+            .filter(|(_, c)| c.kind() == 10)
+            .map(|(i, _)| i)
+            .collect();
+        for &i in histogram_indices.iter().rev() {
+            let original_chart = original.charts().nth(i).ok_or(XlsxError::Workbook)?;
+            let data = book
+                .chart_data(id, i)
+                .map_err(|_| XlsxError::Workbook)?
+                .histogram()
+                .ok_or(XlsxError::Unsupported)?;
+            if sheets.len() >= MAX_SHEETS {
+                return Err(XlsxError::Limit);
+            }
+            next = next.checked_add(1).ok_or(XlsxError::Limit)?;
+            let name = loop {
+                histogram_serial += 1;
+                let candidate = format!("Histogram {histogram_serial}");
+                if !sheets
+                    .iter()
+                    .any(|(_, n, _)| n.eq_ignore_ascii_case(&candidate))
+                {
+                    break candidate;
+                }
+            };
+            let mut snapshot = Sheet::default();
+            snapshot
+                .set(Address::new(0, 0).unwrap(), "Bin (snapshot)")
+                .map_err(|_| XlsxError::Limit)?;
+            snapshot
+                .set(Address::new(0, 1).unwrap(), "Frequency")
+                .map_err(|_| XlsxError::Limit)?;
+            for (j, label) in data.labels.iter().enumerate() {
+                snapshot
+                    .set(Address::new(j as u32 + 1, 0).unwrap(), &format!("'{label}"))
+                    .map_err(|_| XlsxError::Limit)?;
+                snapshot
+                    .set(
+                        Address::new(j as u32 + 1, 1).unwrap(),
+                        &data.series[0].values[j].unwrap_or_default().to_string(),
+                    )
+                    .map_err(|_| XlsxError::Limit)?;
+            }
+            let title = format!("Histogram snapshot: {}", original_chart.title());
+            let title = title[..title.floor_char_boundary(128)].to_owned();
+            snapshot
+                .add_chart(
+                    cellweave_core::ChartSpec::new(
+                        cellweave_core::CellRange::new(
+                            Address::new(0, 0).unwrap(),
+                            Address::new(data.labels.len() as u32, 1).unwrap(),
+                        ),
+                        0,
+                        title,
+                    )
+                    .ok_or(XlsxError::Workbook)?,
+                )
+                .map_err(|_| XlsxError::Workbook)?;
+            sheets
+                .iter_mut()
+                .find(|(sheet, _, _)| *sheet == id)
+                .ok_or(XlsxError::Workbook)?
+                .2
+                .remove_chart(i)
+                .map_err(|_| XlsxError::Workbook)?;
+            sheets.push((next, name, snapshot));
+        }
+    }
     for p in book.pivots() {
         if sheets.len() >= MAX_SHEETS {
             return Err(XlsxError::Limit);
@@ -680,14 +755,16 @@ pub fn encode_xlsx(book: &Workbook) -> Result<Vec<u8>> {
                     .map_err(|_| XlsxError::Limit)?;
             }
         }
-        if let Some(chart) = cellweave_core::ChartSpec::new(
-            cellweave_core::CellRange::new(
-                Address::new(0, 0).unwrap(),
-                Address::new(data.rows.len() as u32, data.columns.len() as u32).unwrap(),
-            ),
-            0,
-            p.name.clone(),
-        ) {
+        if !p.layout.subtotals
+            && let Some(chart) = cellweave_core::ChartSpec::new(
+                cellweave_core::CellRange::new(
+                    Address::new(0, 0).unwrap(),
+                    Address::new(data.rows.len() as u32, data.columns.len() as u32).unwrap(),
+                ),
+                0,
+                p.name.clone(),
+            )
+        {
             sheet.add_chart(chart).map_err(|_| XlsxError::Workbook)?;
         }
         sheets.push((next, name, sheet));
@@ -1347,6 +1424,74 @@ mod tests {
         }
     }
     #[test]
+    fn advanced_chart_ooxml_combo_trend_and_explicit_fallbacks() {
+        let mut b = Workbook::default();
+        let id = b.first_sheet();
+        for (addr, val) in [
+            ("A1", "Month"),
+            ("B1", "Revenue"),
+            ("C1", "Margin"),
+            ("A2", "Jan"),
+            ("B2", "100"),
+            ("C2", "0.1"),
+            ("A3", "Feb"),
+            ("B3", "200"),
+            ("C3", "0.2"),
+            ("A4", "Mar"),
+            ("B4", "300"),
+            ("C4", "0.3"),
+        ] {
+            b.set(id, a(addr), val).unwrap();
+        }
+        for (i, kind) in [8, 9, 10, 11].into_iter().enumerate() {
+            let last = if kind <= 9 { a("C4") } else { a("B4") };
+            b.edit_chart(
+                id,
+                i,
+                Some(
+                    cellweave_core::ChartSpec::new(
+                        cellweave_core::CellRange::new(a("A1"), last),
+                        kind,
+                        format!("Chart {kind}"),
+                    )
+                    .unwrap(),
+                ),
+            )
+            .unwrap();
+        }
+        let xlsx = encode_xlsx(&b).unwrap();
+        let p = Package::read(&xlsx).unwrap();
+        let chart1 = &p.parts["xl/charts/chart1.xml"];
+        assert!(
+            chart1.contains("<c:barChart>")
+                && chart1.contains("<c:lineChart>")
+                && chart1.contains(r#"<c:axPos val="r""#)
+        );
+        let chart2 = &p.parts["xl/charts/chart2.xml"];
+        assert!(chart2.contains(r#"<c:trendlineType val="linear""#));
+        let restored = decode_xlsx(&xlsx).unwrap();
+        let source = restored.sheet(id).unwrap();
+        assert_eq!(
+            source.charts().map(|c| c.kind()).collect::<Vec<_>>(),
+            vec![8, 9, 2]
+        );
+        assert!(
+            source
+                .charts()
+                .last()
+                .unwrap()
+                .title()
+                .contains("sparkline exported as line chart")
+        );
+        let hist = restored
+            .sheets()
+            .find(|(_, name, _)| name.starts_with("Histogram "))
+            .unwrap();
+        assert_eq!(hist.2.input(a("A1")), "Bin (snapshot)");
+        assert_eq!(hist.2.charts().next().unwrap().kind(), 0);
+        assert_eq!(b.sheet(id).unwrap().charts().count(), 4);
+    }
+    #[test]
     fn rich_workbook_roundtrip_and_eight_chart_types() {
         use cellweave_core::{CellRange, ChartSpec, ConditionalRule, FilterRule, ValidationRule};
         let mut sheet = Sheet::default();
@@ -1632,6 +1777,7 @@ mod pivot_export_tests {
             value: 1,
             aggregate: 0,
             filter: Some((0, "West".into())),
+            layout: Default::default(),
             table: None,
         })
         .unwrap();

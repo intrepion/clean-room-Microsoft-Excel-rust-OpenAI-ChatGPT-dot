@@ -427,6 +427,10 @@ impl Editor {
                         "area",
                         "stacked-column",
                         "stacked-bar",
+                        "combo",
+                        "trendline",
+                        "histogram",
+                        "sparkline",
                     ],
                 )? as u8;
                 let chart = ChartSpec::new(r, kind, title.into())

@@ -331,6 +331,14 @@ struct V4Input {
 }
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
+struct PivotLayoutRecord {
+    additional_rows: Vec<u32>,
+    additional_columns: Vec<u32>,
+    subtotals: bool,
+    slicers: Vec<(u32, Vec<String>)>,
+}
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 struct PivotRecord {
     name: String,
     sheet: SheetId,
@@ -342,6 +350,8 @@ struct PivotRecord {
     aggregate: u8,
     filter: Option<(u32, String)>,
     table: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    layout: Option<PivotLayoutRecord>,
 }
 impl From<&cellweave_core::PivotSpec> for PivotRecord {
     fn from(p: &cellweave_core::PivotSpec) -> Self {
@@ -356,6 +366,12 @@ impl From<&cellweave_core::PivotSpec> for PivotRecord {
             aggregate: p.aggregate,
             filter: p.filter.clone(),
             table: p.table.clone(),
+            layout: (!p.layout.is_default()).then(|| PivotLayoutRecord {
+                additional_rows: p.layout.additional_rows.clone(),
+                additional_columns: p.layout.additional_columns.clone(),
+                subtotals: p.layout.subtotals,
+                slicers: p.layout.slicers.clone(),
+            }),
         }
     }
 }
@@ -373,6 +389,14 @@ impl PivotRecord {
             value: self.value,
             aggregate: self.aggregate,
             filter: self.filter,
+            layout: self
+                .layout
+                .map_or_else(Default::default, |p| cellweave_core::PivotLayout {
+                    additional_rows: p.additional_rows,
+                    additional_columns: p.additional_columns,
+                    subtotals: p.subtotals,
+                    slicers: p.slicers,
+                }),
             table: self.table,
         })
     }
@@ -424,7 +448,13 @@ impl NameRecord {
 }
 fn decode_v4(json: &str) -> Result<Workbook, WorkbookError> {
     let doc: V4Input = serde_json::from_str(json).map_err(|_| WorkbookError::Format)?;
-    debug_assert!(matches!(doc.version, 4..=6));
+    debug_assert!(matches!(doc.version, 4..=7));
+    if doc.version < 7
+        && (doc.pivots.iter().any(|p| p.layout.is_some())
+            || doc.sheets.iter().any(|s| s.charts.iter().any(|c| c.2 > 7)))
+    {
+        return Err(WorkbookError::Version);
+    }
     if doc.version < 6
         && doc
             .sheets
@@ -659,6 +689,7 @@ fn decode_v3(json: &str) -> Result<Workbook, WorkbookError> {
             || !s.rich_conditions.is_empty()
             || s.protected
             || !s.annotations.is_empty()
+            || s.charts.iter().any(|c| c.2 > 7)
     }) {
         return Err(WorkbookError::Version);
     }
@@ -678,7 +709,13 @@ fn decode_v3(json: &str) -> Result<Workbook, WorkbookError> {
 }
 fn encode_v3(book: &Workbook) -> Result<String, WorkbookError> {
     serde_json::to_string(&V3Output {
-        version: if book
+        version: if book.pivots().any(|p| !p.layout.is_default())
+            || book
+                .sheets()
+                .any(|(_, _, s)| s.charts().any(|c| c.kind() > 7))
+        {
+            7
+        } else if book
             .sheets()
             .any(|(_, _, s)| s.protected() || s.annotations().next().is_some())
         {
@@ -862,7 +899,7 @@ pub fn decode_workbook(json: &str) -> Result<Workbook, WorkbookError> {
             })
         }
         3 => decode_v3(json),
-        4..=6 => decode_v4(json),
+        4..=7 => decode_v4(json),
         _ => Err(WorkbookError::Version),
     }
 }
@@ -1310,14 +1347,16 @@ pub fn chart_snapshot(book: &Workbook, id: SheetId, index: usize) -> Result<Stri
         .nth(index)
         .ok_or(WorkbookError::Address)?;
     let range = chart.range();
-    let data=book.chart_data(id,index).ok().map(|data|{
+    let data=book.chart_data(id,index).ok().and_then(|data|if chart.kind()==10{data.histogram()}else{Some(data)}).map(|data|{
+        let combo=if chart.kind()==8 { data.combo_scales().map(|(a,b)|[a,b].map(|s|serde_json::json!({"unit":s.unit,"min":s.min,"max":s.max}))) }else{None};
+        let trends=if chart.kind()==9 { (0..data.series.len()).map(|i|data.linear_trend(i)).collect::<Vec<_>>() }else{Vec::new()};
         let stack=if matches!(chart.kind(),6|7) {
             data.stacked().map(|s|serde_json::json!({"unit":s.unit,"min":s.min,"max":s.max,"segments":s.segments}))
         } else {None};
         serde_json::json!({
           "labels":data.labels,"x":data.x,
           "series":data.series.into_iter().map(|s|serde_json::json!({"name":s.name,"values":s.values})).collect::<Vec<_>>(),
-          "stack":stack
+          "stack":stack,"combo":combo,"trends":trends
         })
     });
     let json=serde_json::to_string(&serde_json::json!({"index":index,"kind":chart.kind(),"title":chart.title(),"range":[range.first().row(),range.first().col(),range.last().row(),range.last().col()],"data":data})).map_err(|_|WorkbookError::Format)?;
@@ -1511,7 +1550,7 @@ pub fn pivot_list(book: &Workbook) -> String {
 }
 pub fn pivot_snapshot(book: &Workbook, name: &str) -> Result<String, WorkbookError> {
     let data = book.pivot_data(name).map_err(|_| WorkbookError::Limit)?;
-    serde_json::to_string(&serde_json::json!({"rows":data.rows,"columns":data.columns,"values":data.values,"row_totals":data.row_totals,"column_totals":data.column_totals,"grand_total":data.grand_total})).map_err(|_|WorkbookError::Format)
+    serde_json::to_string(&serde_json::json!({"rows":data.rows,"columns":data.columns,"values":data.values,"row_totals":data.row_totals,"column_totals":data.column_totals,"grand_total":data.grand_total,"row_subtotals":data.row_subtotals,"column_subtotals":data.column_subtotals})).map_err(|_|WorkbookError::Format)
 }
 
 #[cfg(test)]
@@ -1913,5 +1952,59 @@ mod annotation_codec_tests {
             "[\"C3\",\"one\",\"\"],[\"C3\",\"two\",\"\"]",
         );
         assert!(decode_workbook(&duplicate).is_err());
+    }
+}
+
+pub fn pivot_slicer_list(
+    book: &Workbook,
+    json: &str,
+    offset: u32,
+) -> Result<String, WorkbookError> {
+    let spec = decode_pivot(json)?;
+    let values = book
+        .pivot_slicer_values(&spec, offset)
+        .map_err(|_| WorkbookError::Limit)?;
+    serde_json::to_string(&values).map_err(|_| WorkbookError::Format)
+}
+#[cfg(test)]
+mod advanced_pivot_tests {
+    use super::*;
+    #[test]
+    fn advanced_pivot_v7_roundtrip_and_version_rejection() {
+        let mut b = Workbook::default();
+        let s = b.first_sheet();
+        let a = |x| Address::parse(x).unwrap();
+        for (addr, val) in [
+            ("A1", "Region"),
+            ("B1", "Product"),
+            ("C1", "Sales"),
+            ("A2", "East"),
+            ("B2", "A"),
+            ("C2", "10"),
+            ("A3", "East"),
+            ("B3", "B"),
+            ("C3", "90"),
+        ] {
+            b.set(s, a(addr), val).unwrap();
+        }
+        let p = r#"{"name":"Advanced","sheet":1,"first":"A1","last":"C3","row_group":0,"column_group":null,"value":2,"aggregate":2,"filter":null,"table":null,"layout":{"additional_rows":[1],"additional_columns":[],"subtotals":true,"slicers":[[1,["B"]]]}}"#;
+        assert_eq!(pivot_slicer_list(&b, p, 1).unwrap(), r#"["A","B"]"#);
+        assert!(pivot_slicer_list(&b, p, 3).is_err());
+        b.define_pivot(decode_pivot(p).unwrap()).unwrap();
+        let json = encode_workbook(&b).unwrap();
+        assert!(json.starts_with("{\"version\":7"));
+        let restored = decode_workbook(&json).unwrap();
+        assert_eq!(
+            restored.pivot_data("Advanced").unwrap().grand_total,
+            Some(90.)
+        );
+        assert_eq!(
+            pivot_snapshot(&restored, "Advanced").unwrap(),
+            pivot_snapshot(&b, "Advanced").unwrap()
+        );
+        assert_eq!(
+            decode_workbook(&json.replacen("\"version\":7", "\"version\":6", 1)).err(),
+            Some(WorkbookError::Version)
+        );
     }
 }

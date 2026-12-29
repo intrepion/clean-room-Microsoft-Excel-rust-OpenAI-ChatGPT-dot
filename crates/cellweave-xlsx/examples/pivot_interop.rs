@@ -46,6 +46,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         value: 1,
         aggregate: 0,
         filter: None,
+        layout: Default::default(),
         table: None,
     })?;
     std::fs::write(path, encode_xlsx(&b)?)?;
